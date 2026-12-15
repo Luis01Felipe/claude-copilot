@@ -354,7 +354,8 @@ def main() -> None:
     window._on_grip_done()
     pump(0.3)
     check("arrastar o canto muda o tamanho do painel",
-          (window.panel.width(), window.panel.height()) == (width + 80, height + 40)
+          # numa tela baixa (como a do CI) a altura para no limite que cabe na tela
+          (window.panel.width(), window.panel.height()) == (width + 80, min(height + 40, window._limits()[3]))
           and window.view.content_width > 380, f"{window.panel.size()} {window.view.content_width}")
     check("canto inferior direito não se move ao redimensionar", window.frameGeometry().bottomRight() == anchor)
     window._on_grip(80, 40)

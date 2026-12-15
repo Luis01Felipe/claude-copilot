@@ -68,7 +68,7 @@ if (-not $SemTestes) {
     $env:PYTHONUTF8 = "1"
     $falhou = $false
     foreach ($teste in @("tests\test_units.py", "tests\test_logic.py")) {
-        & $python $teste > $null
+        cmd /c "`"$python`" $teste >nul 2>&1"
         if ($LASTEXITCODE -ne 0) {
             $falhou = $true
             Write-Host "FALHA  $teste" -ForegroundColor Red
