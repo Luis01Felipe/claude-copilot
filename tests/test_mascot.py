@@ -1,0 +1,460 @@
+"""Teste do mascote: janela, chat simulado, aprovações e o canal com os servidores MCP.
+
+Não usa a câmera real, não mexe no mouse e não chama o Claude: a câmera, o detector de
+mãos e o chat são simulados. Grava capturas da janela na pasta dada em --shots.
+
+    .venv\\Scripts\\python.exe tests\\test_mascot.py [--shots PASTA]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+TMP = tempfile.mkdtemp(prefix="cgm-mascot-")
+os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # o teste não toca no config.json real
+with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as _fh:
+    json.dump({"log_dir": TMP}, _fh)
+
+import mediapipe as mp  # noqa: E402
+from PySide6.QtCore import QObject, Signal  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from claude_gesture_mcp import ipc  # noqa: E402
+from claude_gesture_mcp.chat import describe  # noqa: E402
+from claude_gesture_mcp.companion import Companion  # noqa: E402
+from claude_gesture_mcp.config import Settings  # noqa: E402
+from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
+from smoke_mcp import check, results  # noqa: E402
+from test_engine import FakeCamera, Script  # noqa: E402
+from test_logic import FIST, OPEN, hand  # noqa: E402
+
+ROCK = {k: v for k, v in FIST.items() if k not in (8, 7, 6, 20, 19, 18)}
+
+
+class FakeChat(QObject):
+    assistant_delta = Signal(str)
+    assistant_text = Signal(str)
+    tool_used = Signal(str)
+    permission_requested = Signal(int, str, str)
+    permission_closed = Signal(int)
+    turn_finished = Signal(bool, str)
+    busy_changed = Signal(bool)
+    session_changed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.busy = False
+        self.resumed: list = []
+        self.sent: list[str] = []
+        self.images: list[list[bytes]] = []
+        self.resets = 0
+        self.resolved: list[tuple] = []
+        self.interrupted = 0
+
+    def send(self, text: str, images=None) -> None:
+        self.sent.append(text)
+        self.images.append(list(images or []))
+        self.busy = True
+        self.busy_changed.emit(True)
+
+    def finish(self, reply: str) -> None:
+        self.assistant_text.emit(reply)
+        self.busy = False
+        self.busy_changed.emit(False)
+        self.turn_finished.emit(False, "")
+
+    def interrupt(self) -> None:
+        self.interrupted += 1
+
+    def resolve(self, request_id: int, allow: bool, always: bool = False) -> None:
+        self.resolved.append((request_id, allow, always))
+        self.permission_closed.emit(request_id)
+
+    def reset(self, resume=None) -> None:
+        self.resets += 1
+        self.resumed.append(resume)
+
+    def warm_up(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def main() -> None:
+    shots = None
+    if "--shots" in sys.argv:
+        shots = Path(sys.argv[sys.argv.index("--shots") + 1])
+        shots.mkdir(parents=True, exist_ok=True)
+
+    app = QApplication(sys.argv[:1])
+
+    def pump(seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+
+    def shot(name: str) -> None:
+        if shots:
+            window.grab().save(str(shots / f"{name}.png"))
+
+    script = Script()
+    mp.tasks.vision.HandLandmarker.create_from_options = staticmethod(lambda _options: script)
+    settings = Settings(log_dir=TMP, tts_volume=0)
+    chat = FakeChat()
+    window = Companion(settings, chat=chat)
+    window.camera = window.engine.camera = FakeCamera()
+    dictations: list[float] = []
+    window.start_dictation = lambda: dictations.append(time.monotonic())  # nada de Win+H no teste
+    window.server = ipc.CompanionServer(TMP, window.handle_ipc)
+    window.server.start()
+    window.place_initial()
+    window.show()
+    pump(0.4)
+
+    # ---------------------------------------------------------------- janela
+    check("painel visível ao abrir", window.panel.isVisible())
+    anchor = window.frameGeometry().bottomRight()
+    window.mascot.clicked.emit()
+    pump(0.2)
+    check("clique no mascote minimiza", not window.panel.isVisible())
+    check("canto inferior direito não se move ao minimizar", window.frameGeometry().bottomRight() == anchor,
+          f"{window.frameGeometry().bottomRight()} != {anchor}")
+    small = window.size()
+    window.mascot.clicked.emit()
+    pump(0.2)
+    check("clique de novo expande", window.panel.isVisible() and window.height() > small.height())
+    check("canto inferior direito não se move ao expandir", window.frameGeometry().bottomRight() == anchor)
+
+    check("conversa vazia mostra a tela de boas-vindas", window._empty is not None and window._empty.isVisible())
+    check("enviar fica desligado sem texto", not window.btn_send.isEnabled())
+    shot("0-vazio")
+    labels = [a.text() for a in window._settings_menu().actions() if a.text()]
+    check("menu de ajustes reúne gestos, voz, pausa e tamanho",
+          any("Gestos" in t for t in labels) and any("voz alta" in t for t in labels)
+          and any("Pausar" in t for t in labels) and any("Tamanho" in t for t in labels), str(labels))
+    labels = [a.text() for a in window._attach_menu().actions()]
+    check("botão + do compositor oferece marcar a tela e texto selecionado",
+          len(labels) == 2 and "Marcar a tela" in labels[0] and "texto selecionado" in labels[1], str(labels))
+
+    window.show_commands()
+    pump(0.2)
+    info = window.info.toPlainText()
+    check("menu abre os comandos", window.pages.currentIndex() == 1)
+    check("comandos listam microfone e chat",
+          "Ctrl+Alt+F10" in info and "Ctrl+Alt+F9" in info and "microfone" in info and "chat" in info)
+    check("comandos listam marcar a tela e texto selecionado",
+          "Ctrl+Alt+F7" in info and "Marca a tela" in info and "Ctrl+Alt+F6" in info)
+    check("comandos listam os gestos", "Clique esquerdo" in info and "Joinha" in info)
+    shot("2-comandos")
+    window._show_page(0)
+    pump(0.1)
+    check("voltar retorna ao chat", window.pages.currentIndex() == 0)
+
+    # ------------------------------------------------------------------ chat
+    window.input.setPlainText("que horas são?")
+    window._send()
+    pump(0.2)
+    check("Enviar manda o texto ao chat", chat.sent == ["que horas são?"] and window.input.toPlainText() == "")
+    check_stop = window.btn_send.property("mode") == "stop" and window.btn_send.isEnabled()
+    check("botão vira Parar durante a resposta", check_stop)
+    check("boas-vindas somem com a primeira mensagem", window._empty is None)
+    check("mascote pensa enquanto o Claude responde", window.mascot.mood == "thinking", window.mascot.mood)
+    window._send_or_stop()
+    check("Parar interrompe", chat.interrupted == 1)
+    chat.tool_used.emit(describe("mcp__claude-gesture__screenshot", {}))
+    chat.tool_used.emit(describe("PowerShell", {"command": "Get-Date"}))
+    pump(0.1)
+    check("ações seguidas ficam num grupo só, recolhido",
+          window._tools is not None and len(window._tools.items) == 2 and not window._tools.expanded
+          and "2 ações" in window._tools.head.text(), window._tools.head.text() if window._tools else "")
+    group = window._tools
+    group.head.click()
+    pump(0.1)
+    check("clique no grupo mostra todas as ações", group.expanded and "Ver a tela" in group.body.text())
+    group.head.click()
+    geometry = (window.frameGeometry(), window.mascot.mapToGlobal(window.mascot.rect().topLeft()))
+    chat.assistant_delta.emit("São **15h**. ")
+    pump(0.15)
+    check("resposta aparece enquanto é escrita", window._stream is not None and "15h" in window._stream.raw)
+    for piece in range(40):
+        chat.assistant_delta.emit(f"Linha {piece} de uma resposta comprida que ocupa bastante espaço no painel. ")
+        if piece % 8 == 0:
+            pump(0.08)
+    pump(0.2)
+    check("janela e mascote não saem do lugar enquanto o Claude escreve",
+          (window.frameGeometry(), window.mascot.mapToGlobal(window.mascot.rect().topLeft())) == geometry)
+    bar = window.view.verticalScrollBar()
+    check("a conversa rola sozinha até o fim", bar.maximum() > 0 and bar.value() >= bar.maximum() - 4,
+          f"{bar.value()}/{bar.maximum()}")
+    chat.assistant_delta.emit("Quer que eu")
+    chat.finish("São **15h**. Quer que eu abra o calendário?")
+    pump(0.2)
+    log = window.transcript_text()
+    check("conversa aparece no painel",
+          "que horas são?" in log and "abra o calendário?" in log and "Ver a tela" in log
+          and log.count("15h") == 1, log[-200:])
+    check("mascote fala a resposta", window.mascot.mood in ("talking", "idle") and window._talk_until > 0)
+    check("comando do terminal é descrito", describe("PowerShell", {"command": "Get-Process"})
+          == "Executar no PowerShell: Get-Process")
+
+    # ------------------------------------------------------------ microfone
+    window._on_mic_event(("speech",))
+    check("botão do microfone mostra que está gravando",
+          window.btn_mic.property("recording") == "true" and not window.level.isHidden())
+    window._on_mic_event(("text", "abra o bloco de notas"))
+    pump(0.2)
+    check("fala transcrita é enviada sozinha", chat.sent[-1] == "abra o bloco de notas" and window.btn_mic.property("recording") == "false",
+          str(chat.sent))
+    chat.finish("Pronto.")
+    window._on_mic_event(("error", "O Windows não deixou abrir o microfone."))
+    pump(0.1)
+    check("erro do microfone explica e oferece as configurações",
+          "Abrir as configurações do microfone" in window.transcript_text())
+
+    # ---------------------------------------------------------- marcar a tela
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QGuiApplication
+
+    from claude_gesture_mcp.annotate import AnnotationOverlay
+
+    results_seen: list = []
+    overlay = AnnotationOverlay(QGuiApplication.primaryScreen())
+    overlay.finished.connect(results_seen.append)
+    overlay.show()
+    pump(0.3)
+    overlay.add_mark(QRect(200, 180, 320, 140), "troque este título")
+    overlay.add_mark(QRect(700, 400, 44, 44), "o que é este botão?")
+    pump(0.2)
+    if shots:
+        overlay.grab().save(str(shots / "5-marcar.png"))
+    overlay.accept()
+    pump(0.2)
+    check("marcações voltam com as regiões", bool(results_seen) and results_seen[0] is not None
+          and len(results_seen[0]["marks"]) == 2)
+    window._on_annotation(results_seen[0])
+    pump(0.3)
+    sent = chat.sent[-1]
+    check("marcações comentadas são enviadas ao Claude",
+          "Marquei 2 região" in sent and "1. troque este título" in sent and "2. o que é este botão?" in sent, sent[:200])
+    check("vão a captura e um recorte por marcação", len(chat.images[-1]) == 3
+          and all(img[:2] == b"\xff\xd8" for img in chat.images[-1]), str(len(chat.images[-1])))
+    check("coordenadas na escala do screenshot", "screenshot(monitor=" in sent and "região (" in sent)
+    chat.finish("Troquei.")
+
+    overlay = AnnotationOverlay(QGuiApplication.primaryScreen())
+    overlay.finished.connect(results_seen.append)
+    overlay.show()
+    pump(0.2)
+    overlay.add_mark(QRect(100, 100, 200, 80))
+    overlay.accept()
+    pump(0.2)
+    before = len(chat.sent)
+    window._on_annotation(results_seen[-1])
+    pump(0.2)
+    check("marcação sem comentário fica anexada, esperando o pedido",
+          len(chat.sent) == before and len(window._attachments) == 1 and not window.attach_row.isHidden())
+    shot("6-anexo")
+    window.input.setPlainText("resuma isto")
+    window._send()
+    pump(0.2)
+    check("anexo vai junto com a mensagem seguinte",
+          "Marquei 1 região" in chat.sent[-1] and chat.sent[-1].endswith("resuma isto") and len(chat.images[-1]) == 2
+          and not window._attachments)
+    chat.finish("Resumo pronto.")
+    window.attach("Texto selecionado: abc", "Texto selecionado por mim na tela:\n<<<\nabc\n>>>")
+    window._remove_attachment(0)
+    check("anexo pode ser removido", not window._attachments and window.attach_row.isHidden())
+    overlay = AnnotationOverlay(QGuiApplication.primaryScreen())
+    overlay.finished.connect(results_seen.append)
+    overlay.show()
+    pump(0.1)
+    overlay.cancel()
+    pump(0.1)
+    check("Esc cancela a marcação", results_seen[-1] is None)
+
+    # ------------------------------------------------- conversas guardadas
+    chat.session_changed.emit("sessao-1")
+    first_id = window.chat_data["id"]
+    window.btn_new.click()
+    pump(0.1)
+    check("nova conversa limpa o painel e reinicia o chat",
+          chat.resets == 1 and chat.resumed == [None] and "que horas são?" not in window.transcript_text()
+          and window._empty is not None)
+    window.input.setPlainText("oi")
+    window._send()
+    chat.finish("Olá!")
+    pump(0.1)
+    check("botão volta a Enviar", window.btn_send.property("mode") == "send")
+    window.btn_list.click()
+    pump(0.2)
+    saved = window.store.list()
+    check("botão de conversas abre a lista", window.pages.currentIndex() == 2)
+    check("lista tem as duas conversas, a atual primeiro",
+          [c["title"] for c in saved] == ["oi", "que horas são?"], str(saved))
+    shot("7-conversas")
+    window._open_chat(first_id)
+    pump(0.2)
+    log = window.transcript_text()
+    check("abrir uma conversa antiga traz as mensagens de volta",
+          window.pages.currentIndex() == 0 and "que horas são?" in log and "Resumo pronto." in log
+          and "Olá!" not in log, log[-120:])
+    check("o Claude retoma a conversa antiga com a memória dela", chat.resumed[-1] == "sessao-1", str(chat.resumed))
+    check("imagem da marcação volta com a conversa",
+          any(m.get("image") and os.path.exists(m["image"]) for m in window.chat_data["messages"]))
+    window.input.setPlainText("e amanhã?")
+    window._send()
+    chat.finish("Amanhã também.")
+    pump(0.1)
+    check("conversa retomada continua sendo gravada",
+          "e amanhã?" in json.dumps(window.store.load(first_id), ensure_ascii=False)
+          and window.store.list()[0]["id"] == first_id)
+    other = next(c["id"] for c in window.store.list() if c["id"] != first_id)
+    window._delete_chat(other)
+    pump(0.1)
+    check("apagar remove a conversa da lista", [c["id"] for c in window.store.list()] == [first_id])
+    window._new_chat()
+    window.input.setPlainText("oi")
+    window._send()
+    chat.finish("Olá!")
+    pump(0.1)
+
+    # ------------------------------------------------------ tamanho da interface
+    anchor = window.frameGeometry().bottomRight()
+    before = (window.panel.width(), window.mascot.width(), window.input.font().pixelSize())
+    window.input.setPlainText("rascunho")
+    window.set_scale(1.3)
+    pump(0.3)
+    after = (window.panel.width(), window.mascot.width(), window.input.font().pixelSize())
+    check("aumentar a interface aumenta painel, mascote e letras", all(a > b for a, b in zip(after, before)),
+          f"{before} -> {after}")
+    check("canto inferior direito não se move ao mudar o tamanho", window.frameGeometry().bottomRight() == anchor,
+          f"{window.frameGeometry().bottomRight()} != {anchor}")
+    check("conversa e rascunho continuam depois de mudar o tamanho",
+          "Olá!" in window.transcript_text() and window.input.toPlainText() == "rascunho" and window._empty is None)
+    with open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8") as fh:
+        check("tamanho fica gravado na configuração", json.load(fh).get("mascot_scale") == 1.3)
+    shot("9-grande")
+    window.set_scale(1.0)
+    window.input.clear()
+    pump(0.3)
+    width, height = window.panel.width(), window.panel.height()
+    window._on_grip(-80, -40)
+    pump(0.1)
+    window._on_grip_done()
+    pump(0.3)
+    check("arrastar o canto muda o tamanho do painel",
+          (window.panel.width(), window.panel.height()) == (width + 80, height + 40)
+          and window.view.content_width > 380, f"{window.panel.size()} {window.view.content_width}")
+    check("canto inferior direito não se move ao redimensionar", window.frameGeometry().bottomRight() == anchor)
+    window._on_grip(80, 40)
+    window._on_grip_done()
+    pump(0.3)
+
+    # ------------------------------------------------------------ aprovações
+    chat.permission_requested.emit(7, "type_text", describe("mcp__claude-gesture__type_text", {"text": "olá"}))
+    pump(0.2)
+    check("pedido de aprovação aparece", window.approval.isVisible() and "Digitar" in window.approval_text.text())
+    check("mascote pergunta", window.mascot.mood == "asking", window.mascot.mood)
+    shot("3-aprovacao")
+    window._decide(False)
+    pump(0.2)
+    check("Negar responde ao chat", chat.resolved == [(7, False, False)], str(chat.resolved))
+    check("pedido some depois da resposta", not window.approval.isVisible())
+
+    # ------------------------------------------- gestos (câmera e mão simuladas)
+    script.hands = [hand(OPEN)]
+    window.engine.start(show_preview=True, control=False)
+    pump(1.2)
+    st = window.engine.snapshot_state()
+    check("motor roda dentro do mascote", st["running"] and st["pose"] == "open_palm", str(st))
+    check("câmera aparece no painel", window.camera_view.isVisible() and not window.camera_view.pixmap().isNull())
+    check("mascote copia a mão aberta", window.mascot._targets == [1.0] * 5, str(window.mascot._targets))
+    check("estado dos gestos no painel", "mão aberta" in window.status.toolTip(), window.status.toolTip())
+    shot("1-painel")
+    script.hands = [hand(FIST)]
+    pump(0.6)
+    check("mascote fecha a mão com o punho", window.mascot._targets[1:] == [0.0] * 4, str(window.mascot._targets))
+
+    chat.permission_requested.emit(8, "mouse_click", "Clicar (left) em (10, 20)")
+    pump(0.6)
+    check("aprovação também vira pergunta por gesto",
+          (window.engine.snapshot_state()["ask_prompt"] or "").startswith("Permitir?"))
+    window._decide(True, always=True)
+    pump(0.5)
+    check("Sempre responde ao chat", chat.resolved[-1] == (8, True, True), str(chat.resolved))
+    check("pergunta por gesto encerra com o clique", window.engine.snapshot_state()["ask_prompt"] is None)
+
+    check("pose de teste é indicador + mínimo", analyze_hand(hand(ROCK)).pose == "rock", analyze_hand(hand(ROCK)).pose)
+    script.hands = [hand(ROCK)]
+    pump(1.2)
+    check("indicador + mínimo abre o microfone", len(dictations) == 1, str(len(dictations)))
+
+    # ----------------------------------------------------- canal com o servidor
+    import claude_gesture_mcp.server as server
+
+    done: dict = {}
+
+    def remote() -> None:  # numa thread, como as ferramentas do servidor
+        try:
+            r = server.rt()
+            done["remote"] = getattr(r.engine, "is_remote", False)
+            done["status"] = server.gestures_status()
+            done["frame"] = r.engine.grab_frame().shape
+            done["configure"] = server.gestures_configure(click_ratio=0.5, save=False)
+            done["show"] = server.mascot_show(message="Terminei a planilha.")
+            done["stop"] = server.gestures_stop()
+        except Exception as exc:
+            done["error"] = f"{type(exc).__name__}: {exc}"
+
+    import threading
+
+    window._set_panel(False)
+    pump(0.2)
+    spot = window.mascot.mapToGlobal(window.mascot.rect().bottomRight())
+    worker = threading.Thread(target=remote)
+    worker.start()
+    while worker.is_alive():
+        pump(0.05)
+    pump(0.4)
+    check("servidor sem erro", "error" not in done, done.get("error", ""))
+    check("servidor usa o motor do mascote", done.get("remote") is True)
+    check("gestures_status vem do mascote", "Gestos ligados" in done.get("status", ""), done.get("status", "")[:80])
+    check("foto da câmera vem do mascote", done.get("frame") == (480, 640, 3), str(done.get("frame")))
+    check("gestures_configure chega ao motor do mascote", window.engine.logic.click_ratio == 0.5)
+    check("recado do Claude aparece no balão",
+          window.balloon.isVisible() and "planilha" in window.balloon.text(), window.balloon.text())
+    check("o balão não tira o mascote do lugar",
+          window.mascot.mapToGlobal(window.mascot.rect().bottomRight()) == spot)
+    shot("4-minimizado")
+    check("gestures_stop desliga o motor do mascote", not window.engine.running)
+    pump(0.3)
+    check("câmera some do painel com os gestos desligados", window.camera_view.isHidden())
+
+    try:
+        ipc.CompanionServer(TMP, window.handle_ipc)
+        second = True
+    except OSError:
+        second = False
+    check("segundo mascote é recusado", not second)
+
+    window.quit()
+    check("fechar remove o registro do mascote", ipc.read_info(TMP) is None)
+
+    failed = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(failed)}/{len(results)} verificações passaram")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

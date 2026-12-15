@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.ruff_cache/
+
+# Dados desta máquina: configuração, registros, conversas e cópias de segurança
+config.json
+logs/
+backups/
+
+# Modelo de voz (baixado na instalação)
+models/whisper-*/

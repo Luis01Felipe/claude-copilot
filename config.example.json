@@ -1,0 +1,53 @@
+{
+  "screenshot_max_edge": 1568,
+  "screenshot_jpeg_quality": 80,
+
+  "camera_index": 0,
+  "camera_width": 640,
+  "camera_height": 480,
+
+  "gesture_autostart": false,
+  "gesture_show_preview": true,
+  "gesture_preview_width": 360,
+  "gesture_monitor": 0,
+  "gesture_confidence": 0.7,
+  "gesture_smoothing": 4.0,
+  "gesture_frame_margin": 0.12,
+  "gesture_fist_button": "left",
+  "gesture_fist_alt_button": "middle",
+  "gesture_wheel_gain": 8000,
+  "gesture_wheel_deadzone": 0.002,
+  "gesture_pinch_freeze": true,
+  "gesture_click_ratio": 0.4,
+  "gesture_wrist_stable": 0.008,
+  "gesture_click_cooldown": 25,
+  "gesture_fist_release_frames": 5,
+
+  "claude_priority_seconds": 1.5,
+
+  "hotkey_pause_claude": "ctrl+alt+f12",
+  "hotkey_toggle_gestures": "ctrl+alt+f11",
+  "hotkey_mascot": "ctrl+alt+f8",
+  "hotkey_chat": "ctrl+alt+f9",
+  "hotkey_mic": "ctrl+alt+f10",
+  "hotkey_annotate": "ctrl+alt+f7",
+  "hotkey_selection": "ctrl+alt+f6",
+
+  "mascot_enabled": true,
+  "mascot_model": "",
+  "mascot_speak_replies": true,
+  "mascot_scale": 1.0,
+  "mascot_panel_width": 400,
+  "mascot_panel_height": 620,
+  "mascot_gesture_commands": { "rock": "mic", "pinky": "chat" },
+
+  "stt_model": "small",
+  "stt_device": "cpu",
+  "stt_language": "pt",
+  "stt_silence_seconds": 1.0,
+  "stt_autosend": true,
+
+  "tts_voice": "",
+  "tts_rate": 1,
+  "tts_volume": 100
+}

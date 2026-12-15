@@ -1,0 +1,155 @@
+"""Configuração do servidor.
+
+Os valores padrão ficam aqui. Para alterar, crie um ``config.json`` na raiz do
+projeto (veja ``config.example.json``) ou aponte a variável de ambiente
+``CLAUDE_GESTURE_CONFIG`` para outro arquivo.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass
+class Settings:
+    # --- Tela ---
+    screenshot_max_edge: int = 1568  # maior lado da imagem enviada ao Claude
+    screenshot_jpeg_quality: int = 80
+
+    # --- Câmera ---
+    camera_index: int = 0
+    camera_width: int = 640
+    camera_height: int = 480
+
+    # --- Gestos (valores herdados do hand-tracker-3d.js) ---
+    gesture_confidence: float = 0.7
+    gesture_smoothing: float = 4.0
+    gesture_autostart: bool = False
+    gesture_show_preview: bool = True
+    gesture_preview_width: int = 360
+    # Monitor controlado pelos gestos: 0 = primário, N = índice de screen_info.
+    gesture_monitor: int = 0
+    # Margem do quadro da câmera ignorada no mapeamento. Com 0.0 o quadro inteiro
+    # vira a tela inteira (igual ao original), mas os cantos ficam difíceis de alcançar.
+    gesture_frame_margin: float = 0.12
+    # Botão segurado pelo punho fechado: modo padrão e modo alternativo (macro do polegar).
+    gesture_fist_button: str = "left"
+    gesture_fist_alt_button: str = "middle"
+    # Ganho da pinça para a roda do mouse. O original usava 40000 (zoom de visualizador 3D).
+    gesture_wheel_gain: float = 8000.0
+    # Zona morta da profundidade na rolagem (variação do tamanho da mão por quadro).
+    gesture_wheel_deadzone: float = 0.002
+    # Cursor parado enquanto a pinça rola.
+    gesture_pinch_freeze: bool = True
+    # Clique: distância polegar-dedo abaixo desta fração do limiar de pinça. Maior = clique mais fácil.
+    gesture_click_ratio: float = 0.4
+    # Clique: movimento máximo do pulso por quadro. Maior = aceita a mão menos parada.
+    gesture_wrist_stable: float = 0.008
+    # Quadros de espera entre dois cliques (25 = ~0,8 s).
+    gesture_click_cooldown: int = 25
+    # Quadros seguidos sem punho para soltar um arrasto (5 = ~0,17 s).
+    gesture_fist_release_frames: int = 5
+
+    # --- Convivência Claude x gestos ---
+    # Depois de uma ação do Claude, os gestos soltam o mouse por este tempo (segundos).
+    claude_priority_seconds: float = 1.5
+
+    # --- Atalhos globais ---
+    hotkey_pause_claude: str = "ctrl+alt+f12"
+    hotkey_toggle_gestures: str = "ctrl+alt+f11"
+    # Atalhos do mascote. Teclas F evitam conflito com AltGr + letra do teclado ABNT2.
+    hotkey_mascot: str = "ctrl+alt+f8"  # mostra/minimiza
+    hotkey_chat: str = "ctrl+alt+f9"  # abre o chat com o cursor no campo de texto
+    hotkey_mic: str = "ctrl+alt+f10"  # liga o microfone (aperte de novo para enviar na hora)
+    hotkey_annotate: str = "ctrl+alt+f7"  # marca e comenta regiões da tela
+    hotkey_selection: str = "ctrl+alt+f6"  # leva o texto selecionado para o chat
+
+    # --- Mascote ---
+    # Com true, a "janelinha" dos gestos é o mascote (câmera, chat, comandos). Com false, o preview simples.
+    mascot_enabled: bool = True
+    # Modelo do chat do mascote. Vazio = o padrão do Claude Code.
+    mascot_model: str = ""
+    # Tamanho da interface do mascote: escala (0.8 a 1.6) e tamanho do painel, em pixels na escala 1.
+    mascot_scale: float = 1.0
+    mascot_panel_width: int = 400
+    mascot_panel_height: int = 620
+    # Fala as respostas do chat em voz alta (botão Voz).
+    mascot_speak_replies: bool = True
+
+    # --- Microfone (Whisper local) ---
+    stt_model: str = "small"  # tiny, base, small, medium (models/whisper-<tamanho>)
+    stt_device: str = "cpu"  # "cuda" exige as bibliotecas cuDNN/cuBLAS instaladas
+    stt_language: str = "pt"  # vazio = detectar
+    # Depois da fala, este tanto de silêncio encerra a gravação.
+    stt_silence_seconds: float = 1.0
+    # Envia a mensagem ditada sem esperar o Enter.
+    stt_autosend: bool = True
+    # Pose segurada -> comando do mascote ("mic", "chat", "toggle"). {} desliga.
+    mascot_gesture_commands: dict = field(default_factory=lambda: {"rock": "mic", "pinky": "chat"})
+
+    # --- Voz ---
+    tts_voice: str = ""  # trecho do nome da voz; vazio = primeira voz pt-BR
+    tts_rate: int = 1  # -10 a 10
+    tts_volume: int = 100  # 0 a 100
+
+    # --- Arquivos ---
+    model_path: str = field(default_factory=lambda: str(PROJECT_ROOT / "models" / "hand_landmarker.task"))
+    log_dir: str = field(default_factory=lambda: str(PROJECT_ROOT / "logs"))
+
+
+def config_path() -> str:
+    return os.environ.get("CLAUDE_GESTURE_CONFIG") or str(PROJECT_ROOT / "config.json")
+
+
+def save_settings(changes: dict) -> str:
+    """Grava as chaves alteradas no config.json, preservando as demais. Retorna o caminho."""
+    path = config_path()
+    data: dict = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    data.update(changes)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    return path
+
+
+def load_settings() -> Settings:
+    settings = Settings()
+    path = config_path()
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            print(f"[claude-gesture] config ignorada ({path}): {exc}", file=sys.stderr)
+            return settings
+        known = {f.name: f for f in fields(Settings)}
+        for key, value in data.items():
+            if key not in known:
+                print(f"[claude-gesture] chave de config desconhecida: {key}", file=sys.stderr)
+                continue
+            default = getattr(settings, key)
+            try:
+                if isinstance(default, bool):
+                    value = bool(value)
+                elif isinstance(default, int):
+                    value = int(value)
+                elif isinstance(default, float):
+                    value = float(value)
+                elif isinstance(default, dict):
+                    value = {str(k): str(v) for k, v in dict(value).items()}
+                else:
+                    value = str(value)
+            except (TypeError, ValueError):
+                print(f"[claude-gesture] valor inválido para {key}: {value!r}", file=sys.stderr)
+                continue
+            setattr(settings, key, value)
+    return settings
