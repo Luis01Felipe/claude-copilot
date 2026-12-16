@@ -28,6 +28,7 @@
   "mascot_panel_height": 620,
   "mascot_gesture_commands": { "rock": "mic", "pinky": "chat" },
   "mascot_gesture_menu": true,
+  "auto_update": true,
 
   "chat_provider": "claude",
   "chat_skills": true,

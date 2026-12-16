@@ -111,6 +111,9 @@ class Settings:
     mascot_gesture_commands: dict = field(default_factory=lambda: {"rock": "mic", "pinky": "chat"})
     # Mão aberta parada abre o menu de gestos, em que o número de dedos escolhe a opção.
     mascot_gesture_menu: bool = True
+    # Atualização automática: ao abrir, o mascote confere a release mais recente no GitHub e, se houver
+    # uma mais nova, instala e reabre. Desligado, ele só confere quando você pede em Ajustes.
+    auto_update: bool = True
 
     # --- Voz ---
     tts_voice: str = ""  # trecho do nome da voz; vazio = primeira voz pt-BR

@@ -1323,9 +1323,14 @@ def main() -> None:
     check("escolher de novo desfaz", window.voice_on is voice)
     choose("four")
     choose("four")
-    check("as ações de sair ficam no fim dos ajustes",
-          labels()[:3] == ["Comandos e atalhos", "Desligar os gestos", "Fechar o mascote"], str(labels()))
-    choose("pointing")
+    check("a atualização, os comandos e desligar os gestos ficam no fim dos ajustes",
+          labels()[:3] == ["Atualização", "Comandos e atalhos", "Desligar os gestos"], str(labels()))
+    choose("four")
+    check("fechar o mascote é a última opção dos ajustes", labels()[0] == "Fechar o mascote", str(labels()))
+    choose("four")
+    choose("four")
+    choose("four")
+    choose("victory")
     check("Comandos e atalhos abre a página de comandos",
           window._gmenu is None and window.pages.currentIndex() == companion_module.PAGE_INFO)
     window._show_page(companion_module.PAGE_CHAT)
@@ -1402,6 +1407,139 @@ def main() -> None:
     last = window.chat_data["messages"][-1]
     check("uma falha de verdade continua aparecendo como falha, com o motivo",
           last["role"] == "note" and last["text"] == "O chat falhou: a rede caiu", last["text"])
+
+    # ---- atualização automática: conferir, avisar, instalar e contar o resultado
+    updater = companion_module.updater
+    Found, Release = updater.Found, updater.Release
+    finds: list = []
+    spawned: list = []
+    quits: list = []
+    answer: dict = {"found": Found("1.3.0"), "error": ""}
+
+    def fake_find(log_dir, *_args, **_kwargs):
+        finds.append(log_dir)
+        if answer["error"]:
+            raise updater.UpdateError(answer["error"])
+        return answer["found"]
+
+    updater.find = fake_find
+    updater.spawn_apply = lambda release, kind, log_dir, pid, arguments, root=None: (
+        spawned.append((release.tag, kind, pid)) or True)
+    window.quit = lambda: quits.append(1)  # o teste não fecha o mascote de verdade
+
+    def notes() -> list[str]:
+        return [m["text"] for m in window.chat_data["messages"] if m["role"] == "note"]
+
+    def checked(origin: str) -> None:
+        window.check_update(origin)
+        pump(0.5)
+
+    window._set_panel(True)
+    checked("manual")
+    check("procurar atualização sem nada novo avisa que a versão é a mais recente",
+          finds == [TMP] and "mais recente (1.3.0)" in window.mic_hint.full() and not spawned, window.mic_hint.full())
+    checked("timer")
+    check("a conferência de rotina sem nada novo não incomoda", not any("Saiu a versão" in text for text in notes()))
+
+    answer["found"] = Found("1.3.0", Release("v9.0.0", "9.0.0"), "git", "")
+    checked("timer")
+    check("com o mascote em uso, a versão nova vira um aviso com o link Atualizar agora",
+          "Saiu a versão 9.0.0" in notes()[-1] and companion_module.UPDATE_LINK in notes()[-1] and not spawned,
+          notes()[-1])
+    count = len(notes())
+    checked("timer")
+    check("a mesma versão não é avisada duas vezes", len(notes()) == count)
+    reopen("four", "four", "pointing")
+    for _ in range(4):  # as opções vêm em partes de três
+        if "Atualização" in labels():
+            break
+        choose("four")
+    slot = labels().index("Atualização") + 1 if "Atualização" in labels() else 1
+    check("Ajustes oferece a atualização e mostra que há versão nova",
+          "Atualização" in labels() and window._gmenu.rows[slot].value.text() == "Versão nova", str(labels()))
+    choose({1: "pointing", 2: "victory", 3: "three"}[slot])
+    check("a página de atualização mostra a chave e a versão pronta para instalar",
+          labels() == ["Atualizar sozinho", "Atualizar para a 9.0.0"] and window._gmenu.heading.text() == "Atualização",
+          str(labels()))
+    choose("victory")
+    pump(1.8)
+    check("dois dedos instalam: o processo de atualização sobe e o mascote fecha",
+          spawned == [("v9.0.0", "git", os.getpid())] and quits == [1] and window._gmenu is None,
+          f"{spawned} {quits}")
+
+    spawned.clear()
+    quits.clear()
+    window._update_told = ""
+    checked("startup")
+    pump(1.8)
+    check("ao abrir, a versão nova é instalada sem ninguém pedir", spawned == [("v9.0.0", "git", os.getpid())] and quits == [1])
+    spawned.clear()
+    quits.clear()
+    updater.write_state(TMP, result={"tag": "v9.0.0", "version": "9.0.0", "ok": False, "detail": "arquivo em uso",
+                                     "seen": False})
+    window._report_update()
+    check("depois de uma atualização que falhou, o mascote conta o motivo e oferece tentar de novo",
+          "não consegui: arquivo em uso" in notes()[-1] and "Tentar de novo" in notes()[-1], notes()[-1])
+    count = len(notes())
+    window._report_update()
+    check("o resultado da atualização é contado uma vez só", len(notes()) == count)
+    window._update_told = ""
+    checked("startup")
+    pump(1.8)
+    check("a versão que já falhou não é tentada sozinha de novo: fica o aviso",
+          not spawned and not quits and "Atualizar agora" in notes()[-1], f"{spawned} {notes()[-1]}")
+    window._open_link(companion_module.UPDATE_LINK)
+    pump(1.8)
+    check("o link do aviso instala a versão", spawned == [("v9.0.0", "git", os.getpid())] and quits == [1])
+    spawned.clear()
+    quits.clear()
+    updater.write_state(TMP, result={"tag": "v9.0.0", "version": "9.0.0", "ok": True, "detail": "", "seen": False})
+    window._report_update()
+    check("depois de atualizar, o mascote avisa a versão e lembra de reiniciar o app do Claude",
+          "Atualizei para a versão 9.0.0" in notes()[-1] and "app do Claude" in notes()[-1], notes()[-1])
+
+    window._update_told = ""
+    chat.busy = True
+    checked("startup")
+    pump(0.3)
+    check("com a IA respondendo, a atualização espera: só o aviso aparece",
+          not spawned and "Saiu a versão 9.0.0" in notes()[-1])
+    window.apply_update()
+    check("pedir a atualização no meio da resposta não fecha o mascote",
+          not spawned and "Espere a resposta" in window.mic_hint.full(), window.mic_hint.full())
+    chat.busy = False
+
+    window._update_told = ""
+    answer["found"] = Found("1.3.0", Release("v9.0.0", "9.0.0"), "git", "esta pasta tem mudanças locais no código")
+    checked("startup")
+    check("cópia de desenvolvimento não é atualizada: o aviso diz o motivo",
+          not spawned and "não posso instalar sozinho: esta pasta tem mudanças locais" in notes()[-1], notes()[-1])
+    check("sem versão pronta, Ajustes volta a oferecer procurar", window._update_label() == "Procurar atualização")
+
+    answer["error"] = "não consegui falar com o GitHub (sem rede)"
+    count = len(notes())
+    checked("timer")
+    check("sem internet, a conferência de rotina fica em silêncio", len(notes()) == count)
+    checked("manual")
+    check("sem internet, quem pediu a conferência recebe o motivo",
+          "Não consegui conferir" in notes()[-1] and "sem rede" in notes()[-1], notes()[-1])
+    answer["error"] = ""
+
+    window._set_auto_update(False)
+    with open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8") as fh:
+        stored = json.load(fh)
+    check("desligar a atualização automática grava o ajuste e para a conferência de rotina",
+          stored.get("auto_update") is False and not window._update_timer.isActive())
+    answer["found"] = Found("1.3.0", Release("v9.0.0", "9.0.0"), "zip", "")
+    window._update_told = ""
+    checked("startup")
+    pump(0.5)
+    check("com a atualização automática desligada, nada é instalado sem pedir", not spawned)
+    window._set_auto_update(True)
+    check("religar volta a conferir de tempos em tempos", window._update_timer.isActive())
+    window._update_timer.stop()
+    window._update = None
+    del window.quit
 
     reopen()
     chat.permission_requested.emit(81, "mouse_click", "Clicar (left) em (10, 20)")

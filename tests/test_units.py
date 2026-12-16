@@ -23,7 +23,7 @@ os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca 
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import ipc, ui  # noqa: E402
+from claude_gesture_mcp import __version__, ipc, ui, updater  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
@@ -395,8 +395,298 @@ def test_auto_and_context() -> None:
     check("o servidor do chat do mascote sabe que atende o mascote",
           base.gesture_server()["env"].get("CLAUDE_GESTURE_CHAT") == "mascot")
     check("o modo automático vem desligado e é uma chave do config.json", Settings().chat_auto is False)
+    check("a atualização automática vem ligada e é uma chave do config.json", Settings().auto_update is True)
     check("o limite de passos por mensagem é uma chave do config.json e dá para uma tarefa longa",
           Settings().chat_max_steps >= 200, str(Settings().chat_max_steps))
+
+
+def test_updater() -> None:
+    import shutil
+    import subprocess
+    import threading
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    check("a versão vem da etiqueta da release, com ou sem o v",
+          updater.parse_version("v1.4.0") == (1, 4, 0) and updater.parse_version("2.10") == (2, 10, 0))
+    check("etiqueta que não é uma versão simples é recusada",
+          all(updater.parse_version(text) is None for text in ("", "nightly", "v1.4.0-rc1", "v1.4.0; calc", "--exec")))
+    check("a comparação é por número, não por texto",
+          updater.is_newer("1.10.0", "1.9.3") and not updater.is_newer("1.3.0", "1.3.0")
+          and not updater.is_newer("1.2.9", "1.3.0") and not updater.is_newer("lixo", "1.0.0"))
+    check("a versão instalada é lida do código da pasta",
+          updater.installed_version(ROOT) == __version__, updater.installed_version(ROOT))
+    check("o endereço do repositório é reconhecido por https e por ssh, e outro não passa",
+          updater.same_repo("https://github.com/Luis01Felipe/claude-copilot.git", updater.REPO)
+          and updater.same_repo("git@github.com:luis01felipe/claude-copilot", updater.REPO)
+          and not updater.same_repo("https://github.com/outro/claude-copilot.git", updater.REPO)
+          and not updater.same_repo("https://exemplo.com/x/Luis01Felipe/claude-copilot", updater.REPO))
+
+    # ---- o GitHub, simulado
+    answers: dict = {"code": 200, "body": {}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None: ...
+
+        def do_GET(self) -> None:
+            data = json.dumps(answers["body"]).encode("utf-8")
+            self.send_response(answers["code"])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    api = f"http://127.0.0.1:{httpd.server_address[1]}/repos/{{repo}}/releases/latest"
+
+    def release(tag: str, **extra) -> dict:
+        return dict({"tag_name": tag, "html_url": f"https://github.com/x/y/releases/tag/{tag}"}, **extra)
+
+    answers["body"] = release("v1.4.0")
+    found = updater.latest_release(api=api)
+    check("a release mais recente vem do GitHub", found is not None and (found.tag, found.version) == ("v1.4.0", "1.4.0")
+          and found.url.endswith("/v1.4.0"))
+    answers["body"] = release("v9.0.0", draft=True)
+    draft = updater.latest_release(api=api)
+    answers["body"] = release("v9.0.0", prerelease=True)
+    check("rascunho e pré-lançamento não são instalados", draft is None and updater.latest_release(api=api) is None)
+    answers["body"] = release("v9.0.0 && calc")
+    check("release com nome estranho é ignorada", updater.latest_release(api=api) is None)
+    answers["body"] = dict(release("v9.0.0"), html_url="javascript:alert(1)")
+    check("o link da release só é aceito se for do GitHub", updater.latest_release(api=api).url == "")
+    answers["code"] = 404
+    check("repositório sem release não é erro", updater.latest_release(api=api) is None)
+    answers["code"] = 500
+    try:
+        updater.latest_release(api=api)
+        failed = ""
+    except updater.UpdateError as exc:
+        failed = str(exc)
+    check("erro do GitHub vira um aviso que dá para ler", "500" in failed, failed)
+    try:
+        updater.latest_release(api="http://127.0.0.1:9/{repo}", timeout=2)
+        failed = ""
+    except updater.UpdateError as exc:
+        failed = str(exc)
+    check("sem internet, a conferência avisa em vez de quebrar", "GitHub" in failed, failed)
+    answers["code"] = 200
+
+    logs = os.path.join(TMP, "update-logs")
+    check("o estado começa vazio e guarda o que é gravado",
+          updater.read_state(logs) == {} and updater.write_state(logs, latest="1.4.0")["latest"] == "1.4.0"
+          and updater.read_state(logs)["latest"] == "1.4.0")
+
+    # ---- instalação por zip (pasta baixada sem o git)
+    def project(folder: Path, version: str, extra: str = "") -> None:
+        (folder / "src" / "claude_gesture_mcp").mkdir(parents=True, exist_ok=True)
+        (folder / "src" / "claude_gesture_mcp" / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+        (folder / "pyproject.toml").write_text(
+            f'[project]\nname = "demo"\nversion = "{version}"\nrequires-python = ">=3.10"\n{extra}', encoding="utf-8")
+
+    def make_zip(tag: str, version: str, evil: bool = False) -> None:
+        os.makedirs(logs, exist_ok=True)
+        with zipfile.ZipFile(updater.zip_path(logs, tag), "w") as archive:
+            archive.writestr("dono-repo-abc123/pyproject.toml", f'[project]\nname = "demo"\nversion = "{version}"\n')
+            archive.writestr("dono-repo-abc123/src/claude_gesture_mcp/__init__.py", f'__version__ = "{version}"\n')
+            archive.writestr("dono-repo-abc123/src/claude_gesture_mcp/novo.py", "NOVO = True\n")
+            if evil:
+                archive.writestr("dono-repo-abc123/../../fora.txt", "não devia sair da pasta")
+
+    synced: list = []
+
+    def sync_ok(root, _log_dir):
+        synced.append(str(root))
+        return True, ""
+
+    def sync_fail(root, _log_dir):
+        synced.append(str(root))
+        return False, "arquivo em uso por outro programa"
+
+    plain = Path(TMP) / "instalada-zip"
+    project(plain, "1.0.0")
+    (plain / "config.json").write_text('{"meu": "ajuste"}', encoding="utf-8")
+    make_zip("v1.2.0", "1.2.0")
+    ok, detail = updater.apply("v1.2.0", "zip", plain, logs, sync=sync_ok)
+    result = updater.read_state(logs).get("result") or {}
+    check("a pasta sem git é atualizada pelo zip da release",
+          ok and updater.installed_version(plain) == "1.2.0" and (plain / "src" / "claude_gesture_mcp" / "novo.py").is_file(),
+          detail)
+    check("o config.json do usuário não é tocado",
+          (plain / "config.json").read_text(encoding="utf-8") == '{"meu": "ajuste"}')
+    check("o resultado fica gravado para o mascote contar ao reabrir",
+          result.get("ok") is True and result.get("version") == "1.2.0" and result.get("from") == "1.0.0"
+          and result.get("seen") is False, str(result))
+    check("o zip baixado é apagado depois de usado", not updater.zip_path(logs, "v1.2.0").exists())
+    make_zip("v1.3.0", "1.3.0")
+    ok, detail = updater.apply("v1.3.0", "zip", plain, logs, sync=sync_fail)
+    check("se as dependências falham, os arquivos voltam para a versão anterior",
+          not ok and updater.installed_version(plain) == "1.2.0" and "em uso" in detail
+          and updater.read_state(logs)["result"]["ok"] is False, detail)
+    make_zip("v1.4.0", "1.4.0", evil=True)
+    ok, detail = updater.apply("v1.4.0", "zip", plain, logs, sync=sync_ok)
+    check("zip com caminho para fora da pasta é recusado inteiro",
+          not ok and updater.installed_version(plain) == "1.2.0" and not (Path(TMP) / "fora.txt").exists()
+          and not (plain.parent.parent / "fora.txt").exists(), detail)
+    ok, detail = updater.apply("v1.4.0; calc", "zip", plain, logs, sync=sync_ok)
+    check("etiqueta estranha não chega a instalar nada", not ok and updater.installed_version(plain) == "1.2.0")
+    make_zip("v1.5.0", "1.5.0")
+    source = updater.zip_path(logs, "v1.5.0")
+    served = Path(TMP) / "servido.zip"
+    shutil.move(str(source), str(served))
+    blocked = updater.prepare(updater.Release("v1.5.0", "1.5.0"), "zip", plain, logs, zipball=served.as_uri())
+    check("preparar baixa o zip da release sem trocar nenhum arquivo",
+          blocked == "" and source.is_file() and updater.installed_version(plain) == "1.2.0", blocked)
+    (Path(TMP) / "nao-e-zip.zip").write_text("texto", encoding="utf-8")
+    blocked = updater.prepare(updater.Release("v1.6.0", "1.6.0"), "zip", plain, logs,
+                              zipball=(Path(TMP) / "nao-e-zip.zip").as_uri())
+    check("download que não é um zip é recusado", "zip" in blocked, blocked)
+
+    # ---- instalação clonada com o git: repositórios de verdade, numa pasta temporária
+    if shutil.which("git") is None:
+        check("git encontrado para os testes do atualizador", False, "instale o git para rodar esta parte")
+        httpd.shutdown()
+        return
+
+    def git(folder: Path, *args: str) -> str:
+        done = subprocess.run(["git", "-c", "user.name=Teste", "-c", "user.email=teste@exemplo.com", "-c",
+                               "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], cwd=str(folder),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if done.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)}: {done.stderr}")
+        return done.stdout.strip()
+
+    origin = Path(TMP) / "origem"
+    origin.mkdir()
+    git(origin, "init", "--quiet", "--initial-branch=main")
+    project(origin, "1.0.0")
+    git(origin, "add", "-A")
+    git(origin, "commit", "--quiet", "-m", "1.0.0")
+    git(origin, "tag", "v1.0.0")
+
+    def clone(name: str) -> Path:
+        target = Path(TMP) / name
+        git(Path(TMP), "clone", "--quiet", str(origin), name)
+        return target
+
+    clones = {name: clone(name) for name in ("limpa", "falha", "mexida", "adiante", "achada")}
+    project(origin, "1.1.0")
+    git(origin, "add", "-A")
+    git(origin, "commit", "--quiet", "-m", "1.1.0")
+    git(origin, "tag", "v1.1.0")
+    new = updater.Release("v1.1.0", "1.1.0")
+
+    real_which = shutil.which
+    shutil.which = lambda name, *args, **kwargs: "uv" if name == "uv" else real_which(name, *args, **kwargs)
+    try:
+        clean = clones["limpa"]
+        kind = updater.install_kind(clean, repo="")
+        check("pasta clonada e sem mudanças pode ser atualizada pelo git", kind == ("git", ""), str(kind))
+        kind = updater.install_kind(clean)
+        check("pasta clonada de outro lugar não é atualizada", kind[0] == "git" and "não foi clonada" in kind[1], str(kind))
+        blocked = updater.prepare(new, "git", clean, logs, repo="")
+        check("preparar baixa a release sem mexer nos arquivos em uso",
+              blocked == "" and updater.installed_version(clean) == "1.0.0", blocked)
+        synced.clear()
+        ok, detail = updater.apply("v1.1.0", "git", clean, logs, sync=sync_ok)
+        check("a pasta avança para a release e as dependências são atualizadas",
+              ok and updater.installed_version(clean) == "1.1.0" and synced == [str(clean)]
+              and git(clean, "status", "--porcelain") == "", f"{detail} {synced}")
+        check("o histórico só avança: a pasta fica no commit da release",
+              git(clean, "rev-parse", "HEAD") == git(origin, "rev-parse", "v1.1.0"))
+
+        failing = clones["falha"]
+        before = git(failing, "rev-parse", "HEAD")
+        updater.prepare(new, "git", failing, logs, repo="")
+        synced.clear()
+        ok, detail = updater.apply("v1.1.0", "git", failing, logs, sync=sync_fail)
+        check("se as dependências falham, a pasta volta para o commit anterior",
+              not ok and git(failing, "rev-parse", "HEAD") == before and updater.installed_version(failing) == "1.0.0"
+              and len(synced) == 2, f"{detail} {synced}")
+
+        edited = clones["mexida"]
+        (edited / "pyproject.toml").write_text("# trabalho em andamento\n", encoding="utf-8")
+        kind = updater.install_kind(edited, repo="")
+        check("cópia com mudança local no código nunca é sobrescrita", "mudanças locais" in kind[1], str(kind))
+        updater.prepare(new, "git", edited, logs, repo="")
+        ok, detail = updater.apply("v1.1.0", "git", edited, logs, sync=sync_ok)
+        check("mesmo chamada direto, a instalação recusa a pasta com mudança local",
+              not ok and (edited / "pyproject.toml").read_text(encoding="utf-8").startswith("# trabalho"), detail)
+
+        ahead = clones["adiante"]
+        (ahead / "extra.txt").write_text("commit só desta cópia\n", encoding="utf-8")
+        git(ahead, "add", "-A")
+        git(ahead, "commit", "--quiet", "-m", "trabalho local")
+        blocked = updater.prepare(new, "git", ahead, logs, repo="")
+        check("cópia com commits próprios não é atualizada sozinha", "commits que a release não tem" in blocked, blocked)
+
+        answers["body"] = release("v1.1.0")
+        found = updater.find(logs, clones["achada"], repo="", api=api)
+        check("a conferência completa acha a release, o jeito de instalar e deixa tudo pronto",
+              found.release is not None and found.release.tag == "v1.1.0" and found.current == "1.0.0"
+              and found.kind == "git" and found.blocked == "", str(found))
+        found = updater.find(logs, clean, repo="", api=api)
+        check("quem já está na versão da release não tem o que instalar",
+              found.release is None and found.current == "1.1.0" and updater.read_state(logs)["latest"] == "1.1.0")
+    finally:
+        shutil.which = real_which
+
+    check("sem o uv, a atualização automática se declara impossível",
+          "uv" in _without_uv(shutil, lambda: updater.install_kind(clean, repo=""))[1])
+
+    # ---- o processo solto de verdade: Python isolado, git e uv reais, num projeto sem dependências
+    quick = subprocess.Popen([sys.executable, "-c", "pass"])
+    quick.wait()
+    check("esperar um processo que já fechou devolve na hora", updater.wait_for_exit(quick.pid, 5))
+    check("esperar um processo que não fecha respeita o prazo", not updater.wait_for_exit(os.getpid(), 0.3))
+    if real_which("uv") is None:
+        httpd.shutdown()
+        return
+    lock = subprocess.run(["uv", "lock", "--quiet"], cwd=str(origin), capture_output=True, text=True)
+    if lock.returncode == 0:
+        git(origin, "add", "-A")
+        git(origin, "commit", "--quiet", "-m", "1.1.0 com uv.lock")
+        target = clone("processo")
+        project(origin, "1.2.0")
+        subprocess.run(["uv", "lock", "--quiet"], cwd=str(origin), capture_output=True, text=True)
+        git(origin, "add", "-A")
+        git(origin, "commit", "--quiet", "-m", "1.2.0")
+        git(origin, "tag", "v1.2.0")
+        updater.prepare(updater.Release("v1.2.0", "1.2.0"), "git", target, logs, repo="")
+        script = str(ROOT / "src" / "claude_gesture_mcp" / "updater.py")
+        run_logs = os.path.join(TMP, "processo-logs")
+        done = subprocess.run([sys.executable, "-I", script, "apply", "--tag", "v1.2.0", "--kind", "git", "--root",
+                               str(target), "--logs", run_logs, "--wait", str(quick.pid)],
+                              capture_output=True, text=True, timeout=300)
+        result = updater.read_state(run_logs).get("result") or {}
+        check("o processo solto atualiza a pasta com o git e o uv de verdade",
+              done.returncode == 0 and updater.installed_version(target) == "1.2.0" and result.get("ok") is True
+              and (target / ".venv").is_dir(), f"{done.returncode} {result} {done.stderr[-300:]}")
+        check("o registro da atualização conta o que foi feito",
+              "atualização concluída" in (Path(run_logs) / updater.LOG).read_text(encoding="utf-8"))
+
+        # do jeito que o mascote dispara: processo solto, sem janela, pelo Python base
+        loose = clone("solto")
+        git(loose, "reset", "--hard", "--quiet", "HEAD~1")
+        loose_logs = os.path.join(TMP, "solto-logs")
+        started = updater.spawn_apply(updater.Release("v1.2.0", "1.2.0"), "git", loose_logs, quick.pid, [], root=loose)
+        end = time.monotonic() + 120
+        while time.monotonic() < end and not updater.read_state(loose_logs).get("result"):
+            time.sleep(0.3)
+        result = updater.read_state(loose_logs).get("result") or {}
+        check("o mascote dispara a atualização num processo solto, que termina sozinho",
+              started and result.get("ok") is True and updater.installed_version(loose) == "1.2.0", str(result))
+        check("sem ambiente instalado, reabrir o mascote falha sem quebrar",
+              updater.relaunch(Path(TMP) / "instalada-zip", []) is False)
+    httpd.shutdown()
+
+
+def _without_uv(shutil_module, action):
+    real = shutil_module.which
+    shutil_module.which = lambda name, *args, **kwargs: None if name == "uv" else real(name, *args, **kwargs)
+    try:
+        return action()
+    finally:
+        shutil_module.which = real
 
 
 def test_ipc() -> None:
@@ -419,7 +709,7 @@ def test_ipc() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_auto_and_context, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_auto_and_context, test_updater, test_ipc):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()
