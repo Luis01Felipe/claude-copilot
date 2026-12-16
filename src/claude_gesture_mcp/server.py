@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
-from . import __version__, screen, system, win32_input
+from . import __version__, screen, system, updater, win32_input
 from .camera import Camera, CameraError
 from . import ipc
 from .config import Settings, load_settings
@@ -853,9 +853,22 @@ def control_status() -> str:
         + ("" if s.hotkey_toggle_gestures in r.hotkeys.registered else " (registrado por outra instância deste servidor ou em uso por outro programa)"),
         f"Registro de ações: {r.state._log_path or 'desativado'}",
         "Mascote: " + ("aberto (dono da câmera e dos gestos)" if ipc.alive(s.log_dir) else "fechado"),
+        _version_summary(s.log_dir),
         _gesture_summary(r.engine.snapshot_state()),
     ]
     return "\n".join(lines)
+
+
+def _version_summary(log_dir: str) -> str:
+    """A versão deste servidor e, se o mascote já viu uma release mais nova, como instalá-la."""
+    line = f"Versão: {__version__}"
+    on_disk = updater.installed_version()
+    if updater.is_newer(on_disk, __version__):
+        return line + f" (a pasta já está na {on_disk}: reinicie o app do Claude para este servidor usá-la)"
+    latest = str(updater.read_state(log_dir).get("latest") or "")
+    if updater.is_newer(latest, __version__):
+        line += f" (saiu a {latest}: abra o mascote ou rode atualizar.cmd na pasta do projeto)"
+    return line
 
 
 @tool(title="Esperar", read_only=True)

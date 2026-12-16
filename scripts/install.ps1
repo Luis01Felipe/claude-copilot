@@ -111,6 +111,9 @@ Write-Host ""
 Write-Host "   No Claude Code (terminal), em vez disso:"
 Write-Host "    claude mcp add --transport stdio --scope user claude-gesture -- `"$python`" -m claude_gesture_mcp"
 Write-Host ""
+Write-Host "Atualizações: o mascote confere as versões novas ao abrir e se atualiza sozinho"
+Write-Host "(Ajustes > Atualizar sozinho). Sem o mascote, rode atualizar.cmd nesta pasta."
+Write-Host ""
 if (Test-Path (Join-Path $env:USERPROFILE ".claude\.credentials.json")) {
     Write-Host "3. Login do Claude Code encontrado: o chat do mascote já pode ser usado."
 } else {

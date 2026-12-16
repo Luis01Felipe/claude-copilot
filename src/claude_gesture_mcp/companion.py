@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from . import screen as screen_mod  # noqa: E402
-from . import shortcuts, stt, system, ui, win32_input  # noqa: E402
+from . import __version__, shortcuts, stt, system, ui, updater, win32_input  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -70,6 +70,7 @@ SCALES = (0.85, 1.0, 1.15, 1.3, 1.5)
 PAGE_CHAT, PAGE_INFO, PAGE_LIST = 0, 1, 2
 CONTINUE_LINK = "gesto:continuar"  # link do aviso de pausa no limite de passos
 CONTINUE_TEXT = "Continue de onde você parou."
+UPDATE_LINK = "gesto:atualizar"  # link do aviso de versão nova
 GESTURE_LIST = 9  # quantas conversas ou skills o menu de gestos oferece (três partes de três)
 GESTURE_MENU_IDLE = 12.0  # segundos sem nenhuma escolha até o menu de gestos fechar sozinho
 PICTURES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
@@ -1338,6 +1339,7 @@ class Companion(QWidget):
     notice = Signal(str)
     gesture_answer = Signal(int, bool)
     mic_event = Signal(object)
+    update_checked = Signal(object, str, str)  # o que a conferência achou, quem pediu, erro
 
     def __init__(self, settings: Settings, chat=None) -> None:
         super().__init__()
@@ -1378,6 +1380,13 @@ class Companion(QWidget):
         self._hand_frame = -1  # último quadro da câmera já entregue à marcação
         self._mark_dictation = False  # o microfone está ditando o comentário de uma marcação
         self._step_limited = False  # a IA parou no limite de passos e espera um "continue"
+        self._update: updater.Found | None = None  # release mais nova já conferida
+        self._update_told = ""  # release já avisada nesta sessão
+        self._update_busy = False  # conferência em andamento
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(updater.CHECK_EVERY * 1000)
+        self._update_timer.timeout.connect(lambda: self.check_update("timer"))
+        self.update_checked.connect(self._on_update_checked)
         self._gmenu: GestureMenu | None = None  # menu de gestos aberto
         self._finger = FingerMenu()
         self._menu_path: list[list] = []  # páginas abertas, da raiz à atual: [nome, parte]
@@ -2074,6 +2083,9 @@ class Companion(QWidget):
                       min(SCALES, key=lambda value: abs(value - s.mascot_scale)), self.set_scale)
         menu.separator()
         menu.row("Abrir com o Windows", self._set_autostart, "power", checked=shortcuts.exists("startup"))
+        menu.row("Atualizar sozinho", self._set_auto_update, "refresh", sub=f"Versão {__version__}",
+                 checked=s.auto_update)
+        menu.row(self._update_label(), self._update_action, "down")
         menu.row("Comandos e atalhos", self.show_commands, "help")
         return menu
 
@@ -2097,6 +2109,131 @@ class Companion(QWidget):
             self._note(f"Não consegui mudar a abertura com o Windows: {exc}")
             return
         self._hint("Vou abrir junto com o Windows, só o mascote." if enabled else "Não abro mais com o Windows.")
+
+    # ------------------------------------------------------ atualização ----
+    def _update_ready(self) -> bool:
+        found = self._update
+        return found is not None and found.release is not None and not found.blocked
+
+    def _update_label(self) -> str:
+        return f"Atualizar para a {self._update.release.version}" if self._update_ready() else "Procurar atualização"
+
+    def _update_action(self, *_args) -> None:
+        if self._update_ready():
+            self.apply_update()
+        else:
+            self.check_update("manual")
+
+    def _set_auto_update(self, enabled: bool) -> None:
+        self.settings.auto_update = bool(enabled)
+        try:
+            save_settings({"auto_update": bool(enabled)})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
+        if enabled:
+            self._update_timer.start()
+        else:
+            self._update_timer.stop()
+        self._tell("Vou me atualizar sozinho ao abrir." if enabled
+                   else "Não confiro mais sozinho. Procure a atualização em Ajustes.")
+
+    def check_update(self, origin: str = "manual") -> None:
+        """Confere no GitHub se saiu uma release mais nova, sem travar a janela.
+
+        ``origin`` diz quem pediu: ``startup`` (ao abrir: instala sozinho), ``timer`` (só avisa),
+        ``manual`` (o usuário pediu: avisa o resultado) ou ``apply`` (instala assim que achar)."""
+        if self._update_busy:
+            return
+        self._update_busy = True
+        if origin in ("manual", "apply"):
+            self._tell("Conferindo se há versão nova…")
+        log_dir = self.settings.log_dir
+
+        def work() -> None:
+            found, error = None, ""
+            try:
+                found = updater.find(log_dir)
+            except updater.UpdateError as exc:
+                error = str(exc)
+            except Exception as exc:  # a conferência nunca derruba o mascote
+                error = f"erro inesperado ({exc})"
+            self.update_checked.emit(found, origin, error)
+
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def _on_update_checked(self, found, origin: str, error: str) -> None:
+        self._update_busy = False
+        asked = origin in ("manual", "apply")
+        if found is None:
+            if asked:
+                self._note(f"Não consegui conferir se há versão nova: {error}.")
+            else:
+                print(f"[mascote] atualização: {error}", file=sys.stderr)
+            return
+        if found.release is None:
+            self._update = None
+            if asked:
+                self._tell(f"Você já tem a versão mais recente ({found.current}).")
+            return
+        release = found.release
+        self._update = found
+        again = self._update_told == release.tag
+        self._update_told = release.tag
+        if found.blocked:
+            if asked or not again:
+                self._note(f"Saiu a versão {release.version}, mas não posso instalar sozinho: {found.blocked}.")
+            return
+        last = updater.read_state(self.settings.log_dir).get("result") or {}
+        failed_before = last.get("ok") is False and last.get("tag") == release.tag
+        on_open = origin == "startup" and self.settings.auto_update and not failed_before
+        if (on_open or origin == "apply") and not self.chat.busy:
+            self.apply_update()
+            return
+        if asked or not again:
+            self._note(
+                f"Saiu a versão {release.version}. "
+                f"<a href='{UPDATE_LINK}' style='color:{ui.ACCENT_HOVER}'>Atualizar agora</a>",
+                rich=True,
+            )
+            if not self.panel.isVisible():
+                self._say(f"Saiu a versão {release.version}. Abra o painel para atualizar.", 12)
+
+    def apply_update(self) -> None:
+        """Instala a release já conferida: sobe o processo que troca os arquivos e fecha o mascote."""
+        if not self._update_ready():
+            self.check_update("apply")
+            return
+        if self.chat.busy:
+            self._tell("Espere a resposta terminar para atualizar.")
+            return
+        found = self._update
+        if not updater.spawn_apply(found.release, found.kind, self.settings.log_dir, os.getpid(), sys.argv[1:]):
+            self._note("Não consegui iniciar a atualização. Rode atualizar.cmd na pasta do projeto.")
+            return
+        self._update = None
+        self._say(f"Atualizando para a versão {found.release.version}. Volto em instantes.", 20)
+        QTimer.singleShot(1500, self.quit)
+
+    def _report_update(self) -> None:
+        """Ao abrir: conta como terminou a última atualização, uma vez só."""
+        log_dir = self.settings.log_dir
+        result = updater.read_state(log_dir).get("result") or {}
+        if not result or result.get("seen"):
+            return
+        updater.write_state(log_dir, result=dict(result, seen=True))
+        version = str(result.get("version") or "")
+        if result.get("ok"):
+            self._note(f"Atualizei para a versão {version}. Reinicie o app do Claude para as ferramentas "
+                       "dele usarem a versão nova.")
+            if not self.panel.isVisible():
+                self._say(f"Atualizei para a versão {version}.", 8)
+        else:
+            self._note(
+                f"Tentei atualizar para a versão {version} e não consegui: {result.get('detail') or 'erro'}. "
+                f"Continuo na versão {__version__}. "
+                f"<a href='{UPDATE_LINK}' style='color:{ui.ACCENT_HOVER}'>Tentar de novo</a>",
+                rich=True,
+            )
 
     def _show_settings_menu(self) -> None:
         self._open_popover(self._settings_menu(), self.btn_menu, align_right=True)
@@ -2371,6 +2508,8 @@ class Companion(QWidget):
     def _open_link(self, url: str) -> None:
         if url == CONTINUE_LINK:
             self._continue_task()
+        elif url == UPDATE_LINK:
+            self.apply_update()
         elif url.startswith("ms-settings:"):
             os.startfile(url)
 
@@ -2917,6 +3056,12 @@ class Companion(QWidget):
             return "Tamanho da interface", [
                 {"label": f"{round(value * 100)}%", "value": mark(value == current),
                  "run": lambda value=value: self.set_scale(value)} for value in SCALES]
+        if page == "update":
+            return "Atualização", [
+                {"label": "Atualizar sozinho", "value": on_off(s.auto_update), "stay": True,
+                 "run": lambda: self._set_auto_update(not s.auto_update)},
+                {"label": self._update_label(), "value": f"Versão {__version__}", "run": self._update_action},
+            ]
         if page == "settings":
             items = [
                 {"label": "Ler as respostas em voz alta", "value": on_off(self.voice_on), "stay": True,
@@ -2934,6 +3079,8 @@ class Companion(QWidget):
             items += [
                 {"label": "Abrir com o Windows", "value": on_off(startup), "stay": True,
                  "run": lambda: self._set_autostart(not startup)},
+                {"label": "Atualização", "go": "update",
+                 "value": "Versão nova" if self._update_ready() else __version__},
                 {"label": "Comandos e atalhos", "run": self.show_commands},
                 {"label": "Desligar os gestos", "run": self._toggle_gestures},
                 {"label": "Fechar o mascote", "run": self.quit},
@@ -3663,6 +3810,10 @@ class Companion(QWidget):
         QTimer.singleShot(1500, self.chat.warm_up)
         # Atalhos criados por versões antigas abriam um terminal junto: são refeitos sem ninguém pedir.
         threading.Thread(target=shortcuts.repair, name="shortcut-repair", daemon=True).start()
+        self._report_update()
+        if s.auto_update:  # confere depois de tudo carregado, para não atrasar a abertura
+            QTimer.singleShot(6000, lambda: self.check_update("startup"))
+            self._update_timer.start()
 
     def quit(self) -> None:
         if self._quitting:
@@ -3670,6 +3821,7 @@ class Companion(QWidget):
         self._quitting = True
         self._poll.stop()
         self._stream_timer.stop()
+        self._update_timer.stop()
         self.close_gesture_menu()
         self._hand_timer.stop()
         self._save()
