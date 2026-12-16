@@ -114,7 +114,7 @@ async def run(args) -> None:
     with open(cfg, "w", encoding="utf-8") as fh:
         json.dump({"mascot_enabled": False}, fh)
     params = StdioServerParameters(
-        command=str(ROOT / ".venv" / "Scripts" / "python.exe"), args=["-m", "claude_gesture_mcp"], cwd=str(ROOT),
+        command=sys.executable, args=["-m", "claude_gesture_mcp"], cwd=str(ROOT),
         env={**os.environ, "CLAUDE_GESTURE_CONFIG": cfg},
     )
     async with stdio_client(params) as (read, write):

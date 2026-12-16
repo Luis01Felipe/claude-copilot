@@ -35,6 +35,7 @@ from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.companion import ClickFrame, Companion  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
 from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
+from claude_gesture_mcp.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 from test_engine import FakeCamera, Script  # noqa: E402
 from test_logic import FIST, OPEN, hand  # noqa: E402
@@ -51,10 +52,34 @@ class FakeChat(QObject):
     turn_finished = Signal(bool, str)
     busy_changed = Signal(bool)
     session_changed = Signal(str)
+    catalog_changed = Signal()
+    notice = Signal(str)
+
+    CATALOGS = {
+        "claude": Catalog(
+            [ModelInfo("default", "Padrão (Opus 5.5)", "O modelo recomendado para o seu plano",
+                       ["low", "medium", "high", "xhigh", "max"], is_default=True, short="Opus 5.5"),
+             ModelInfo("claude-fable-5-2", "Fable 5.2", "Para os desafios mais difíceis",
+                       ["low", "medium", "high", "xhigh", "max"]),
+             ModelInfo("haiku", "Haiku 5.5", "O mais rápido para respostas curtas", ["low", "medium", "high"]),
+             ModelInfo("claude-opus-4-6", "Opus 4.6", "Versão anterior", ["low", "medium", "high"], extra=True)],
+            [SkillInfo("compact", "Resume a conversa até aqui", "", "command")]
+            + [SkillInfo(f"skill-{i}", f"Descrição da skill número {i}") for i in range(12)],
+            "Claude Team"),
+        "ollama": Catalog(
+            [ModelInfo("qwen3:8b", "qwen3:8b", "8.2B · Q4_K_M", ["off", "on"], default_effort="on", is_default=True),
+             ModelInfo("gemma3:4b", "gemma3:4b", "4.3B · sem ferramentas", tools=False)],
+            [SkillInfo("compact", "Resume a conversa até aqui", "", "command")], "nesta máquina"),
+    }
 
     def __init__(self) -> None:
         super().__init__()
         self.busy = False
+        self.provider = "claude"
+        self.models = {"claude": "", "ollama": ""}
+        self.effort_by = {"claude": "", "ollama": ""}
+        self.refreshed = 0
+        self.reloaded = 0
         self.resumed: list = []
         self.sent: list[str] = []
         self.images: list[list[bytes]] = []
@@ -81,9 +106,66 @@ class FakeChat(QObject):
         self.resolved.append((request_id, allow, always))
         self.permission_closed.emit(request_id)
 
-    def reset(self, resume=None) -> None:
+    def reset(self, resume=None, provider=None) -> None:
         self.resets += 1
         self.resumed.append(resume)
+        if provider and provider != self.provider:
+            self.provider = provider
+            self.catalog_changed.emit()
+
+    # ------------------------------------------- IA, modelo e inteligência
+    @property
+    def label(self) -> str:
+        return {"claude": "Claude", "codex": "Codex", "ollama": "Ollama", "lmstudio": "LM Studio"}[self.provider]
+
+    @property
+    def model(self) -> str:
+        return self.models.get(self.provider, "")
+
+    @property
+    def effort(self) -> str:
+        return self.effort_by.get(self.provider, "")
+
+    def provider_list(self) -> list:
+        return [ProviderStatus("claude", "Claude", True),
+                ProviderStatus("codex", "Codex", False, "Instale o Codex CLI (npm i -g @openai/codex)."),
+                ProviderStatus("ollama", "Ollama", True),
+                ProviderStatus("lmstudio", "LM Studio", False, "O servidor local está desligado.")]
+
+    def catalog(self) -> Catalog:
+        return self.CATALOGS.get(self.provider) or Catalog()
+
+    def current_model(self):
+        catalog = self.catalog()
+        return catalog.model(self.model) or catalog.default()
+
+    def efforts(self) -> list[str]:
+        model = self.current_model()
+        return list(model.efforts) if model else []
+
+    def skills(self) -> list:
+        return list(self.catalog().skills)
+
+    def set_provider(self, provider: str) -> bool:
+        if self.busy or provider == self.provider:
+            return False
+        self.provider = provider
+        self.catalog_changed.emit()
+        return True
+
+    def set_model(self, model: str) -> None:
+        self.models[self.provider] = model
+        self.catalog_changed.emit()
+
+    def set_effort(self, effort: str) -> None:
+        self.effort_by[self.provider] = effort
+        self.catalog_changed.emit()
+
+    def refresh(self) -> None:
+        self.refreshed += 1
+
+    def reload(self) -> None:
+        self.reloaded += 1
 
     def warm_up(self) -> None:
         pass
@@ -188,6 +270,90 @@ def main() -> None:
     menu.open_at(window.btn_attach, above=True)
     pump(0.15)
     shot("0c-anexar", menu)
+    menu.close()
+    pump(0.05)
+
+    # ---------------------------------------- IA, modelo, inteligência e skills
+    check("o botão do compositor mostra o modelo em uso", window.btn_model.text() == "Opus 5.5", window.btn_model.text())
+    check("o campo convida a falar com a IA em uso", window.input.placeholderText() == "Fale com o Claude…",
+          window.input.placeholderText())
+    menu = window._model_menu()
+    labels = menu.labels()
+    rows = {row.text: row for row in menu.rows}
+    check("o menu lista as IAs e os modelos que a conta tem",
+          labels[:4] == ["Claude", "Codex", "Ollama", "LM Studio"] and "Fable 5.2" in labels
+          and labels.index("Opus 4.6") > labels.index("Haiku 5.5"), str(labels))
+    check("IA que a máquina não tem fica desligada e diz o motivo",
+          rows["Codex"].property("off") == "true" and "npm" in rows["Codex"].search
+          and rows["Ollama"].property("off") == "false")
+    check("a IA e o modelo em uso ficam marcados",
+          rows["Claude"].selected is True and rows["Ollama"].selected is False
+          and rows["Padrão (Opus 5.5)"].selected is True and rows["Fable 5.2"].selected is False)
+    check("a inteligência oferece os níveis do modelo",
+          [b.text() for b in menu.segment_buttons] == ["Auto", "Baixa", "Média", "Alta", "Extra", "Máx."],
+          str([b.text() for b in menu.segment_buttons]))
+    menu.open_at(window.btn_model, above=True)
+    pump(0.15)
+    shot("0e-modelo", menu)
+    menu.trigger("Fable 5.2")
+    check("escolher o modelo muda o chat e o botão",
+          chat.model == "claude-fable-5-2" and window.btn_model.text() == "Fable 5.2", window.btn_model.text())
+    next(b for b in window._model_menu().segment_buttons if b.text() == "Alta").click()
+    check("escolher a inteligência muda o chat e o botão",
+          chat.effort == "high" and window.btn_model.text() == "Fable 5.2 · Alta", window.btn_model.text())
+    menu = window._model_menu()
+    check("o nível em uso fica destacado",
+          [b.text() for b in menu.segment_buttons if b.property("current") == "true"] == ["Alta"])
+    menu.trigger("Haiku 5.5")
+    check("os níveis acompanham o modelo escolhido",
+          [b.text() for b in window._model_menu().segment_buttons] == ["Auto", "Baixa", "Média", "Alta"])
+    window._model_menu().trigger("Procurar de novo")
+    check("Procurar de novo recarrega as IAs e os modelos", chat.refreshed == 1)
+    window._model_menu().trigger("Codex")
+    check("IA indisponível não é escolhida", chat.provider == "claude")
+    window._model_menu().trigger("Ollama")
+    pump(0.05)
+    check("trocar de IA muda o chat, o botão e o convite",
+          chat.provider == "ollama" and window.btn_model.text().startswith("Ollama · qwen3")
+          and window.input.placeholderText() == "Fale com o Ollama…",
+          f"{window.btn_model.text()} | {window.input.placeholderText()}")
+    menu = window._model_menu()
+    labels = menu.labels()
+    check("cada IA mostra só os modelos e os níveis dela",
+          "qwen3:8b" in labels and "Fable 5.2" not in labels
+          and [b.text() for b in menu.segment_buttons] == ["Deslig.", "Ligada"], str(labels))
+    check("os MCPs da conta só aparecem com o Claude",
+          "MCPs da conta do Claude" not in window._settings_menu().labels())
+    menu = window._skills_menu()
+    check("poucas skills aparecem sem campo de busca", menu.labels() == ["/compact"] and menu.field is None)
+    window._model_menu().trigger("Claude")
+    chat.set_model("")
+    chat.set_effort("")
+    menu = window._skills_menu()
+    labels = menu.labels()
+    check("o seletor lista os comandos e as skills da IA em uso",
+          len(labels) == 13 and labels[0] == "/compact" and "/skill-7" in labels and menu.field is not None, str(labels))
+    menu.open_at(window.btn_skills, above=True)
+    pump(0.15)
+    menu.field.setText("número 7")
+    check("a busca filtra pelo nome e pela descrição",
+          [row.text for row in menu.rows if not row.isHidden()] == ["/skill-7"])
+    shot("0f-skills", menu)
+    menu.field.returnPressed.emit()
+    check("Enter põe a skill no começo da mensagem", window.input.toPlainText() == "/skill-7 ", window.input.toPlainText())
+    window.input.setPlainText("/skill-7 resuma este arquivo")
+    window._use_skill("skill-3")
+    check("escolher outra skill troca só o comando", window.input.toPlainText() == "/skill-3 resuma este arquivo")
+    window.input.clear()
+    menu = window._settings_menu()
+    check("os ajustes do chat têm skills e MCPs da conta",
+          "Usar skills" in menu.labels() and "MCPs da conta do Claude" in menu.labels())
+    menu.trigger("Usar skills")
+    with open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8") as fh:
+        check("desligar as skills grava a escolha e reabre a conexão",
+              settings.chat_skills is False and chat.reloaded == 1 and json.load(fh).get("chat_skills") is False)
+    menu.trigger("Usar skills")
+    check("ligar de novo volta ao padrão", settings.chat_skills is True and chat.reloaded == 2)
     menu.close()
     pump(0.05)
 
@@ -569,6 +735,22 @@ def main() -> None:
     check("gestures_stop desliga o motor do mascote", not window.engine.running)
     pump(0.3)
     check("câmera some do painel com os gestos desligados", window.camera_view.isHidden())
+
+    # A memória da conversa fica na IA que a criou: trocar no meio começa outra conversa.
+    window._set_panel(True)
+    if not window.chat_data["messages"]:
+        window.input.setPlainText("oi")
+        window._send()
+        chat.finish("Olá!")
+        pump(0.1)
+    before_id = window.chat_data["id"]
+    window._pick_provider("ollama")
+    pump(0.1)
+    check("trocar de IA no meio de uma conversa abre uma conversa nova",
+          chat.provider == "ollama" and window.chat_data["id"] != before_id and not window.chat_data["messages"],
+          f"{window.chat_data['id']} / {before_id}")
+    check("a conversa antiga continua guardada", any(item["id"] == before_id for item in window.store.list()))
+    window._pick_provider("claude")
 
     try:
         ipc.CompanionServer(TMP, window.handle_ipc)

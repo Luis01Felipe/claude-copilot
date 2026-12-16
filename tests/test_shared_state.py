@@ -61,7 +61,7 @@ async def main() -> None:
     with open(cfg, "w", encoding="utf-8") as fh:
         json.dump({"log_dir": log_dir}, fh)
     params = StdioServerParameters(
-        command=str(ROOT / ".venv" / "Scripts" / "python.exe"), args=["-m", "claude_gesture_mcp"],
+        command=sys.executable, args=["-m", "claude_gesture_mcp"],
         env={**os.environ, "CLAUDE_GESTURE_CONFIG": cfg},
     )
     async with stdio_client(params) as (read, write):

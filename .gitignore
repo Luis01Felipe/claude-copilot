@@ -8,6 +8,7 @@ build/
 
 # Dados desta máquina: configuração, registros, conversas e cópias de segurança
 config.json
+mcp.json
 logs/
 backups/
 

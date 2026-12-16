@@ -73,7 +73,8 @@ class Settings:
     # --- Mascote ---
     # Com true, a "janelinha" dos gestos é o mascote (câmera, chat, comandos). Com false, o preview simples.
     mascot_enabled: bool = True
-    # Modelo do chat do mascote. Vazio = o padrão do Claude Code.
+    # Antigo: modelo do chat com o Claude. Hoje a escolha fica em chat_models; este valor só é lido
+    # quando chat_models ainda não tem o Claude.
     mascot_model: str = ""
     # Tamanho da interface do mascote: escala (0.8 a 1.6) e tamanho do painel, em pixels na escala 1.
     mascot_scale: float = 1.0
@@ -81,6 +82,34 @@ class Settings:
     mascot_panel_height: int = 620
     # Fala as respostas do chat em voz alta (botão Voz).
     mascot_speak_replies: bool = True
+
+    # --- Chat: provedor de IA, modelo e inteligência ---
+    # Quem responde no chat: "claude" (Claude Code), "codex" (Codex CLI), "ollama" ou "lmstudio".
+    chat_provider: str = "claude"
+    # Modelo e nível de inteligência escolhidos em cada provedor. Vazio = o padrão do provedor.
+    # O mascote grava estes valores quando você escolhe no menu do compositor.
+    chat_models: dict = field(default_factory=dict)
+    chat_efforts: dict = field(default_factory=dict)
+    # Skills (pastas com SKILL.md). No Claude e no Codex, as que você já tem neles; nos modelos locais,
+    # as de ~/.claude/skills, ~/.codex/skills, <projeto>/skills e das pastas de skill_dirs (separadas por ;).
+    chat_skills: bool = True
+    skill_dirs: str = ""
+    # Claude: carrega também os servidores MCP e conectores da sua conta do Claude Code. Dá mais
+    # ferramentas, mas cada conversa começa com um contexto bem maior e gasta mais do plano.
+    chat_user_mcps: bool = False
+    # Modelos locais: servidores MCP extras, no formato {"mcpServers": {...}}. Vazio = <projeto>/mcp.json.
+    mcp_config: str = ""
+    # Endereço dos servidores locais. Vazio = o padrão (Ollama 127.0.0.1:11434, LM Studio 127.0.0.1:1234).
+    ollama_host: str = ""
+    lmstudio_host: str = ""
+    # Modelos locais: tamanho do contexto pedido ao servidor, em tokens. A conversa é resumida
+    # sozinha quando chega a 75% disso. Mais contexto usa mais memória da placa de vídeo.
+    local_context_tokens: int = 16384
+    # Codex: caminho do executável (vazio = o que estiver no PATH), quando pedir aprovação
+    # ("untrusted" pergunta tudo o que não for só leitura) e a caixa de areia (vazio = a do seu config.toml).
+    codex_path: str = ""
+    codex_approval_policy: str = "untrusted"
+    codex_sandbox: str = ""
 
     # --- Microfone (Whisper local) ---
     stt_model: str = "small"  # tiny, base, small, medium (models/whisper-<tamanho>)

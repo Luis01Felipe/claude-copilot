@@ -1,9 +1,11 @@
 """Atalhos do Windows para abrir o mascote como um aplicativo.
 
 Três lugares: menu Iniciar ("menu"), área de trabalho ("desktop") e a pasta Inicializar
-("startup"), que abre o mascote junto com o Windows, já minimizado.
+("startup"), que abre o mascote junto com o Windows, já minimizado. Os atalhos chamam o
+``pythonw.exe`` do Python base (sem console) com o ``launch.py``; veja o módulo ``launch``.
 
     python -m claude_gesture_mcp.shortcuts install [--no-desktop] [--startup]
+    python -m claude_gesture_mcp.shortcuts repair
     python -m claude_gesture_mcp.shortcuts remove
     python -m claude_gesture_mcp.shortcuts status
 """
@@ -17,11 +19,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import launch
 from .config import PROJECT_ROOT
 
 APP_NAME = "Claude Copilot"
 DESCRIPTION = "Mascote do Claude: chat, voz, gestos e controle do computador"
-MODULE = "claude_gesture_mcp.companion"
+LAUNCHER = Path(launch.__file__).resolve()
 ICON = Path(__file__).resolve().parent / "assets" / "gesto.ico"
 MINIMIZED = "--minimized"
 # CSIDL de cada lugar: Programs, DesktopDirectory, Startup (todos do usuário atual).
@@ -66,13 +69,16 @@ def exists(place: str, base: str | os.PathLike | None = None) -> bool:
 
 
 def launcher() -> Path:
-    """O Python sem janela de console do ambiente em uso."""
-    windowless = Path(sys.executable).with_name("pythonw.exe")
-    return windowless if windowless.is_file() else Path(sys.executable)
+    """O Python sem janela de console: o pythonw.exe do Python base, não o lançador do ambiente."""
+    return Path(launch.windowless()[0])
 
 
 def arguments(place: str) -> str:
-    return f"-m {MODULE} {MINIMIZED}" if place == "startup" else f"-m {MODULE}"
+    """Argumentos do atalho. O Python base roda o ``launch.py``, que abre o mascote no ambiente virtual."""
+    if "__PYVENV_LAUNCHER__" not in launch.windowless()[1]:  # sem Python base: o próprio pythonw do ambiente
+        return f"-m {launch.MODULE} {MINIMIZED}" if place == "startup" else f"-m {launch.MODULE}"
+    script = f'"{LAUNCHER}"'
+    return f"{script} {MINIMIZED}" if place == "startup" else script
 
 
 def _powershell(script: str, values: dict[str, str]) -> str:
@@ -121,6 +127,30 @@ def read(path: str | os.PathLike) -> dict:
     return json.loads(_powershell(_READ, {"CGM_LINK": str(path)}))
 
 
+def repair() -> list[str]:
+    """Refaz os atalhos que ainda apontam para um lançador antigo. Devolve os lugares consertados.
+
+    Só mexe nos atalhos desta instalação (os que abrem nesta pasta do projeto): uma segunda cópia
+    do código, como a de um desenvolvedor, não toma para si os atalhos da cópia instalada.
+    """
+    fixed = []
+    here = os.path.normcase(os.path.normpath(str(PROJECT_ROOT)))
+    for place in PLACES:
+        try:
+            if not exists(place):
+                continue
+            current = read(link_path(place))
+            if os.path.normcase(os.path.normpath(current.get("folder") or "")) != here:
+                continue
+            if (os.path.normcase(current.get("target") or "") != os.path.normcase(str(launcher()))
+                    or (current.get("args") or "").strip() != arguments(place)):
+                create(place)
+                fixed.append(place)
+        except (ShortcutError, ValueError, OSError):
+            continue
+    return fixed
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     command = args[0] if args else "status"
@@ -129,6 +159,9 @@ def main(argv: list[str] | None = None) -> int:
             places = ["menu"] + ([] if "--no-desktop" in args else ["desktop"]) + (["startup"] if "--startup" in args else [])
             for place in places:
                 print(f"Atalho criado ({LABELS[place]}): {create(place)}")
+        elif command == "repair":
+            fixed = repair()
+            print("Atalhos refeitos: " + ", ".join(LABELS[place] for place in fixed) if fixed else "Nada a refazer.")
         elif command == "remove":
             for place in PLACES:
                 print(f"{LABELS[place]}: {'atalho apagado' if remove(place) else 'não havia atalho'}")

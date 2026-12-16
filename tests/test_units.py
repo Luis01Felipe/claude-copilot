@@ -276,13 +276,14 @@ def test_shortcuts() -> None:
     info = shortcuts.read(path)
     check("atalho do menu abre o mascote sem console, na pasta do projeto e com o ícone",
           path.name == "Claude Copilot.lnk" and shortcuts.exists("menu", menu)
-          and info["target"].lower().endswith(("pythonw.exe", "python.exe"))
-          and info["args"] == "-m claude_gesture_mcp.companion"
+          and info["target"].lower().endswith("pythonw.exe")
+          and info["args"] in (f'"{shortcuts.LAUNCHER}"', "-m claude_gesture_mcp.companion")
           and os.path.samefile(info["folder"], shortcuts.PROJECT_ROOT) and "gesto.ico" in info["icon"], str(info))
     startup = os.path.join(TMP, "atalhos", "inicializar")
     info = shortcuts.read(shortcuts.create("startup", startup))
     check("atalho de abrir com o Windows abre o mascote minimizado",
-          info["args"] == "-m claude_gesture_mcp.companion --minimized", info["args"])
+          info["args"] in (f'"{shortcuts.LAUNCHER}" --minimized', "-m claude_gesture_mcp.companion --minimized"),
+          info["args"])
     shortcuts.create("startup", startup)
     check("criar de novo só refaz o atalho", os.listdir(startup) == ["Claude Copilot.lnk"], str(os.listdir(startup)))
     check("remover apaga o atalho e avisa quando não havia nenhum",
