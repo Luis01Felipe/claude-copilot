@@ -1,32 +1,27 @@
-"""Lógica de gestos, portada de ``gesture-controls/src/hand-tracking/hand-tracker-3d.js``.
+"""Lógica dos gestos do copiloto.
 
-Este módulo é puro: recebe os 21 pontos da mão (MediaPipe) e devolve ações.
-Não acessa câmera, mouse nem tela, então pode ser testado com pontos sintéticos.
+Este módulo é puro: recebe os 21 pontos de cada mão (MediaPipe) e devolve o que o usuário pediu.
+Não acessa câmera nem tela, então pode ser testado com pontos sintéticos ou gravados.
 
-Os limiares de reconhecimento (0.45 da escala da mão, 0.4 do limiar para clique,
-0.8 para o polegar, 0.008 de estabilidade do pulso, esperas de 40 e 25 quadros,
-0.002 de profundidade) são os do original e não devem ser alterados sem retestar.
+Os gestos comandam só o mascote, nunca o mouse nem o teclado do Windows:
 
-Adaptações para controlar o Windows em vez de um visualizador 3D:
+* **Moldura** — as duas mãos em L (polegar e indicador abertos), como quem enquadra uma foto.
+  Segurada por meio segundo, abre a marcação da tela. Com a marcação aberta, a moldura vira um
+  retângulo na tela (``frame_region``) e parar as mãos fixa a marcação (``HandMarker``).
+* **Passar a mão** — a mão aberta atravessa a câmera para um lado. Leva o mascote para a tela
+  desse lado.
+* **Mão aberta parada** — a mão aberta, sem se mexer por quase um segundo, chama o menu de gestos.
+  Com o menu aberto, o número de dedos escolhe a opção (``FingerMenu``).
+* **Poses seguradas** — indicador + mínimo, mínimo, joinha e as outras de ``POSES``. O motor avisa
+  quando uma delas fica parada; o mascote decide o que cada uma faz.
 
-* A mão que comanda é sempre a maior do quadro (a mais próxima da câmera). O
-  original desenhava a mão dominante, mas lia os gestos de ``hands[0]``.
-* O punho fechado segura um botão real do mouse. Para o cursor não saltar do
-  indicador para o centro da palma no momento em que o botão desce, o arrasto
-  guarda o deslocamento entre os dois pontos.
-* O "ímã" de botões dependia do DOM e não existe aqui.
-* A pinça gera rolagem da roda do mouse com ganho configurável.
-* ``frame_margin`` ignora a borda do quadro da câmera para os cantos da tela
-  ficarem alcançáveis.
-* O arrasto só solta depois de alguns quadros seguidos sem punho (ou quando a mão
-  abre de vez). Com a mão fechada o MediaPipe estima pontas de dedo escondidas, e o
-  punho "piscava" várias vezes por segundo, largando o que estava sendo arrastado.
-* Punho fechado nunca conta como clique, e não há clique durante um arrasto.
-* Durante a pinça o cursor fica parado, para a rolagem não trocar de alvo.
+As medidas de mão (0,45 da escala para o punho, 0,8 para o polegar aberto, 1,1 para um dedo
+estendido) vêm do rastreador original e não devem mudar sem retestar com mãos de verdade.
 """
 
 from __future__ import annotations
 
+import collections
 import math
 from dataclasses import dataclass, field
 from typing import Any, Sequence
@@ -39,18 +34,43 @@ MIDDLE_MCP, MIDDLE_PIP, MIDDLE_TIP = 9, 10, 12
 RING_MCP, RING_PIP, RING_TIP = 13, 14, 16
 PINKY_MCP, PINKY_PIP, PINKY_TIP = 17, 18, 20
 
-MACRO_COOLDOWN_FRAMES = 40
-CLICK_COOLDOWN_FRAMES = 25
-WRIST_STABLE_DELTA = 0.008
-DEPTH_DEADZONE = 0.002
+# Moldura: abertura mínima entre polegar e indicador, distância mínima entre as mãos e tempo segurando.
+FRAME_MIN_ANGLE = 50.0
+FRAME_MIN_GAP = 0.15
+FRAME_HOLD_SECONDS = 0.5
+# Passar a mão: quanto do quadro a mão precisa atravessar, em quanto tempo, e a pausa até o próximo.
+SWIPE_DISTANCE = 0.30
+SWIPE_WINDOW_SECONDS = 0.5
+SWIPE_COOLDOWN_SECONDS = 1.2
+# Marcar a tela com as mãos. As medidas da moldura são em "mãos" (largura ou altura da moldura dividida
+# pelo tamanho da mão), para não depender da distância até a câmera. Cada tabela liga a medida a uma
+# fração da tela: a moldura mais fechada que as mãos conseguem fazer (1 mão de largura, 2,2 de altura,
+# medido na gravação de tests/data/gesto_moldura.json) marca uma região pequena; afastar as mãos
+# aumenta a região até a tela inteira.
+REGION_WIDTH = ((0.8, 0.05), (1.0, 0.09), (4.0, 1.0))
+REGION_HEIGHT = ((1.3, 0.06), (2.2, 0.14), (4.6, 1.0))
+# Onde o centro da moldura precisa chegar, no quadro da câmera, para alcançar as bordas da tela.
+REGION_CENTER_X = (0.25, 0.75)
+REGION_CENTER_Y = (0.30, 0.78)
+MARK_HOLD_SECONDS = 1.0  # tempo com a moldura parada para fixar a marcação
+MARK_TOLERANCE = 0.03  # quanto a região pode tremer, em fração da tela, e ainda contar como parada
+MARK_SMOOTHING = 0.4  # peso do quadro novo na suavização da região
+POSE_HOLD_SECONDS = 0.7  # tempo segurando uma pose para ela virar comando
+POSE_GRACE_SECONDS = 0.15  # falha do detector no meio de uma pose segurada que ainda é perdoada
+POSE_RELEASE_SECONDS = 0.25  # tempo sem a pose para o mesmo comando poder valer de novo
+# Mão aberta parada: quanto tempo, e quanto ela pode tremer (em fração do quadro) sem deixar de contar.
+PALM_HOLD_SECONDS = 0.8
+PALM_TOLERANCE = 0.06
+# Menu de gestos: o número de dedos escolhe a opção. Quatro dedos e mão aberta valem o mesmo, porque
+# a câmera confunde o polegar. Polegar para baixo volta.
+MENU_POSES = {"pointing": 1, "victory": 2, "three": 3, "four": 4, "open_palm": 4, "thumbs_down": "back"}
+POSE_SETTLE_SECONDS = 0.6  # pausa depois da moldura, enquanto as mãos mudam de posição
 
 COLORS = {
     "cyan": (0, 255, 255),
-    "pink": (255, 0, 255),
-    "lime": (0, 255, 0),
-    "magenta": (255, 0, 200),
+    "magenta": (255, 0, 255),
+    "green": (0, 255, 0),
     "yellow": (255, 255, 0),
-    "red": (255, 40, 40),
     "orange": (255, 165, 0),
     "gray": (150, 150, 150),
 }
@@ -63,23 +83,10 @@ def dist3(a: Any, b: Any) -> float:
 @dataclass
 class HandFeatures:
     lm: Sequence[Any]
-    is_pinching: bool
     is_fist: bool
-    is_thumb_out_macro: bool
     hand_size_2d: float
-    is_click_left: bool
-    is_click_right: bool
     fingers: dict[str, bool]  # dedo estendido?
     pose: str
-    # Distância polegar -> ponta do dedo dividida pelo limiar (0.45 da escala da mão).
-    # Pinça/punho quando < 1.0; clique quando < click_ratio (0.4 no original).
-    index_ratio: float = 9.0
-    middle_ratio: float = 9.0
-    ring_ratio: float = 9.0
-
-    @property
-    def index_tip(self) -> Any:
-        return self.lm[INDEX_TIP]
 
     @property
     def palm_center(self) -> Any:
@@ -93,9 +100,14 @@ class HandFeatures:
     def fingers_up(self) -> int:
         return sum(self.fingers.values())
 
+    @property
+    def is_open(self) -> bool:
+        """Os quatro dedos estendidos (o polegar tanto faz)."""
+        return all(self.fingers[name] for name in ("index", "middle", "ring", "pinky"))
+
 
 def _classify_pose(lm: Sequence[Any], fingers: dict[str, bool], is_fist: bool) -> str:
-    """Nome da pose mostrada ao Claude. Não participa do controle do mouse."""
+    """Nome da pose da mão, mostrado ao usuário e usado nos comandos por pose."""
     idx, mid, ring, pinky, thumb = (
         fingers["index"], fingers["middle"], fingers["ring"], fingers["pinky"], fingers["thumb"],
     )
@@ -126,31 +138,18 @@ def _classify_pose(lm: Sequence[Any], fingers: dict[str, bool], is_fist: bool) -
     return "fist" if is_fist else "other"
 
 
-def analyze_hand(lm: Sequence[Any], click_ratio: float = 0.4) -> HandFeatures:
-    """Extrai os gestos de uma mão. Mesmas contas do ``predict()`` original."""
+def analyze_hand(lm: Sequence[Any]) -> HandFeatures:
+    """Quais dedos estão estendidos, se a mão está fechada e que pose ela faz."""
     wrist = lm[WRIST]
-    d8 = dist3(lm[INDEX_TIP], lm[THUMB_TIP])
-    d12 = dist3(lm[MIDDLE_TIP], lm[THUMB_TIP])
-    d16 = dist3(lm[RING_TIP], lm[THUMB_TIP])
     scale = dist3(wrist, lm[MIDDLE_MCP])
     thresh = scale * 0.45
-    hand_size_2d = math.hypot(wrist.x - lm[MIDDLE_MCP].x, wrist.y - lm[MIDDLE_MCP].y)
-
-    # Dedo fechado: a ponta está mais perto do pulso do que a base do dedo.
-    index_curled = dist3(lm[INDEX_TIP], wrist) < dist3(lm[INDEX_MCP], wrist)
-    middle_curled = dist3(lm[MIDDLE_TIP], wrist) < dist3(lm[MIDDLE_MCP], wrist)
-    ring_curled = dist3(lm[RING_TIP], wrist) < dist3(lm[RING_MCP], wrist)
-    thumb_extended = dist3(lm[THUMB_TIP], lm[MIDDLE_MCP]) > scale * 0.8
-    is_thumb_out_macro = index_curled and middle_curled and ring_curled and thumb_extended and d8 > thresh
-
-    is_pinching = d8 < thresh
-    is_fist = d8 < thresh and d12 < thresh
+    is_fist = dist3(lm[INDEX_TIP], lm[THUMB_TIP]) < thresh and dist3(lm[MIDDLE_TIP], lm[THUMB_TIP]) < thresh
 
     def extended(tip: int, pip: int) -> bool:
         return dist3(lm[tip], wrist) > dist3(lm[pip], wrist) * 1.1
 
     fingers = {
-        "thumb": thumb_extended,
+        "thumb": dist3(lm[THUMB_TIP], lm[MIDDLE_MCP]) > scale * 0.8,
         "index": extended(INDEX_TIP, INDEX_PIP),
         "middle": extended(MIDDLE_TIP, MIDDLE_PIP),
         "ring": extended(RING_TIP, RING_PIP),
@@ -158,17 +157,10 @@ def analyze_hand(lm: Sequence[Any], click_ratio: float = 0.4) -> HandFeatures:
     }
     return HandFeatures(
         lm=lm,
-        is_pinching=is_pinching,
         is_fist=is_fist,
-        is_thumb_out_macro=is_thumb_out_macro,
-        hand_size_2d=hand_size_2d,
-        is_click_left=d12 < thresh * click_ratio,
-        is_click_right=d16 < thresh * click_ratio,
+        hand_size_2d=math.hypot(wrist.x - lm[MIDDLE_MCP].x, wrist.y - lm[MIDDLE_MCP].y),
         fingers=fingers,
         pose=_classify_pose(lm, fingers, is_fist),
-        index_ratio=d8 / thresh if thresh else 9.0,
-        middle_ratio=d12 / thresh if thresh else 9.0,
-        ring_ratio=d16 / thresh if thresh else 9.0,
     )
 
 
@@ -182,224 +174,387 @@ def dominant_hand(hands: Sequence[Sequence[Any]]) -> int:
     return best
 
 
+# ------------------------------------------------------------------ moldura ----
+
+def is_frame_hand(hand: HandFeatures) -> bool:
+    """Mão em L: polegar e indicador abertos em ângulo, médio e anelar recolhidos."""
+    fingers = hand.fingers
+    if not (fingers["thumb"] and fingers["index"]) or fingers["middle"] or fingers["ring"]:
+        return False
+    lm = hand.lm
+    thumb = (lm[THUMB_TIP].x - lm[THUMB_MCP].x, lm[THUMB_TIP].y - lm[THUMB_MCP].y)
+    index = (lm[INDEX_TIP].x - lm[INDEX_MCP].x, lm[INDEX_TIP].y - lm[INDEX_MCP].y)
+    norm = math.hypot(*thumb) * math.hypot(*index)
+    if norm < 1e-9:
+        return False
+    cosine = max(-1.0, min(1.0, (thumb[0] * index[0] + thumb[1] * index[1]) / norm))
+    return math.degrees(math.acos(cosine)) >= FRAME_MIN_ANGLE
+
+
+def frame_box(hands: Sequence[HandFeatures]) -> tuple[float, float, float, float] | None:
+    """A moldura formada por duas mãos em L: (x1, y1, x2, y2) no quadro da câmera, ou None."""
+    shaped = [hand for hand in hands if is_frame_hand(hand)]
+    if len(shaped) < 2:
+        return None
+    a, b = shaped[0], shaped[1]
+    if abs(a.palm_center.x - b.palm_center.x) < FRAME_MIN_GAP:  # uma mão na frente da outra não enquadra nada
+        return None
+    points = [hand.lm[tip] for hand in (a, b) for tip in (THUMB_TIP, INDEX_TIP)]
+    xs, ys = [p.x for p in points], [p.y for p in points]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def frame_scale(hands: Sequence[HandFeatures]) -> float:
+    """Tamanho médio das duas mãos da moldura no quadro da câmera. 0 se não há moldura."""
+    shaped = [hand for hand in hands if is_frame_hand(hand)][:2]
+    return sum(hand.hand_size_2d for hand in shaped) / 2 if len(shaped) == 2 else 0.0
+
+
+def _interpolate(table: Sequence[tuple[float, float]], value: float) -> float:
+    """Liga os pontos da tabela por retas. Fora dela, vale o primeiro ou o último ponto."""
+    if value <= table[0][0]:
+        return table[0][1]
+    for (x1, y1), (x2, y2) in zip(table, table[1:]):
+        if value <= x2:
+            return y1 + (y2 - y1) * (value - x1) / (x2 - x1)
+    return table[-1][1]
+
+
+def frame_region(box: tuple[float, float, float, float], scale: float) -> tuple[float, float, float, float]:
+    """A região da tela que a moldura enquadra: (x, y, largura, altura), em frações da tela.
+
+    A moldura funciona como um visor: onde ela está no quadro da câmera diz onde a região fica na tela,
+    e o quanto as mãos estão afastadas diz o tamanho. A câmera não é espelhada, então a moldura à
+    direita do usuário (à esquerda na imagem) marca o lado direito da tela.
+    """
+    x1, y1, x2, y2 = box
+    size = max(scale, 1e-6)
+    width = _interpolate(REGION_WIDTH, (x2 - x1) / size)
+    height = _interpolate(REGION_HEIGHT, (y2 - y1) / size)
+
+    def place(value: float, low: float, high: float) -> float:
+        return max(0.0, min(1.0, (value - low) / (high - low)))
+
+    cx = 1.0 - place((x1 + x2) / 2, *REGION_CENTER_X)
+    cy = place((y1 + y2) / 2, *REGION_CENTER_Y)
+    x = max(0.0, min(1.0 - width, cx - width / 2))  # a região inteira cabe na tela
+    y = max(0.0, min(1.0 - height, cy - height / 2))
+    return x, y, width, height
+
+
+class Hold:
+    """Dispara uma vez quando algo fica ativo por ``seconds``. Só arma de novo depois de uma pausa.
+
+    ``grace`` perdoa quadros perdidos no meio (o detector de mãos falha de vez em quando) e ``rearm``
+    é a pausa que separa um gesto do próximo, para uma moldura parada não disparar em série.
+    """
+
+    def __init__(self, seconds: float = FRAME_HOLD_SECONDS, grace: float = 0.2, rearm: float = 0.6) -> None:
+        self.seconds, self.grace, self.rearm = seconds, grace, rearm
+        self._start: float | None = None
+        self._last: float | None = None
+        self._fired = False
+
+    @property
+    def fired(self) -> bool:
+        return self._fired
+
+    def progress(self, now: float) -> float:
+        """De 0 a 1: quanto falta segurar."""
+        if self._start is None:
+            return 0.0
+        return 1.0 if self._fired else min(1.0, (now - self._start) / self.seconds)
+
+    def update(self, active: bool, now: float) -> bool:
+        if active:
+            self._last = now
+            if self._start is None:
+                self._start = now
+            if not self._fired and now - self._start >= self.seconds:
+                self._fired = True
+                return True
+            return False
+        gap = now - self._last if self._last is not None else math.inf
+        if self._fired:
+            if gap > self.rearm:
+                self._fired, self._start = False, None
+        elif gap > self.grace:
+            self._start = None
+        return False
+
+
+# ------------------------------------------------------------ passar a mão ----
+
+class SwipeDetector:
+    """Reconhece a mão aberta atravessando o quadro para um lado.
+
+    Devolve "left" ou "right", do ponto de vista do usuário. A câmera não é espelhada: a mão que vai
+    para a direita do usuário anda para a esquerda na imagem.
+    """
+
+    def __init__(self, distance: float = SWIPE_DISTANCE, window: float = SWIPE_WINDOW_SECONDS,
+                 cooldown: float = SWIPE_COOLDOWN_SECONDS) -> None:
+        self.distance, self.window, self.cooldown = distance, window, cooldown
+        self._trail: collections.deque = collections.deque()
+        self._ready_at = 0.0
+
+    def reset(self) -> None:
+        self._trail.clear()
+
+    def update(self, hand: HandFeatures | None, now: float) -> str | None:
+        if hand is None or not hand.is_open:
+            if self._trail and now - self._trail[-1][0] > 0.2:  # a mão sumiu ou fechou de vez
+                self._trail.clear()
+            return None
+        center = hand.palm_center
+        trail = self._trail
+        if trail:
+            step, travelled = center.x - trail[-1][1], trail[-1][1] - trail[0][1]
+            if step * travelled < 0 and abs(step) > 0.015:  # voltou (mais que um tremor): recomeça daqui
+                trail.clear()
+        trail.append((now, center.x, center.y))
+        while trail and now - trail[0][0] > self.window:
+            trail.popleft()
+        dx = center.x - trail[0][1]
+        dy = center.y - trail[0][2]
+        if now < self._ready_at or abs(dx) < self.distance or abs(dy) > 0.6 * abs(dx):
+            return None
+        trail.clear()
+        self._ready_at = now + self.cooldown
+        return "left" if dx > 0 else "right"
+
+
+# ------------------------------------------------------- mão aberta parada ----
+
+class PalmHold:
+    """Dispara uma vez quando a mão aberta fica parada por ``seconds``. Só arma de novo depois de a
+    mão fechar ou sair do quadro: a mão que continua levantada não dispara em série."""
+
+    def __init__(self, seconds: float = PALM_HOLD_SECONDS, tolerance: float = PALM_TOLERANCE) -> None:
+        self.seconds, self.tolerance = seconds, tolerance
+        self._origin: tuple[float, float] | None = None
+        self._start = 0.0
+        self._last = -math.inf
+        self._spent = False
+
+    def spend(self) -> None:
+        """Gasta a mão que está à vista (acabou de fazer outro gesto): ela não chama o menu."""
+        self._spent = True
+
+    def progress(self, now: float) -> float:
+        if self._origin is None or self._spent:
+            return 0.0
+        return min(1.0, (now - self._start) / self.seconds)
+
+    def update(self, hand: HandFeatures | None, now: float) -> bool:
+        if hand is None or not hand.is_open:
+            if now - self._last > 0.3:  # fechou ou sumiu de vez: a próxima mão aberta conta do zero
+                self._origin, self._spent = None, False
+            return False
+        self._last = now
+        center = (hand.palm_center.x, hand.palm_center.y)
+        if self._origin is None or math.dist(center, self._origin) > self.tolerance:
+            self._origin, self._start = center, now  # mexeu: a contagem recomeça
+        if self._spent or now - self._start < self.seconds:
+            return False
+        self._spent = True
+        return True
+
+
+# ------------------------------------------------------------------- quadro ----
+
 @dataclass
 class StepResult:
-    """Saída de um quadro. ``actions`` usa coordenadas relativas ao monitor controlado."""
+    """Saída de um quadro. ``events``: ("frame",), ("swipe", "left" | "right") ou ("palm",)."""
 
     status: str = "Aguardando mãos..."
     color: str = "gray"
     hand: HandFeatures | None = None
-    # ("move", x, y) | ("click", botão, x, y) | ("down", botão) | ("up", botão)
-    # | ("wheel", delta) | ("mode", alternativo: bool)
-    actions: list[tuple] = field(default_factory=list)
+    events: list[tuple] = field(default_factory=list)
+    box: tuple[float, float, float, float] | None = None  # moldura em formação, para o preview
+    scale: float = 0.0  # tamanho das mãos da moldura, para medir a moldura em "mãos"
+    progress: float = 0.0  # quanto da moldura já foi segurado, de 0 a 1
 
 
-class GestureLogic:
-    def __init__(
-        self,
-        smoothing: float = 4.0,
-        frame_margin: float = 0.12,
-        fist_button: str = "left",
-        fist_alt_button: str = "middle",
-        wheel_gain: float = 8000.0,
-        click_ratio: float = 0.4,
-        wrist_stable_delta: float = WRIST_STABLE_DELTA,
-        click_cooldown_frames: int = CLICK_COOLDOWN_FRAMES,
-        fist_release_frames: int = 5,
-        depth_deadzone: float = DEPTH_DEADZONE,
-        pinch_freeze: bool = True,
-    ) -> None:
-        self.smoothing = max(1.0, smoothing)
-        self.frame_margin = min(max(frame_margin, 0.0), 0.4)
-        self.fist_button = fist_button
-        self.fist_alt_button = fist_alt_button
-        self.wheel_gain = wheel_gain
-        self.click_ratio = click_ratio
-        self.wrist_stable_delta = wrist_stable_delta
-        self.click_cooldown_frames = click_cooldown_frames
-        self.fist_release_frames = max(0, fist_release_frames)
-        self.depth_deadzone = depth_deadzone
-        self.pinch_freeze = pinch_freeze
-        self.last_wrist_delta = 1.0
-        self._fist_miss = 0
-        self._pinch_pos: tuple[float, float] | None = None
+SIDE_PT = {"left": "esquerda", "right": "direita"}
 
-        self.width = 1920
-        self.height = 1080
-        self.prev_x = self.width / 2
-        self.prev_y = self.height / 2
-        self.active_button: str | None = None
-        self.drag_offset: tuple[float, float] | None = None
-        self.prev_hand_depth = 0.0
-        self.prev_wrist: tuple[float, float] | None = None
-        self.click_lock = False
-        self.click_lock_pos: tuple[float, float] | None = None
-        self.click_cooldown = 0
-        self.macro_cooldown = 0
-        self.alt_mode = False  # "isRotationMode" no original
-        self._wheel_acc = 0.0
 
-    def set_screen(self, width: int, height: int) -> None:
-        if (width, height) != (self.width, self.height):
-            self.width, self.height = width, height
-            self.prev_x = min(self.prev_x, width - 1)
-            self.prev_y = min(self.prev_y, height - 1)
+class CopilotLogic:
+    """Junta a moldura e o passar a mão. Um ``step`` por quadro da câmera."""
 
-    def sync_cursor(self, x: float, y: float) -> None:
-        """Informa onde o cursor real está, para a suavização partir dali."""
-        self.prev_x = min(max(x, 0), self.width - 1)
-        self.prev_y = min(max(y, 0), self.height - 1)
+    def __init__(self) -> None:
+        self.frame = Hold()
+        self.swipe = SwipeDetector()
+        self.palm = PalmHold()
+        self._flash: tuple[str, str, float] | None = None  # aviso do último gesto: texto, cor, até quando
 
-    def _map(self, point: Any) -> tuple[float, float]:
-        m = self.frame_margin
-        span = 1 - 2 * m
-        nx = min(max(((1 - point.x) - m) / span, 0.0), 1.0)  # câmera espelhada
-        ny = min(max((point.y - m) / span, 0.0), 1.0)
-        return nx * (self.width - 1), ny * (self.height - 1)
+    def reset(self) -> None:
+        self.frame = Hold()
+        self.swipe.reset()
+        self.palm = PalmHold()
+        self._flash = None
 
-    def _set_button(self, button: str | None, actions: list[tuple]) -> None:
-        if button == self.active_button:
-            return
-        if self.active_button:
-            actions.append(("up", self.active_button))
-        if button:
-            actions.append(("down", button))
-        self.active_button = button
-
-    def release(self) -> list[tuple]:
-        """Solta o que estiver preso (mão sumiu, controle suspenso, Claude assumiu)."""
-        actions: list[tuple] = []
-        self._set_button(None, actions)
-        self.drag_offset = None
-        self.prev_hand_depth = 0.0
-        self.click_lock = False
-        self.click_lock_pos = None
-        self._wheel_acc = 0.0
-        self._fist_miss = 0
-        self._pinch_pos = None
-        return actions
-
-    def step(self, hands: Sequence[Sequence[Any]]) -> StepResult:
+    def step(self, hands: Sequence[Sequence[Any]], now: float) -> StepResult:
         res = StepResult()
-        if not hands:
-            res.actions = self.release()
-            return res
+        features = [analyze_hand(lm) for lm in hands]
+        if features:
+            res.hand = features[dominant_hand(hands)]
+            res.status, res.color = "Mão à vista", "cyan"
 
-        h = analyze_hand(hands[dominant_hand(hands)], self.click_ratio)
-        res.hand = h
-        status = "Movendo cursor"
-        color = "cyan"
+        res.box = frame_box(features)
+        res.scale = frame_scale(features) if res.box is not None else 0.0
+        if self.frame.update(res.box is not None, now):
+            res.events.append(("frame",))
+            self._flash = ("Marcação da tela aberta", "green", now + 1.5)
+        res.progress = self.frame.progress(now) if res.box is not None else 0.0
 
-        if self.macro_cooldown > 0:
-            self.macro_cooldown -= 1
-        if self.click_cooldown > 0:
-            self.click_cooldown -= 1
+        # Com duas mãos à vista o usuário está montando a moldura, não passando a mão.
+        side = self.swipe.update(res.hand if len(features) == 1 else None, now)
+        if len(features) != 1:
+            self.swipe.reset()
+        if side:
+            res.events.append(("swipe", side))
+            self.palm.spend()  # a mão que acabou de passar não chama o menu ao parar
+            self._flash = (f"Mascote para a {SIDE_PT[side]}", "magenta", now + 1.5)
 
-        if self.prev_wrist is None:
-            wrist_delta = 1.0
-        else:
-            wrist_delta = math.hypot(h.wrist[0] - self.prev_wrist[0], h.wrist[1] - self.prev_wrist[1])
-        self.prev_wrist = h.wrist
-        self.last_wrist_delta = wrist_delta
-        wrist_stable = wrist_delta < self.wrist_stable_delta
+        if self.palm.update(res.hand if len(features) == 1 else None, now):
+            res.events.append(("palm",))
+            self._flash = ("Menu de gestos aberto", "green", now + 1.5)
 
-        # Punho com tolerância: durante um arrasto, alguns quadros sem punho não soltam o botão.
-        clearly_open = h.fingers["index"] and h.fingers["middle"] and h.fingers["ring"]
-        fist = h.is_fist
-        if fist:
-            self._fist_miss = 0
-        elif self.active_button and not clearly_open and self._fist_miss < self.fist_release_frames:
-            self._fist_miss += 1
-            fist = True
-
-        target_x, target_y = self._map(h.index_tip)
-
-        # --- 1. Macro (polegar para o lado, mão fechada): alterna o modo do punho ---
-        if h.is_thumb_out_macro and self.macro_cooldown == 0 and wrist_stable:
-            self.alt_mode = not self.alt_mode
-            self.macro_cooldown = MACRO_COOLDOWN_FRAMES
-            res.actions.append(("mode", self.alt_mode))
-        if self.alt_mode:
-            status = f"Modo alternativo: punho = botão {_BUTTON_PT[self.fist_alt_button]}"
-            color = "pink"
-
-        # --- 2. Clique (prioridade máxima) ---
-        is_click_intent = (
-            wrist_stable
-            and (h.is_click_left or h.is_click_right)
-            and self.click_cooldown == 0
-            and not h.is_thumb_out_macro
-            and not fist  # mão fechando ou arrastando não é clique
-        )
-        if not is_click_intent:
-            self.click_lock = False
-            self.click_lock_pos = None
-
-        if is_click_intent:
-            is_right = h.is_click_right
-            status = "Clique direito (anelar + polegar)" if is_right else "Clique esquerdo (médio + polegar)"
-            color = "magenta" if is_right else "lime"
-            self._set_button(None, res.actions)
-            if not self.click_lock:
-                self.click_lock = True
-                self.click_lock_pos = (self.prev_x, self.prev_y)
-                res.actions.append(("click", "right" if is_right else "left", self.prev_x, self.prev_y))
-                self.click_cooldown = self.click_cooldown_frames
-            target_x, target_y = self.click_lock_pos
-            self.drag_offset = None
-            self._pinch_pos = None
-
-        # --- 3. Punho fechado: segura um botão e arrasta ---
-        elif fist:
-            self._pinch_pos = None
-            palm_x, palm_y = self._map(h.palm_center)
-            if self.drag_offset is None:
-                self.drag_offset = (self.prev_x - palm_x, self.prev_y - palm_y)
-            target_x = min(max(palm_x + self.drag_offset[0], 0), self.width - 1)
-            target_y = min(max(palm_y + self.drag_offset[1], 0), self.height - 1)
-            button = self.fist_alt_button if self.alt_mode else self.fist_button
-            status = f"Arrastando (botão {_BUTTON_PT[button]})"
-            color = "yellow" if self.alt_mode else "red"
-            self._set_button(button, res.actions)
-            self.prev_hand_depth = 0.0
-
-        else:
-            self.drag_offset = None
-            self._set_button(None, res.actions)
-            # --- 4. Pinça + aproximar/afastar a mão: roda do mouse ---
-            if h.is_pinching and not h.is_thumb_out_macro:
-                status = "Rolagem (aproxime ou afaste a mão)"
-                color = "orange"
-                if self.pinch_freeze:
-                    if self._pinch_pos is None:
-                        self._pinch_pos = (self.prev_x, self.prev_y)
-                    target_x, target_y = self._pinch_pos
-                if self.prev_hand_depth > 0:
-                    delta = h.hand_size_2d - self.prev_hand_depth
-                    if abs(delta) > self.depth_deadzone:
-                        self._wheel_acc += delta * self.wheel_gain
-                        status = "Rolagem: para cima / zoom in" if delta > 0 else "Rolagem: para baixo / zoom out"
-                        if abs(self._wheel_acc) >= 30:
-                            amount = int(self._wheel_acc)
-                            self._wheel_acc -= amount
-                            res.actions.append(("wheel", amount))
-                self.prev_hand_depth = h.hand_size_2d
-            # --- 5. Neutro: só move o cursor ---
-            else:
-                self.prev_hand_depth = 0.0
-                self._wheel_acc = 0.0
-                self._pinch_pos = None
-
-        # Suavização do cursor (mesma fórmula do original)
-        self.prev_x += (target_x - self.prev_x) / self.smoothing
-        self.prev_y += (target_y - self.prev_y) / self.smoothing
-        res.actions.append(("move", self.prev_x, self.prev_y))
-        res.status = status
-        res.color = color
+        if self._flash is not None and now < self._flash[2]:
+            res.status, res.color = self._flash[0], self._flash[1]
+        elif res.box is not None and not self.frame.fired:
+            res.status, res.color = "Moldura: segure para marcar a tela", "yellow"
+        elif self.palm.progress(now) > 0.35:
+            res.status, res.color = "Mão aberta: segure para abrir o menu", "yellow"
         return res
 
 
-_BUTTON_PT = {"left": "esquerdo", "middle": "do meio", "right": "direito"}
+class PoseCommands:
+    """Transforma poses seguradas em comandos. ``commands`` liga cada pose ao seu comando.
+
+    * A pose precisa ficar ``hold`` segundos. Uma falha curta do detector no meio (``grace``) é perdoada.
+    * Cada comando vale uma vez. Para valer de novo, a mão precisa largar a pose por ``release`` segundos.
+    """
+
+    def __init__(self, commands: dict, hold: float = POSE_HOLD_SECONDS, grace: float = POSE_GRACE_SECONDS,
+                 release: float = POSE_RELEASE_SECONDS) -> None:
+        self.commands = dict(commands)
+        self.hold, self.grace, self.release = hold, grace, release
+        self.reset()
+
+    def reset(self, blocked: Any = None) -> None:
+        """Recomeça. ``blocked``: um comando cuja pose já está à vista e, por isso, ainda não vale."""
+        self._current: Any = None  # o comando que a mão pede agora
+        self._since = 0.0
+        self._seen = -math.inf  # última vez em que a pose do comando atual foi vista
+        self._blocked = blocked
+        self._free_since: float | None = None  # desde quando a mão largou o comando bloqueado
+
+    def update(self, pose: str | None, now: float) -> tuple[Any, float, Any]:
+        """Um quadro. Devolve (comando pedido agora, quanto já foi segurado de 0 a 1, comando que valeu)."""
+        command = self.commands.get(pose) if pose else None
+        if self._blocked is not None:
+            if command == self._blocked:
+                self._free_since = None
+            else:
+                if self._free_since is None:
+                    self._free_since = now
+                if now - self._free_since >= self.release:
+                    self._blocked = None
+        if command is None:
+            if self._current is not None and now - self._seen > self.grace:
+                self._current = None
+        else:
+            if command != self._current:
+                self._current, self._since = command, now
+            self._seen = now
+        if self._current is None or self._current == self._blocked:
+            return None, 0.0, None
+        progress = min(1.0, (now - self._since) / self.hold)
+        if command is None or progress < 1.0:
+            return self._current, progress, None
+        self._blocked, self._free_since = self._current, None
+        return self._current, 1.0, self._current
+
+
+class FingerMenu(PoseCommands):
+    """As escolhas de um menu de gestos: 1 a 4 dedos escolhem a opção e polegar para baixo ("back") volta."""
+
+    def __init__(self, hold: float = POSE_HOLD_SECONDS) -> None:
+        super().__init__(MENU_POSES, hold=hold)
+
+
+@dataclass
+class MarkStep:
+    """Saída de um quadro da marcação pelas mãos."""
+
+    region: tuple[float, float, float, float] | None = None  # região enquadrada agora, em frações da tela
+    progress: float = 0.0  # quanto do tempo parado já passou, de 0 a 1
+    fixed: bool = False  # a região acabou de ser fixada: vira uma marcação
+    command: str | None = None  # "mic", "send" ou "undo": uma pose segurada pediu isso
+
+
+class HandMarker:
+    """Marca regiões da tela só com as mãos. Um ``update`` por quadro da câmera.
+
+    * Com a moldura à vista, a região a acompanha. Parada por ``hold`` segundos, ela é fixada. Para
+      marcar outra, a moldura precisa ser desfeita e montada de novo.
+    * Sem moldura, uma pose segurada vira comando: a pose do microfone dita o comentário, joinha
+      envia e polegar para baixo desfaz. Cada pose vale uma vez; para repetir, solte e faça de novo.
+    """
+
+    COMMANDS = {"thumbs_up": "send", "thumbs_down": "undo"}
+
+    def __init__(self, mic_poses: Sequence[str] = ("rock",), hold: float = MARK_HOLD_SECONDS,
+                 tolerance: float = MARK_TOLERANCE) -> None:
+        self._poses = PoseCommands({**{pose: "mic" for pose in mic_poses}, **self.COMMANDS})
+        self.hold, self.tolerance = hold, tolerance
+        self.reset()
+
+    def reset(self, not_before: float = 0.0) -> None:
+        """Recomeça. ``not_before``: instante a partir do qual o tempo parado passa a contar, para a
+        moldura que abriu a marcação não virar, sem querer, a primeira região."""
+        self._not_before = not_before
+        self._region: tuple[float, float, float, float] | None = None  # suavizada
+        self._anchor: tuple[float, float, float, float] | None = None  # onde a região parou
+        self._still_since = 0.0
+        self._last_box = -math.inf
+        self._fixed = False  # já fixou com esta moldura: espera ela ser desfeita
+        self._poses.reset()
+
+    def update(self, box: tuple[float, float, float, float] | None, scale: float, pose: str | None,
+               now: float) -> MarkStep:
+        step = MarkStep()
+        if box is not None and scale > 0:
+            self._last_box = now
+            self._poses.reset()
+            if self._fixed:
+                return step  # a marcação já foi feita: esta moldura não marca de novo
+            target = frame_region(box, scale)
+            if self._region is None:
+                self._region = target
+            else:
+                self._region = tuple(old + (new - old) * MARK_SMOOTHING for old, new in zip(self._region, target))
+            if self._anchor is None or max(abs(a - b) for a, b in zip(self._anchor, self._region)) > self.tolerance:
+                self._anchor = self._region  # mexeu: a contagem recomeça
+                self._still_since = max(now, self._not_before)
+            step.region = self._region
+            step.progress = max(0.0, min(1.0, (now - self._still_since) / self.hold))
+            if step.progress >= 1.0:
+                step.fixed, self._fixed = True, True
+                step.region = self._anchor  # o ponto em que parou, sem o tremor do fim
+            return step
+
+        gap = now - self._last_box
+        if gap > 0.25:  # a moldura foi desfeita (um quadro perdido no meio não conta)
+            self._region = self._anchor = None
+            self._fixed = False
+        if gap < POSE_SETTLE_SECONDS:  # as mãos ainda estão se desfazendo da moldura
+            self._poses.reset()
+            return step
+        step.command = self._poses.update(pose, now)[2]
+        return step
 
 
 class PoseHold:

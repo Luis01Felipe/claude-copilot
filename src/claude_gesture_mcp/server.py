@@ -3,6 +3,7 @@
 import atexit
 import base64
 import functools
+import os
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ from pydantic import Field
 from . import __version__, screen, system, win32_input
 from .camera import Camera, CameraError
 from . import ipc
-from .config import Settings, load_settings, save_settings
+from .config import Settings, load_settings
 from .gestures import POSE_PT, GestureEngine, GestureError
 from .safety import ControlPaused, ControlState, HotkeyListener, beep
 from .speech import Speaker, SpeechError
@@ -32,12 +33,13 @@ pixels da ÚLTIMA imagem devolvida por `screenshot` (não da tela real). O anel 
 2. Depois de agir, confira o resultado: passe `screenshot_after=true` na própria ação ou chame `screenshot`.
 3. Texto pequeno: use `screen_zoom` na região em vez de adivinhar.
 4. Prefira atalhos (`press_keys`) e `app_launch`/`window_focus` a caçar ícones com o mouse.
-5. Há vários monitores: `screen_info` lista todos; `screenshot(monitor=N)` escolhe um.
+5. Há vários monitores: `screen_info` lista todos e diz em qual está o mascote; \
+`screenshot(monitor=N)` escolhe um.
 
 Trabalho em conjunto com o usuário:
-- O usuário também controla o mouse por gestos (`gestures_start`). Quando você age, os gestos \
-soltam o mouse por instantes; não dispute o cursor com ele.
-- O anel rosa mostra para onde o usuário está apontando: "o que é isto?" se refere a esse ponto.
+- Os gestos de mão (`gestures_start`) comandam só o mascote, nunca o mouse: a moldura com as duas mãos \
+abre a marcação da tela (ele escolhe a região com a moldura e dita o comentário), e passar a mão aberta para um lado leva o mascote para a outra tela.
+- O anel rosa mostra onde está o cursor do usuário: "o que é isto?" se refere a esse ponto.
 - O mascote no canto da tela (`mascot_show`) mostra a câmera e os comandos, e tem um chat próprio, \
 separado desta conversa. Com ele aberto, `gestures_start` usa a câmera dele. Use `mascot_show(message=...)` \
 para deixar um recado visível quando o usuário não estiver olhando esta conversa.
@@ -137,14 +139,31 @@ def _text(text: str) -> TextContent:
     return TextContent(type="text", text=text)
 
 
+def _mascot_monitor() -> Optional[int]:
+    """Monitor em que o mascote está, ou None se ele não está aberto."""
+    r = rt()
+    if not ipc.alive(r.settings.log_dir):
+        return None
+    try:
+        where = ipc.call(r.settings.log_dir, "ui", "where")
+    except ipc.CompanionError:
+        return None
+    return where.get("monitor") if isinstance(where, dict) else None
+
+
 def _capture(monitor: Optional[int], fmt: str = "jpeg", max_size: Optional[int] = None, show_cursor: bool = True):
     r = rt()
+    home = None
+    if monitor is None and os.environ.get("CLAUDE_GESTURE_CHAT") == "mascot":
+        # No chat do mascote, "a tela" é a tela em que ele está, que pode não ser a primária.
+        home = monitor = _mascot_monitor()
     edge = max(320, min(int(max_size), 3840)) if max_size else r.max_edge
     data, fmt, frame, cursor = screen.screenshot(
         monitor, edge, fmt=fmt, quality=r.settings.screenshot_jpeg_quality, show_cursor=show_cursor
     )
     parts = [
-        f"Monitor {frame.monitor}" if frame.monitor else "Todos os monitores",
+        (f"Monitor {frame.monitor}" + (" (onde o mascote está)" if home else ""))
+        if frame.monitor else "Todos os monitores",
         f"imagem {frame.img_w}x{frame.img_h}",
         f"tela real {frame.phys_w}x{frame.phys_h}",
     ]
@@ -209,7 +228,8 @@ _BUTTON_PT = {"left": "esquerdo", "right": "direito", "middle": "do meio"}
 def screenshot(
     monitor: Annotated[
         Optional[int],
-        Field(description="Monitor a capturar (veja `screen_info`). Omitido = primário. 0 = todos juntos."),
+        Field(description="Monitor a capturar (veja `screen_info`). Omitido = o monitor do mascote, no chat dele; "
+                          "fora dele, o primário. 0 = todos juntos."),
     ] = None,
     format: Annotated[Literal["jpeg", "png"], Field(description="png é mais nítido e mais pesado.")] = "jpeg",
     max_size: Annotated[Optional[int], Field(description="Maior lado da imagem em pixels. Padrão 1568.")] = None,
@@ -237,12 +257,13 @@ def screen_zoom(x1: ImgX, y1: ImgY, x2: ImgX, y2: ImgY):
 def screen_info() -> str:
     """Lista os monitores, a posição do cursor e a janela em primeiro plano."""
     r = rt()
+    home = _mascot_monitor()
     lines = ["Monitores (índice para `screenshot`):"]
     for m in screen.list_monitors():
         if m["all"]:
             lines.append(f"  0: todos juntos, {m['width']}x{m['height']} a partir de ({m['left']}, {m['top']})")
         else:
-            tag = " [primário]" if m["primary"] else ""
+            tag = (" [primário]" if m["primary"] else "") + (" [o mascote está aqui]" if m["index"] == home else "")
             lines.append(f"  {m['index']}: {m['width']}x{m['height']} em ({m['left']}, {m['top']}){tag}")
     px, py = win32_input.get_cursor_pos()
     frame = screen.current_frame(r.max_edge)
@@ -647,8 +668,7 @@ def _gesture_summary(st: dict) -> str:
     if not st["running"]:
         return "Gestos desligados." + (f" Último erro: {st['error']}" if st["error"] else "")
     lines = [
-        f"Gestos ligados ({st['fps']} fps). "
-        + ("Controlam o mouse." if st["control_enabled"] else "Só observando (não movem o mouse)."),
+        f"Gestos ligados ({st['fps']} fps). Comandam só o mascote; não movem o mouse.",
         f"Estado: {st['status']}",
     ]
     if st["hands"]:
@@ -659,7 +679,6 @@ def _gesture_summary(st: dict) -> str:
         )
     else:
         lines.append("Nenhuma mão no quadro.")
-    lines.append("Modo do punho: " + ("alternativo" if st["alt_mode"] else "padrão"))
     return "\n".join(lines)
 
 
@@ -673,26 +692,24 @@ def _format_events(events: list[dict]) -> str:
 
 @tool(title="Ligar os gestos")
 def gestures_start(
-    control_mouse: Annotated[
-        bool, Field(description="true: a mão do usuário move o mouse. false: só observa as poses.")
-    ] = True,
     show_preview: Annotated[bool, Field(description="Mostra a janelinha com a câmera e o estado.")] = True,
 ) -> str:
-    """Liga a câmera e o reconhecimento de gestos da mão.
+    """Liga a câmera e o reconhecimento de gestos da mão. Os gestos não movem o mouse nem digitam.
 
-    Gestos do usuário: mão aberta move o cursor (indicador); médio + polegar = clique esquerdo;
-    anelar + polegar = clique direito; punho fechado = segurar e arrastar; pinça (indicador + polegar)
-    aproximando/afastando a mão = rolagem; polegar para o lado com a mão fechada = troca o botão do punho.
+    Gestos do usuário, com o mascote aberto: moldura com as duas mãos em L = abre a marcação da tela, em que
+    a moldura escolhe a região e o comentário é ditado; mão aberta passando para um lado = leva o mascote para a tela desse lado; indicador + mínimo =
+    liga o microfone; mínimo = abre o chat; mão aberta parada = abre o menu de gestos do mascote, em que o
+    número de dedos escolhe a opção. As poses seguradas também chegam aqui como eventos `pose`.
     """
     r = rt()
-    r.state.audit("gestures_start", {"control_mouse": control_mouse})
+    r.state.audit("gestures_start", {})
     note = ""
     if show_preview and r.settings.mascot_enabled and not r.local_engine.running:
         if ipc.launch(r.settings.log_dir):
             note = "\nA câmera aparece no mascote, no canto da tela."
         else:
             note = "\nO mascote não abriu; usando a janelinha simples de preview."
-    r.engine.start(show_preview=show_preview, control=control_mouse)
+    r.engine.start(show_preview=show_preview)
     hk = r.settings.hotkey_toggle_gestures
     return _gesture_summary(r.engine.snapshot_state()) + f"\nAtalho para ligar/desligar: {hk}." + note
 
@@ -711,7 +728,7 @@ def gestures_status(
     since_event_id: Annotated[int, Field(ge=0, description="Devolve só eventos com id maior que este.")] = 0,
     limit: Annotated[int, Field(ge=1, le=200, description="Máximo de eventos (os mais recentes).")] = 30,
 ) -> str:
-    """Mostra a pose atual da mão e os eventos recentes (cliques por gesto, arrastos, rolagem, poses)."""
+    """Mostra a pose atual da mão e os eventos recentes (poses, moldura, passar a mão)."""
     r = rt()
     text = _gesture_summary(r.engine.snapshot_state())
     found = r.engine.events_since(since_event_id)
@@ -730,7 +747,7 @@ def gestures_status(
 def gestures_wait(
     timeout_seconds: Annotated[float, Field(ge=1, le=120)] = 30,
     types: Annotated[
-        Optional[list[Literal["pose", "click", "drag_start", "drag_end", "wheel", "mode"]]],
+        Optional[list[Literal["pose", "frame", "swipe", "palm"]]],
         Field(description="Tipos de evento que interessam. Omitido = qualquer um."),
     ] = None,
 ) -> str:
@@ -742,135 +759,6 @@ def gestures_wait(
     if not events:
         return "Nenhum gesto no período."
     return _format_events(events)
-
-
-def _pct(values: list[float], q: float) -> float:
-    ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, int(q * len(ordered)))]
-
-
-def _touches(samples: list, column: int, click_ratio: float, wrist_stable: float) -> list[tuple[float, bool]]:
-    """Cada vez que o dedo chegou perto do polegar (razão < 1): (menor razão, pulso parado nesse instante?)."""
-    out: list[tuple[float, bool]] = []
-    best: tuple[float, bool] | None = None
-    for smp in samples + [None]:
-        ratio = smp[column] if smp else 9.0
-        if ratio < 1.0:
-            stable = smp[3] is not None and smp[3] < wrist_stable
-            if best is None or ratio < best[0]:
-                best = (ratio, stable)
-        elif best is not None:
-            out.append(best)
-            best = None
-    return out
-
-
-@tool(title="Medir os gestos", read_only=True)
-def gestures_measure(
-    seconds: Annotated[float, Field(ge=2, le=30, description="Duração da medição.")] = 8,
-) -> str:
-    """Mede a mão do usuário por alguns segundos e devolve números para calibrar clique, punho e rolagem.
-
-    Antes de chamar, diga ao usuário qual gesto repetir durante a medição (ex.: "faça 5 cliques com o médio").
-    Use o resultado para escolher valores em `gestures_configure`.
-    """
-    r = rt()
-    if not r.engine.running:
-        raise GestureError("Os gestos estão desligados. Chame `gestures_start` primeiro.")
-    s = r.settings
-    samples = r.engine.measure(seconds)
-    hand = [x for x in samples if x is not None]
-    if len(hand) < 10:
-        return f"{len(samples)} quadros medidos, mas a mão quase não apareceu ({len(hand)} quadros)."
-    lines = [f"{len(samples)} quadros em {seconds:g} s; mão visível em {100 * len(hand) // len(samples)}% deles."]
-
-    deltas = [x[3] for x in hand if x[3] is not None]
-    if deltas:
-        stable = sum(1 for d in deltas if d < s.gesture_wrist_stable)
-        lines.append(
-            f"Pulso (movimento por quadro): mediana {_pct(deltas, 0.5):.4f}, p90 {_pct(deltas, 0.9):.4f}; "
-            f"parado em {100 * stable // len(deltas)}% dos quadros (limite atual {s.gesture_wrist_stable})."
-        )
-    for name, col in (("médio (clique esquerdo)", 1), ("anelar (clique direito)", 2), ("indicador (pinça)", 0)):
-        touches = _touches(hand, col, s.gesture_click_ratio, s.gesture_wrist_stable)
-        if not touches:
-            lines.append(f"Polegar + {name}: nenhuma aproximação (menor razão {min(x[col] for x in hand):.2f}).")
-            continue
-        mins = ", ".join(f"{t[0]:.2f}{'' if t[1] else '*'}" for t in touches[:10])
-        if col == 0:
-            lines.append(f"Polegar + {name}: {len(touches)} aproximação(ões); menores razões: {mins}.")
-        else:
-            would = sum(1 for t in touches if t[0] < s.gesture_click_ratio and t[1])
-            lines.append(
-                f"Polegar + {name}: {len(touches)} aproximação(ões); menores razões: {mins}. "
-                f"Viram clique com o ajuste atual (razão < {s.gesture_click_ratio} e pulso parado): {would}."
-            )
-    lines.append("(* = o pulso estava em movimento no ponto mais próximo; razão = distância / limiar de pinça)")
-
-    fist = [x[5] for x in hand]
-    flips = sum(1 for a, b in zip(fist, fist[1:]) if a != b)
-    lines.append(f"Punho: fechado em {100 * sum(fist) // len(fist)}% dos quadros, {flips} troca(s) aberto/fechado.")
-
-    sizes = [x[4] for x in hand]
-    steps = [abs(b - a) for a, b in zip(sizes, sizes[1:])]
-    if steps:
-        over = sum(1 for d in steps if d > s.gesture_wheel_deadzone)
-        lines.append(
-            f"Profundidade (tamanho da mão): de {min(sizes):.3f} a {max(sizes):.3f}; variação por quadro: "
-            f"mediana {_pct(steps, 0.5):.4f}, p90 {_pct(steps, 0.9):.4f}; acima da zona morta "
-            f"({s.gesture_wheel_deadzone}) em {100 * over // len(steps)}% dos quadros. "
-            f"Com ganho {s.gesture_wheel_gain:g}, o p90 dá {_pct(steps, 0.9) * s.gesture_wheel_gain:.0f} unidades "
-            "de roda por quadro (120 = um passo)."
-        )
-    poses: dict[str, int] = {}
-    for x in hand:
-        poses[x[6]] = poses.get(x[6], 0) + 1
-    top = sorted(poses.items(), key=lambda kv: -kv[1])[:4]
-    lines.append("Poses: " + ", ".join(f"{POSE_PT.get(k, k)} {100 * v // len(hand)}%" for k, v in top))
-    return "\n".join(lines)
-
-
-@tool(title="Ajustar os gestos")
-def gestures_configure(
-    smoothing: Annotated[Optional[float], Field(ge=1, le=20, description="Suavização do cursor. Maior = mais estável e mais lento. Padrão 4.")] = None,
-    frame_margin: Annotated[Optional[float], Field(ge=0, le=0.4, description="Borda da câmera ignorada. Maior = cantos mais fáceis, cursor mais sensível. Padrão 0.12.")] = None,
-    click_ratio: Annotated[Optional[float], Field(ge=0.2, le=0.95, description="Quão perto o dedo precisa chegar do polegar para clicar (fração do limiar de pinça). Maior = clique mais fácil. Padrão 0.4.")] = None,
-    wrist_stable: Annotated[Optional[float], Field(ge=0.002, le=0.06, description="Movimento máximo do pulso por quadro para aceitar o clique. Maior = aceita a mão menos parada. Padrão 0.008.")] = None,
-    click_cooldown: Annotated[Optional[int], Field(ge=5, le=90, description="Quadros de espera entre cliques (30 = 1 s). Padrão 25.")] = None,
-    fist_release_frames: Annotated[Optional[int], Field(ge=0, le=30, description="Quadros sem punho para soltar o arrasto. Maior = arrasto mais firme, solta mais devagar. Padrão 5.")] = None,
-    wheel_gain: Annotated[Optional[float], Field(ge=200, le=60000, description="Sensibilidade da rolagem por pinça. Padrão 8000.")] = None,
-    wheel_deadzone: Annotated[Optional[float], Field(ge=0.0005, le=0.02, description="Variação mínima de profundidade que conta como rolagem. Maior = ignora mais tremor. Padrão 0.002.")] = None,
-    pinch_freeze: Annotated[Optional[bool], Field(description="Mantém o cursor parado enquanto a pinça rola.")] = None,
-    fist_button: Annotated[Optional[Button], Field(description="Botão do punho fechado.")] = None,
-    fist_alt_button: Annotated[Optional[Button], Field(description="Botão do punho no modo alternativo.")] = None,
-    save: Annotated[bool, Field(description="Grava no config.json para valer nas próximas vezes.")] = True,
-) -> str:
-    """Ajusta a sensibilidade dos gestos na hora, sem reiniciar. Sem argumentos, só mostra os valores atuais."""
-    r = rt()
-    given = {
-        "gesture_smoothing": smoothing, "gesture_frame_margin": frame_margin, "gesture_click_ratio": click_ratio,
-        "gesture_wrist_stable": wrist_stable, "gesture_click_cooldown": click_cooldown,
-        "gesture_fist_release_frames": fist_release_frames, "gesture_wheel_gain": wheel_gain,
-        "gesture_wheel_deadzone": wheel_deadzone, "gesture_pinch_freeze": pinch_freeze,
-        "gesture_fist_button": fist_button, "gesture_fist_alt_button": fist_alt_button,
-    }
-    changes = {k: v for k, v in given.items() if v is not None and v != getattr(r.settings, k)}
-    for key, value in changes.items():
-        setattr(r.settings, key, value)
-    lines = []
-    if changes:
-        r.engine.configure(changes)
-        r.state.audit("gestures_configure", changes)
-        lines.append("Alterado: " + ", ".join(f"{k.removeprefix('gesture_')}={v}" for k, v in changes.items()) + ".")
-        if save:
-            try:
-                lines.append(f"Gravado em {save_settings(changes)}.")
-            except (OSError, ValueError) as exc:
-                lines.append(f"Vale agora, mas não foi possível gravar o config.json: {exc}")
-        else:
-            lines.append("Vale só até o servidor reiniciar.")
-    lines.append("Valores atuais: " + ", ".join(f"{k.removeprefix('gesture_')}={getattr(r.settings, k)}" for k in given))
-    return "\n".join(lines)
 
 
 _ASK_MODES = {
@@ -892,8 +780,7 @@ def gesture_ask(
 ) -> str:
     """Faz uma pergunta que o usuário responde com a mão, segurando o gesto por meio segundo.
 
-    Enquanto espera, os gestos não movem o mouse. Se os gestos estiverem desligados, liga a câmera só
-    para a pergunta e desliga em seguida.
+    Se os gestos estiverem desligados, liga a câmera só para a pergunta e desliga em seguida.
     """
     r = rt()
     r.state.check()
@@ -901,7 +788,7 @@ def gesture_ask(
     answers = _ASK_MODES[mode]
     started_here = False
     if not r.engine.running:
-        r.engine.start(control=False)
+        r.engine.start()
         started_here = True
     try:
         if speak_question:
@@ -914,7 +801,6 @@ def gesture_ask(
     finally:
         if started_here:
             r.engine.stop()
-            r.engine.set_control(True)
     if pose is None:
         return "Sem resposta por gesto dentro do tempo. Não presuma a resposta: pergunte de outra forma."
     beep("ok")

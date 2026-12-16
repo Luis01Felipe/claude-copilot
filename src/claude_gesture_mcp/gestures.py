@@ -1,7 +1,8 @@
-"""Motor de gestos: câmera -> MediaPipe -> lógica -> mouse do Windows.
+"""Motor de gestos: câmera -> MediaPipe -> lógica -> eventos.
 
-Roda numa thread própria. Além de mover o mouse, guarda eventos e a pose atual
-para o Claude consultar e responde perguntas por gesto (``ask``).
+Roda numa thread própria. Não mexe no mouse nem no teclado: só avisa o que o usuário fez com as
+mãos (moldura, passar a mão, pose segurada). Quem decide o que fazer com cada gesto é o mascote.
+Também guarda a pose atual para o Claude consultar e responde perguntas por gesto (``ask``).
 """
 
 from __future__ import annotations
@@ -13,12 +14,11 @@ import threading
 import time
 from ctypes import wintypes
 
-from . import screen, win32_input
 from .camera import Camera, CameraError
 from .config import Settings
 from .gesture_logic import (
     COLORS,
-    GestureLogic,
+    CopilotLogic,
     HandFeatures,
     PoseHold,
     StepResult,
@@ -45,22 +45,6 @@ POSE_PT = {
 }
 
 
-# Chave do config.json -> atributo da lógica de gestos (ajustável com o motor ligado).
-LOGIC_SETTINGS = {
-    "gesture_smoothing": "smoothing",
-    "gesture_frame_margin": "frame_margin",
-    "gesture_fist_button": "fist_button",
-    "gesture_fist_alt_button": "fist_alt_button",
-    "gesture_wheel_gain": "wheel_gain",
-    "gesture_wheel_deadzone": "depth_deadzone",
-    "gesture_pinch_freeze": "pinch_freeze",
-    "gesture_click_ratio": "click_ratio",
-    "gesture_wrist_stable": "wrist_stable_delta",
-    "gesture_click_cooldown": "click_cooldown_frames",
-    "gesture_fist_release_frames": "fist_release_frames",
-}
-
-
 class GestureError(RuntimeError):
     pass
 
@@ -70,7 +54,7 @@ class GestureEngine:
         self.settings = settings
         self.camera = camera
         self.state = state
-        self.logic = self._new_logic()
+        self.logic = CopilotLogic()
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -78,7 +62,6 @@ class GestureEngine:
         self._error: str | None = None
         self._lifecycle = threading.Lock()
 
-        self.control_enabled = True  # os gestos movem o mouse?
         self.show_preview = settings.gesture_show_preview
         self.fps = 0.0
 
@@ -89,32 +72,15 @@ class GestureEngine:
         self._hands_count = 0
         self._status = "Parado"
         self._ask: dict | None = None
-        self._measure: list | None = None
-        self._wheel_sum = 0
-        self._wheel_t = 0.0
+        self._box: tuple | None = None  # moldura em formação e quanto dela já foi segurado
+        self._progress = 0.0
+        self._scale = 0.0  # tamanho das mãos da moldura
+        self._frames = 0  # quadros analisados, para quem lê ``live`` saber se há um novo
         self._preview_open = False
         self._color = "gray"
         # Dentro do mascote: recebe o quadro do preview (RGB, espelhado) ou None quando ele fecha.
         self.frame_sink = None
         self._sink_t = 0.0
-
-    def _new_logic(self) -> GestureLogic:
-        return GestureLogic(**{attr: getattr(self.settings, key) for key, attr in LOGIC_SETTINGS.items()})
-
-    def apply_settings(self) -> None:
-        """Leva os valores atuais de ``settings`` para a lógica em execução, sem reiniciar."""
-        for key, attr in LOGIC_SETTINGS.items():
-            setattr(self.logic, attr, getattr(self.settings, key))
-
-    def configure(self, changes: dict) -> None:
-        """Altera ajustes de gestos (chaves do config.json) e aplica na hora."""
-        for key, value in changes.items():
-            if key in LOGIC_SETTINGS:
-                setattr(self.settings, key, value)
-        self.apply_settings()
-
-    def set_control(self, enabled: bool) -> None:
-        self.control_enabled = bool(enabled)
 
     def grab_frame(self):
         """Um quadro da câmera (BGR, sem espelhar), com o motor ligado ou não."""
@@ -131,37 +97,21 @@ class GestureEngine:
         if request is not None:
             request["done"].set()
 
-    def measure(self, seconds: float) -> list:
-        """Grava, por ``seconds``, uma amostra por quadro da mão dominante (None sem mão)."""
-        if not self.running:
-            raise GestureError("O motor de gestos não está ligado.")
-        samples: list = []
-        self._measure = samples
-        try:
-            deadline = time.monotonic() + seconds
-            while time.monotonic() < deadline and self.running:
-                time.sleep(0.05)
-        finally:
-            self._measure = None
-        return samples
-
     # ------------------------------------------------------------ ciclo ----
     @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, show_preview: bool | None = None, control: bool | None = None, timeout: float = 25.0) -> None:
+    def start(self, show_preview: bool | None = None, timeout: float = 25.0) -> None:
         with self._lifecycle:
             if show_preview is not None:
                 self.show_preview = show_preview
-            if control is not None:
-                self.control_enabled = control
             if self.running:
                 return
             self._stop.clear()
             self._started.clear()
             self._error = None
-            self.logic = self._new_logic()
+            self.logic = CopilotLogic()
             self._thread = threading.Thread(target=self._run, name="gestures", daemon=True)
             self._thread.start()
             self._started.wait(timeout)
@@ -216,7 +166,7 @@ class GestureEngine:
                 self._cond.wait(min(remaining, 0.5))
 
     def ask(self, accepted: set[str], timeout: float, prompt: str = "") -> str | None:
-        """Suspende o controle do mouse e espera o usuário segurar uma das poses aceitas."""
+        """Espera o usuário segurar uma das poses aceitas. Enquanto isso, os outros gestos não valem."""
         if not self.running:
             raise GestureError("O motor de gestos não está ligado.")
         request = {"accepted": accepted, "hold": PoseHold(), "answer": None, "done": threading.Event(),
@@ -235,18 +185,23 @@ class GestureEngine:
             with self._cond:
                 self._ask = None
 
+    def live(self) -> tuple:
+        """O último quadro, para quem acompanha as mãos ao vivo (a marcação da tela):
+        (moldura no quadro da câmera ou None, tamanho das mãos da moldura, pose da mão, número do quadro)."""
+        hand = self._hand
+        return self._box, self._scale, hand.pose if hand else None, self._frames
+
     def snapshot_state(self) -> dict:
         hand = self._hand
         return {
             "running": self.running,
-            "control_enabled": self.control_enabled,
             "preview": self.show_preview and self._preview_open,
             "show_preview": self.show_preview,
             "color": self._color,
             "ask_prompt": (self._ask or {}).get("prompt") or None,
             "fps": round(self.fps, 1),
             "status": self._status,
-            "alt_mode": self.logic.alt_mode,
+            "framing": self._box is not None,
             "hands": self._hands_count,
             "pose": hand.pose if hand else None,
             "fingers_up": hand.fingers_up if hand else None,
@@ -255,12 +210,6 @@ class GestureEngine:
         }
 
     # ------------------------------------------------------------ thread ----
-    def _target_rect(self) -> dict:
-        try:
-            return screen.monitor_rect(self.settings.gesture_monitor or None)
-        except screen.ScreenError:
-            return screen.monitor_rect(None)
-
     def _run(self) -> None:
         acquired = False
         landmarker = None
@@ -297,19 +246,12 @@ class GestureEngine:
         self._emit("engine", state="started")
         self._started.set()
 
-        rect = self._target_rect()
-        rect_checked = time.monotonic()
-        self.logic.set_screen(rect["width"], rect["height"])
         frame_id = 0
         last_ts = 0
         t0 = time.monotonic()
         fps_t, fps_n = t0, 0
-        hand_was_present = False
-        suspended_before = False
         last_pose: str | None = None
         pose_frames = 0
-        last_move: tuple[int, int] | None = None
-        prev_wrist: tuple[float, float] | None = None
 
         try:
             while not self._stop.is_set():
@@ -318,11 +260,6 @@ class GestureEngine:
                     continue
 
                 now = time.monotonic()
-                if now - rect_checked > 5:  # monitores podem mudar com o motor ligado
-                    rect = self._target_rect()
-                    rect_checked = now
-                    self.logic.set_screen(rect["width"], rect["height"])
-
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 ts = max(int((now - t0) * 1000), last_ts + 1)
                 last_ts = ts
@@ -330,42 +267,26 @@ class GestureEngine:
                 hands = result.hand_landmarks or []
 
                 ask = self._ask
-                suspended = (
-                    not self.control_enabled or ask is not None or self.state.paused or self.state.claude_active()
-                )
-
-                # Ao (re)assumir o mouse, a suavização parte de onde o cursor real está.
-                if hands and (not hand_was_present or (suspended_before and not suspended)):
-                    cx, cy = win32_input.get_cursor_pos()
-                    self.logic.sync_cursor(cx - rect["left"], cy - rect["top"])
-                hand_was_present = bool(hands)
-                suspended_before = suspended
-
-                if suspended:
-                    # Só observa: nada de cliques, arrastos nem troca de modo.
-                    res = StepResult(actions=self.logic.release())
+                if ask is not None:
+                    # Numa pergunta só a resposta interessa: moldura e passar a mão ficam de fora.
+                    res = StepResult()
                     if hands:
                         res.hand = analyze_hand(hands[dominant_hand(hands)])
+                        res.status, res.color = "Mão à vista", "cyan"
+                    self.logic.reset()
                 else:
-                    res = self.logic.step(hands)
+                    res = self.logic.step(hands, now)
                 self._hand = res.hand
                 self._hands_count = len(hands)
-                last_move = self._execute(res.actions, rect, last_move)
-
-                # Movimento do pulso por quadro, medido aqui para valer também com o mouse suspenso.
-                wrist = res.hand.wrist if res.hand else None
-                wrist_delta = (
-                    ((wrist[0] - prev_wrist[0]) ** 2 + (wrist[1] - prev_wrist[1]) ** 2) ** 0.5
-                    if wrist and prev_wrist else None
-                )
-                prev_wrist = wrist
-                measure = self._measure
-                if measure is not None:
-                    hd = res.hand
-                    measure.append(None if hd is None else (
-                        hd.index_ratio, hd.middle_ratio, hd.ring_ratio, wrist_delta, hd.hand_size_2d,
-                        hd.is_fist, hd.pose,
-                    ))
+                self._box, self._progress, self._scale = res.box, res.progress, res.scale
+                self._frames += 1
+                for event in res.events:
+                    if event[0] == "frame":
+                        self._emit("frame")
+                    elif event[0] == "swipe":
+                        self._emit("swipe", direction=event[1])
+                    elif event[0] == "palm":
+                        self._emit("palm")
 
                 # Pose estável -> evento para o Claude
                 pose = res.hand.pose if res.hand else None
@@ -383,12 +304,6 @@ class GestureEngine:
                     if answer and not ask["done"].is_set():
                         ask["answer"] = answer
                         ask["done"].set()
-                elif self.state.paused:
-                    status, color = "Claude pausado pelo atalho", "gray"
-                elif not self.control_enabled:
-                    status, color = "Gestos só observando (mouse livre)", "gray"
-                elif self.state.claude_active():
-                    status, color = "Claude está no controle", "gray"
                 self._status = status
                 self._color = color
 
@@ -397,18 +312,13 @@ class GestureEngine:
                     self.fps = fps_n / (now - fps_t)
                     fps_t, fps_n = now, 0
 
-                self._draw(cv2, frame, res.hand, status, color, ask)
+                self._draw(cv2, frame, res, status, color, ask)
         except CameraError as exc:
             self._error = str(exc)
-        except Exception as exc:  # nunca deixar botão preso se algo quebrar
+        except Exception as exc:
             self._error = f"{type(exc).__name__}: {exc}"
             print(f"[claude-gesture] motor de gestos parou: {self._error}", file=sys.stderr)
         finally:
-            try:
-                self._execute(self.logic.release(), rect, None)
-            except Exception:
-                pass
-            win32_input.release_all()
             try:
                 landmarker.close()
             except Exception:
@@ -418,57 +328,27 @@ class GestureEngine:
             self._close_preview(cv2)
             self._hand = None
             self._hands_count = 0
+            self._box, self._progress, self._scale = None, 0.0, 0.0
             self._status = "Erro" if self._error else "Parado"
             self._color = "gray"
             self._emit("engine", state="stopped", error=self._error)
 
-    def _execute(self, actions: list[tuple], rect: dict, last_move: tuple[int, int] | None):
-        for action in actions:
-            kind = action[0]
-            try:
-                if kind == "move":
-                    x = rect["left"] + int(round(action[1]))
-                    y = rect["top"] + int(round(action[2]))
-                    if (x, y) != last_move:
-                        win32_input.move_to(x, y)
-                        last_move = (x, y)
-                elif kind == "click":
-                    x = rect["left"] + int(round(action[2]))
-                    y = rect["top"] + int(round(action[3]))
-                    win32_input.move_to(x, y)
-                    win32_input.click(action[1])
-                    self._emit("click", button=action[1], x=x, y=y)
-                elif kind == "down":
-                    win32_input.button_down(action[1])
-                    self._emit("drag_start", button=action[1])
-                elif kind == "up":
-                    if action[1] in win32_input.held_buttons():
-                        win32_input.button_up(action[1])
-                        self._emit("drag_end", button=action[1])
-                elif kind == "wheel":
-                    win32_input.wheel(action[1])
-                    self._wheel_sum += action[1]
-                    now = time.monotonic()
-                    if now - self._wheel_t > 0.7:  # um evento resumido, não um por quadro
-                        self._emit("wheel", amount=self._wheel_sum)
-                        self._wheel_sum, self._wheel_t = 0, now
-                elif kind == "mode":
-                    self._emit("mode", alt_mode=action[1])
-            except win32_input.InputError:
-                # Janela elevada em foco: o Windows recusa a entrada. Segue observando.
-                pass
-        return last_move
-
     # ----------------------------------------------------------- preview ----
-    def _draw(self, cv2, frame, hand: HandFeatures | None, status: str, color: str, ask: dict | None) -> None:
+    def _draw(self, cv2, frame, res: StepResult, status: str, color: str, ask: dict | None) -> None:
         import numpy as np
         from PIL import Image, ImageDraw
 
+        hand = res.hand
         view = frame.copy()
         h, w = view.shape[:2]
         if hand is not None:
             for p in hand.lm:
                 cv2.circle(view, (int(p.x * w), int(p.y * h)), 4, (255, 255, 0), -1)  # ciano em BGR
+        if res.box is not None:  # a moldura: amarela enquanto arma, verde quando dispara
+            x1, y1, x2, y2 = res.box
+            done = res.progress >= 1.0
+            cv2.rectangle(view, (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h)),
+                          (0, 255, 0) if done else (0, 255, 255), 4 if done else 2)
         view = cv2.flip(view, 1)
 
         if not self.show_preview:

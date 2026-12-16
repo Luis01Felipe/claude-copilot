@@ -1,10 +1,8 @@
-"""Teste do motor de gestos com mão sintética: câmera e detector simulados, mouse real.
+"""Teste do motor de gestos com mãos sintéticas: câmera e detector simulados.
 
-Verifica o laço completo (lógica -> SendInput) contra uma janela de teste própria:
-o cursor segue o indicador, o gesto de clique aciona um botão de verdade, o punho
-segura o botão do mouse e o Claude tem prioridade sobre os gestos.
-
-ATENÇÃO: move o mouse por ~8 s. Não toque no mouse durante o teste.
+Verifica o laço completo (quadro -> detector -> lógica -> eventos): a moldura com as duas mãos e o
+passar a mão viram eventos para o mascote, as poses seguradas chegam ao Claude, a pergunta por gesto
+funciona, e nada disso mexe no mouse do Windows.
 
 Rodar:  .venv\\Scripts\\python.exe tests\\test_engine.py
 """
@@ -23,12 +21,18 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import screen, win32_input  # noqa: E402
+from claude_gesture_mcp import gesture_logic, gestures, win32_input  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
 from claude_gesture_mcp.gestures import GestureEngine  # noqa: E402
 from claude_gesture_mcp.safety import ControlState  # noqa: E402
-from smoke_mcp import TestWindow, check, results  # noqa: E402
-from test_logic import FIST, LEFT_CLICK, OPEN, hand  # noqa: E402
+from test_logic import FIST, OPEN, frame_hands, hand  # noqa: E402
+
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    results.append((name, bool(ok), detail))
+    print(f"{'ok   ' if ok else 'FALHA'} {name}" + (f"  [{detail}]" if detail and not ok else ""))
 
 
 class FakeCamera:
@@ -71,7 +75,6 @@ class Script:
 
 
 def main() -> None:
-    win32_input.enable_dpi_awareness()
     import mediapipe as mp
 
     script = Script()
@@ -81,16 +84,8 @@ def main() -> None:
     state = ControlState(priority_seconds=1.0, log_dir=tempfile.mkdtemp(prefix="cgm-test-"))
     camera = FakeCamera()
     engine = GestureEngine(settings, camera, state)
-    rect = screen.monitor_rect(None)
-    margin = settings.gesture_frame_margin
-
-    def pose_at(px: float, py: float, overrides=OPEN) -> list:
-        """Mão com o indicador apontando para o pixel (px, py) do monitor primário."""
-        nx = (px - rect["left"]) / (rect["width"] - 1)
-        ny = (py - rect["top"]) / (rect["height"] - 1)
-        cam_x = 1 - (margin + nx * (1 - 2 * margin))
-        cam_y = margin + ny * (1 - 2 * margin)
-        return [hand(overrides, dx=cam_x - 0.43, dy=cam_y - 0.38)]
+    previews: list = []
+    engine.frame_sink = previews.append
 
     def wait_frames(n: int) -> None:
         target = script.frames + n
@@ -98,96 +93,115 @@ def main() -> None:
         while script.frames < target and time.monotonic() < deadline:
             time.sleep(0.01)
 
-    start = win32_input.get_cursor_pos()
-    win = TestWindow()
-    try:
-        time.sleep(0.4)
-        bx, by = win.geom["btn"]
-        ex, ey = win.geom["entry"]
+    def events(kind: str, since: int = 0) -> list[dict]:
+        return [e for e in engine.events_since(since) if e["type"] == kind]
 
-        engine.start(show_preview=False, control=True)
+    def last_id() -> int:
+        seen = engine.events_since(0)
+        return seen[-1]["id"] if seen else 0
+
+    def swipe(x0: float, x1: float, shape=OPEN, frames: int = 9) -> None:
+        """Passa a mão de x0 a x1 (posição no quadro da câmera) em ``frames`` quadros."""
+        for i in range(frames + 1):
+            script.hands = [hand(shape, dx=x0 + (x1 - x0) * i / frames - 0.5)]
+            wait_frames(1)
+        wait_frames(3)
+        script.hands = []
+        wait_frames(3)
+
+    try:
+        engine.start(show_preview=True)
         check("motor inicia com câmera e detector simulados", engine.running and camera.users == 1)
 
-        script.hands = pose_at(bx, by)
-        wait_frames(45)
-        cx, cy = win32_input.get_cursor_pos()
-        check("cursor segue o indicador até o alvo", abs(cx - bx) <= 3 and abs(cy - by) <= 3,
-              f"cursor ({cx}, {cy}), alvo ({bx}, {by})")
+        # ------------------------------------------------------------ poses
+        script.hands = [hand(OPEN)]
+        wait_frames(20)
+        st = engine.snapshot_state()
+        check("estado mostra a mão aberta", st["pose"] == "open_palm" and st["hands"] == 1, str(st))
+        check("pose segurada vira evento para o Claude",
+              [e["pose"] for e in events("pose")] == ["open_palm"], str(events("pose")))
+        check("estado não fala mais em controle do mouse", "control_enabled" not in st and "alt_mode" not in st)
+        check("o preview recebe os quadros da câmera", len(previews) > 3, str(len(previews)))
 
-        script.hands = pose_at(bx, by, LEFT_CLICK)
+        # ---------------------------------------------------------- moldura
+        script.hands = []
         wait_frames(4)
-        script.hands = pose_at(bx, by)
-        wait_frames(6)
-        check("gesto médio + polegar clica no botão real", win.clicked == 1, f"cliques recebidos: {win.clicked}")
-        types = [e["type"] for e in engine.events_since(0)]
-        check("evento de clique registrado para o Claude", "click" in types, str(types[-6:]))
-
-        script.hands = pose_at(bx, by, FIST)
-        wait_frames(5)
-        check("punho fechado segura o botão esquerdo", win32_input.held_buttons() == {"left"},
-              str(win32_input.held_buttons()))
-        cx2, cy2 = win32_input.get_cursor_pos()
-        check("cursor não salta ao fechar a mão", abs(cx2 - cx) <= 3 and abs(cy2 - cy) <= 3,
-              f"antes ({cx}, {cy}), depois ({cx2}, {cy2})")
-        script.hands = pose_at(bx, by)
-        wait_frames(5)
-        check("abrir a mão solta o botão", not win32_input.held_buttons() and win.clicked == 2,
-              f"botões presos: {win32_input.held_buttons()}, cliques: {win.clicked}")
-
-        # Prioridade do Claude: enquanto ele age, a mão não move o cursor.
-        with state.acting("teste"):
-            win32_input.move_to(ex, ey)
-            script.hands = pose_at(bx, by)
-            wait_frames(12)
-            cx3, cy3 = win32_input.get_cursor_pos()
-            check("Claude agindo: os gestos não disputam o mouse", (cx3, cy3) == (ex, ey),
-                  f"cursor ({cx3}, {cy3}), deixado pelo Claude em ({ex}, {ey})")
+        mark = last_id()
+        script.hands = frame_hands()
         wait_frames(8)
-        check("logo após a ação do Claude os gestos ainda esperam", win32_input.get_cursor_pos() == (ex, ey))
-        time.sleep(1.1)
+        st = engine.snapshot_state()
+        check("moldura em formação aparece no estado", st["framing"] and "segure" in st["status"], str(st))
+        check("moldura não dispara antes de ser segurada", not events("frame", mark))
+        wait_frames(40)
+        check("moldura segurada dispara uma captura, uma vez só", len(events("frame", mark)) == 1,
+              str(events("frame", mark)))
+        box, scale, pose, frame = engine.live()
+        check("o quadro ao vivo traz a moldura e o tamanho das mãos, para a marcação da tela",
+              box is not None and len(box) == 4 and scale > 0 and frame > 0, str((box, scale, pose, frame)))
+        wait_frames(3)
+        check("o número do quadro ao vivo avança a cada quadro", engine.live()[3] > frame)
+        script.hands = []
+        wait_frames(25)
+        script.hands = frame_hands()
+        wait_frames(30)
+        check("refazer a moldura captura de novo", len(events("frame", mark)) == 2, str(events("frame", mark)))
+        script.hands = []
+        wait_frames(40)
+        check("sem moldura, o quadro ao vivo não traz região", engine.live()[0] is None and engine.live()[1] == 0.0,
+              str(engine.live()))
+
+        # ------------------------------------------------ mão aberta parada
+        mark = last_id()
+        script.hands = [hand(OPEN)]
+        wait_frames(10)
+        check("mão aberta ainda não segurada não chama o menu de gestos", not events("palm", mark))
         wait_frames(45)
-        cx4, cy4 = win32_input.get_cursor_pos()
-        check("passada a prioridade, a mão retoma o cursor", abs(cx4 - bx) <= 3 and abs(cy4 - by) <= 3,
-              f"cursor ({cx4}, {cy4})")
+        check("mão aberta parada chama o menu de gestos, uma vez só", len(events("palm", mark)) == 1,
+              str(events("palm", mark)))
+        script.hands = []
+        wait_frames(20)
 
-        # Pausa pelo atalho global: punho fechado não pode segurar nada.
-        state.set_paused(True)
-        script.hands = pose_at(bx, by, FIST)
-        wait_frames(8)
-        check("controle pausado: punho não segura botão", not win32_input.held_buttons())
-        state.set_paused(False)
-        script.hands = pose_at(bx, by)
-        wait_frames(5)
+        # ----------------------------------------------------- passar a mão
+        mark = last_id()
+        swipe(0.2, 0.8)
+        got = [e["direction"] for e in events("swipe", mark)]
+        check("mão passando para a esquerda do usuário vira evento", got == ["left"], str(got))
+        wait_frames(45)  # espera entre uma passada e outra
+        mark = last_id()
+        swipe(0.8, 0.2)
+        got = [e["direction"] for e in events("swipe", mark)]
+        check("mão passando para a direita do usuário vira evento", got == ["right"], str(got))
+        wait_frames(45)
+        mark = last_id()
+        swipe(0.2, 0.8, shape=FIST)
+        check("mão fechada passando não conta", not events("swipe", mark), str(events("swipe", mark)))
 
-        # Pergunta por gesto: o motor confirma a pose segurada.
+        # ------------------------------------------------- pergunta por gesto
+        mark = last_id()
         answer: dict = {}
         t = threading.Thread(target=lambda: answer.setdefault("pose", engine.ask({"open_palm", "fist"}, 6.0)))
         t.start()
         time.sleep(0.2)
-        script.hands = pose_at(bx, by, OPEN)
+        script.hands = frame_hands()
+        wait_frames(30)
+        check("durante a pergunta a moldura não captura a tela", not events("frame", mark), str(events("frame", mark)))
+        script.hands = [hand(OPEN)]
         t.join(8)
         check("pergunta por gesto devolve a pose segurada", answer.get("pose") == "open_palm", str(answer))
+        check("durante a pergunta a mão aberta responde, não chama o menu", not events("palm", mark),
+              str(events("palm", mark)))
 
-        # Mão some com o punho fechado: nada pode ficar preso.
-        script.hands = pose_at(bx, by, FIST)
-        wait_frames(5)
-        held = win32_input.held_buttons()
-        script.hands = []
-        wait_frames(4)
-        check("mão sai do quadro: botão é solto", held == {"left"} and not win32_input.held_buttons(),
-              f"durante: {held}, depois: {win32_input.held_buttons()}")
+        # ------------------------------------------------------- sem mouse
+        check("os gestos não seguram botão nenhum", not win32_input.held_buttons(), str(win32_input.held_buttons()))
+        check("o motor e a lógica dos gestos nem carregam o módulo de mouse e teclado",
+              not hasattr(gestures, "win32_input") and not hasattr(gesture_logic, "win32_input")
+              and not hasattr(gestures, "screen"))
 
-        script.hands = pose_at(bx, by, FIST)
-        wait_frames(5)
         engine.stop()
-        check("parar o motor solta o botão e libera a câmera",
-              not engine.running and not win32_input.held_buttons() and camera.users == 0,
-              f"botões: {win32_input.held_buttons()}, usuários da câmera: {camera.users}")
+        check("parar o motor libera a câmera", not engine.running and camera.users == 0,
+              f"usuários da câmera: {camera.users}")
     finally:
         engine.stop()
-        win32_input.release_all()
-        win.close()
-        win32_input.move_to(*start)
 
     failed = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(failed)}/{len(results)} verificações passaram")

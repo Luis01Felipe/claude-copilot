@@ -5,7 +5,7 @@
 ![Windows 10 e 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6.svg)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 
-Um copiloto de mesa para o Windows. Um mascote fica no canto da tela: você conversa com ele por texto ou voz, aponta coisas na tela, e ele vê, clica, digita e roda comandos com a sua aprovação. Você também controla o mouse com a mão, pela webcam.
+Um copiloto de mesa para o Windows. Um mascote fica no canto da tela: você conversa com ele por texto ou voz, aponta coisas na tela, e ele vê, clica, digita e roda comandos com a sua aprovação. Você também comanda o mascote com gestos de mão, pela webcam.
 
 O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **LM Studio**. Você escolhe a IA, o modelo e o nível de inteligência no próprio chat.
 
@@ -20,7 +20,7 @@ O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **L
 São duas peças que funcionam juntas ou separadas:
 
 - **Mascote.** Janela com chat próprio, seletor de IA e de modelo, skills, microfone, voz, marcações na tela, histórico de conversas e o painel dos gestos.
-- **Servidor MCP `claude-gesture`.** Dá ao app do Claude e ao Claude Code 33 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz e gestos.
+- **Servidor MCP `claude-gesture`.** Dá ao app do Claude e ao Claude Code 31 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz e gestos.
 
 Projeto independente, sem vínculo com a Anthropic.
 
@@ -29,12 +29,15 @@ Projeto independente, sem vínculo com a Anthropic.
 | | |
 | :--- | :--- |
 | **Chat no canto da tela** | Texto, respostas ao vivo, histórico de conversas que a IA retoma com a memória. |
-| **IA, modelo e inteligência** | O botão do modelo, no campo de texto, lista as IAs instaladas, os modelos que a sua conta ou a sua máquina têm e os níveis de inteligência de cada modelo. |
-| **Skills** | O botão de skills lista as skills e os comandos da IA em uso. Escolha uma e complete o pedido. |
+| **IA, modelo e inteligência** | O botão do modelo, no campo de texto, lista os modelos que a sua conta ou a sua máquina têm. As linhas **Inteligência**, **Permissões** e **IA**, no fim da lista, trocam o nível de inteligência, o modo de permissões e a IA. |
+| **Skills** | Digite `/` no campo de texto para ver as skills e os comandos da IA em uso. As setas escolhem e o Enter confirma. A mesma lista abre em **+ > Skills**. Escolha uma e complete o pedido. |
 | **Voz** | Fale e a mensagem é enviada quando você para (1 s de silêncio; em falas longas, até 2 s). A transcrição roda no seu computador (Whisper). O mascote responde em voz alta. |
-| **Apontar na tela** | Marque regiões da tela e comente cada uma. Ou selecione um texto em qualquer programa e mande para o chat. |
+| **Apontar na tela** | Marque regiões da tela e comente cada uma. Selecione um texto em qualquer programa e mande para o chat. Ou cole um print no campo de texto com `Ctrl+V`. |
 | **Agir no computador** | A IA vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
-| **Gestos** | Sua mão move o cursor, clica, arrasta e rola. Responda ao Claude com joinha ou polegar para baixo. |
+| **Modo automático** | Em **Permissões**, no botão do modelo. A IA age sem perguntar a cada passo. No Claude, a verificação de segurança do Claude Code aprova ou barra cada ação. Nas outras IAs, o mascote ainda confirma o que é difícil de desfazer. |
+| **Tarefas longas** | A IA dá até 250 passos por mensagem. Ao chegar no limite, ela para para você conferir o andamento. **Continuar de onde parei** segue a mesma conversa. Ajuste em `chat_max_steps`. |
+| **Contexto do sistema** | A IA sabe que roda integrada ao Windows, em que monitor o mascote está e qual janela você estava usando. "Esta tela" é a tela do mascote. |
+| **Gestos** | Comandam só o mascote, nunca o mouse. Moldura com as duas mãos abre a marcação da tela: a moldura escolhe a região e você dita o comentário, sem mouse nem teclado. Passar a mão aberta leva o mascote para a outra tela. Indicador + mínimo liga o microfone. A mão aberta parada abre o menu de gestos: os dedos escolhem entre parar a IA, nova conversa, modelo, permissões, conversas e ajustes. Responda ao Claude com joinha ou polegar para baixo. |
 | **Pausa imediata** | `Ctrl+Alt+F12` bloqueia mouse e teclado da IA na hora. |
 
 ## IAs do chat
@@ -119,6 +122,8 @@ Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. 
 - **O que sai da máquina.** Capturas de tela, fotos da webcam pedidas pelo Claude, arquivos lidos, saídas de comandos, marcações e texto selecionado entram na conversa e são enviados ao serviço da IA em uso (Anthropic no Claude, OpenAI no Codex). Com o Ollama e o LM Studio, a conversa fica na sua máquina. Não deixe na tela dados que você não pode compartilhar. Siga a política de segurança da informação da sua empresa.
 - **O que fica na máquina.** O vídeo da câmera e o áudio do microfone são processados localmente (MediaPipe e Whisper) e não são gravados. As conversas do mascote ficam em `logs/chats`, e a memória das conversas com modelos locais em `logs/local_sessions`, sem criptografia.
 - **Aprovação.** Comandos que alteram algo, edições de arquivo, cliques e digitação pedem a sua aprovação. Leia o pedido antes de permitir.
+- **Modo automático.** Vem desligado. Ligado, a IA age sem pedir aprovação a cada passo. Use quando confiar na tarefa, e pause com `Ctrl+Alt+F12` se algo sair do esperado.
+- **Contexto.** Cada mensagem leva o monitor em que o mascote está e o título da janela que você estava usando.
 - **Senhas.** A IA é instruída a não digitar senhas nem dados de pagamento. Digite você.
 
 ## Documentação
@@ -163,8 +168,8 @@ src/claude_gesture_mcp/
   annotate.py       marcar e comentar regiões da tela
   mascot.py, ui.py  desenho do mascote, tema e ícones
   shortcuts.py      atalhos do Windows: menu Iniciar, área de trabalho e abrir com o Windows
-  gesture_logic.py  gestos -> ações (lógica pura)
-  gestures.py       câmera -> MediaPipe -> lógica -> mouse e eventos
+  gesture_logic.py  gestos do copiloto: moldura, passar a mão e poses (lógica pura)
+  gestures.py       câmera -> MediaPipe -> lógica -> eventos para o mascote
   win32_input.py    mouse e teclado via SendInput
   screen.py         capturas e conversão de coordenadas
   system.py         janelas, processos, programas, área de transferência

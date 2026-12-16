@@ -24,7 +24,7 @@ from .config import PROJECT_ROOT
 
 ENGINE_METHODS = {
     "start", "stop", "toggle", "snapshot_state", "events_since", "wait_event", "ask", "cancel_ask",
-    "measure", "configure", "set_control", "grab_frame",
+    "grab_frame",
 }
 ENGINE_PROPS = {"running", "last_event_id"}
 

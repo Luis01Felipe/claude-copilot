@@ -32,7 +32,7 @@ _TEMPLATE = f"""
 #hello {{ color: {TEXT}; font-size: 19px; font-weight: 600; }}
 #pagetitle {{ color: {TEXT}; font-size: 15px; font-weight: 600; }}
 #hint {{ color: {FAINT}; font-size: 11px; }}
-#section {{ color: {FAINT}; font-size: 10px; font-weight: 600; }}
+#section {{ color: {FAINT}; font-size: 11px; }}
 
 QToolButton {{ color: {MUTED}; background: transparent; border: none; border-radius: 8px; padding: 5px; }}
 QToolButton:hover {{ background: {HOVER}; color: {TEXT}; }}
@@ -47,10 +47,9 @@ QToolButton::menu-indicator {{ image: none; }}
 #plus[active="true"] {{ background: {HOVER_RAISED}; border-color: {FAINT}; }}
 #mic:hover {{ background: {HOVER_RAISED}; }}
 #plus:pressed, #mic:pressed {{ background: {PRESSED}; }}
-#skills {{ border-radius: 15px; }}
-#skills:hover, #skills[active="true"] {{ background: {HOVER_RAISED}; }}
-#modelchip {{ color: {MUTED}; border: 1px solid transparent; border-radius: 9px; padding: 4px 7px; font-size: 11px; }}
+#modelchip {{ color: {MUTED}; border-radius: 9px; padding: 5px 6px 5px 9px; font-size: 12px; }}
 #modelchip:hover, #modelchip[active="true"] {{ background: {HOVER_RAISED}; color: {TEXT}; }}
+#modelchip[auto="true"] {{ color: {ACCENT_HOVER}; }}
 #mic[recording="true"] {{ background: {DANGER}; }}
 #mic[recording="true"]:hover {{ background: {DANGER_HOVER}; }}
 #send {{ background: {ACCENT}; border-radius: 15px; padding: 6px; }}
@@ -105,13 +104,21 @@ QPlainTextEdit {{ background: transparent; color: {TEXT}; border: none; padding:
 
 #popover {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 13px; }}
 #poprow {{ background: transparent; border-radius: 8px; }}
-#poprow:hover {{ background: {HOVER}; }}
+#poprow:hover, #poprow[current="true"] {{ background: {HOVER}; }}
 #poprow[off="true"]:hover {{ background: transparent; }}
+#slashrow {{ background: transparent; border-radius: 8px; }}
+#slashrow[current="true"] {{ background: {HOVER}; }}
 #poptext {{ color: {TEXT}; font-size: 12px; }}
 #poptext[off="true"] {{ color: {FAINT}; }}
-#popsub {{ color: {MUTED}; font-size: 10px; }}
-#poptitle {{ color: {FAINT}; font-size: 10px; font-weight: 600; }}
+#popsub {{ color: {MUTED}; font-size: 11px; }}
+#popvalue {{ color: {MUTED}; font-size: 12px; }}
+#pophead {{ color: {TEXT}; font-size: 12px; font-weight: 600; }}
+#poptitle {{ color: {FAINT}; font-size: 11px; }}
 #popsep {{ background: {BORDER}; }}
+#gmbadge {{ background: {ACCENT}; color: #1B1815; border-radius: 11px; font-size: 12px; font-weight: 700; }}
+#gmbadge[off="true"] {{ background: {HOVER}; color: {FAINT}; }}
+#gmnote {{ color: {FAINT}; font-size: 11px; }}
+#gmnote[current="true"] {{ color: {ACCENT_HOVER}; }}
 #poplist, #poplistbody {{ background: transparent; border: none; }}
 #popfield {{ background: {RAISED}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px;
              padding: 5px 8px; font-size: 12px; selection-background-color: {ACCENT}; }}
@@ -141,7 +148,7 @@ QToolTip {{ background: #141413; color: {TEXT}; border: 1px solid {BORDER}; padd
 
 ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
          "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power", "spark", "check", "plug",
-         "refresh")
+         "refresh", "forward", "down")
 
 
 def stylesheet(scale: float) -> str:
@@ -296,6 +303,11 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
     elif name == "refresh":
         p.drawArc(QRectF(5.5, 5.5, 13, 13), 40 * 16, 280 * 16)
         _lines(p, (17.6, 4.6, 17.6, 8.6), (17.6, 8.6, 13.6, 8.6))
+    elif name == "forward":  # esta linha abre outra lista
+        _lines(p, (9.5, 6, 15.5, 12), (15.5, 12, 9.5, 18))
+    elif name == "down":  # este botão abre um menu
+        _stroke(p, c, 2.0)
+        _lines(p, (6.5, 9.5, 12, 15), (12, 15, 17.5, 9.5))
 
 
 def pixmap(name: str, color: str = MUTED, size: int = 18) -> QPixmap:

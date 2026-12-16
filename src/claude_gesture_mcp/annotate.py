@@ -1,17 +1,22 @@
-"""Marcar a tela: o usuário arrasta retângulos sobre uma captura congelada e comenta cada um.
+"""Marcar a tela: o usuário marca retângulos sobre uma captura congelada e comenta cada um.
 
 Funciona como um modo de comentários: cada marcação ganha um número e um texto. O resultado
 vai para o Claude como imagem (captura com as marcações + recorte de cada região) e texto.
+
+Dá para marcar com o mouse (arrastando) ou só com as mãos: a moldura das duas mãos escolhe a
+região e o comentário é ditado. A cobertura não lê a câmera nem o microfone: quem a abre entrega
+a região enquadrada (``hand_region``, ``hand_fix``) e o texto ditado (``set_mic``, ``add_comment``).
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QBuffer, QIODevice, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtCore import QBuffer, QIODevice, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QToolButton, QWidget
 
 ACCENT = QColor("#D97757")
 MAX_MARKS = 8
+CAMERA_WIDTH = 240  # largura da câmera mostrada no canto, na marcação pelas mãos
 
 BAR_STYLE = """
 #bar { background: #211E1B; border: 1px solid #3A352F; border-radius: 12px; }
@@ -27,12 +32,25 @@ QLineEdit { background: #211E1B; color: #F3EEE7; border: 2px solid #D97757; bord
 
 
 class AnnotationOverlay(QWidget):
-    """Cobre um monitor. Emite ``finished`` com as marcações, ou None se o usuário cancelar."""
+    """Cobre um monitor. Emite ``finished`` com as marcações, ou None se o usuário cancelar.
+
+    Com ``hands`` a marcação também é comandada pelas mãos, e enviar sem nenhuma marcação manda a
+    tela inteira. ``mic_gesture`` é o nome do gesto que dita o comentário, para a dica da barra.
+    """
 
     finished = Signal(object)
+    dictate = Signal(int)  # pede para ditar o comentário da marcação com este índice
+    dictation_stop = Signal(bool)  # pede para parar de ouvir; True aproveita o que já foi dito
 
-    def __init__(self, screen) -> None:
+    def __init__(self, screen, hands: bool = False, mic_gesture: str = "") -> None:
         super().__init__()
+        self.hands = hands
+        self.mic_gesture = mic_gesture
+        self._hand_rect: QRect | None = None  # região que as mãos enquadram agora
+        self._hand_progress = 0.0
+        self._mic_state = "idle"  # "listening", "speech" ou "transcribing" enquanto dita
+        self._mic_mark: dict | None = None  # a marcação que recebe o comentário ditado
+        self._notice = ""  # aviso passageiro na barra
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
@@ -55,8 +73,11 @@ class AnnotationOverlay(QWidget):
         row = QHBoxLayout(self.bar)
         row.setContentsMargins(12, 7, 8, 7)
         row.setSpacing(7)
-        self.hint = QLabel("Arraste para marcar uma região (ou clique num ponto) e escreva o comentário.")
+        self.hint = QLabel()
         row.addWidget(self.hint)
+        self.btn_mic = self._button("Ditar comentário", self._toggle_dictation)
+        self.btn_mic.setToolTip("Dita o comentário da marcação em edição, ou da última")
+        row.addWidget(self.btn_mic)
         self.btn_undo = self._button("Desfazer", self.undo)
         self.btn_send = self._button("Enviar ao Claude  (Ctrl+Enter)", self.accept)
         self.btn_send.setObjectName("send")
@@ -69,6 +90,10 @@ class AnnotationOverlay(QWidget):
         self.editor.setFixedWidth(340)
         self.editor.returnPressed.connect(self._commit)
         self.editor.hide()
+
+        self.camera = QLabel(self)  # o usuário vê as próprias mãos enquanto marca
+        self.camera.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.camera.hide()
         self._layout_bar()
 
     def _button(self, text: str, slot) -> QToolButton:
@@ -79,9 +104,38 @@ class AnnotationOverlay(QWidget):
         button.clicked.connect(slot)
         return button
 
+    def _hint_text(self) -> str:
+        if self._mic_state != "idle":
+            number = self._mic_number()
+            which = f" da marcação {number}" if number else ""
+            verb = "Transcrevendo" if self._mic_state == "transcribing" else "Ouvindo"
+            return f"{verb} o comentário{which}…"
+        if self._notice:
+            return self._notice
+        if not self.hands:
+            return "Arraste para marcar uma região (ou clique num ponto) e escreva ou dite o comentário."
+        if self._hand_rect is not None:
+            return "Mova ou afaste as mãos para ajustar. Segure parada para fixar."
+        if not self.marks:
+            return "Faça a moldura com as mãos e segure parada para marcar. Joinha envia a tela inteira."
+        gesture = self.mic_gesture[:1].upper() + self.mic_gesture[1:]
+        dictate = f"{gesture} dita o comentário, joinha" if gesture else "Joinha"
+        return f"Marcação {len(self.marks)} feita. {dictate} envia, polegar para baixo desfaz."
+
+    def _mic_number(self) -> int:
+        """Número da marcação que está recebendo o comentário ditado (0 se ela não existe mais)."""
+        for number, mark in enumerate(self.marks, start=1):
+            if mark is self._mic_mark:
+                return number
+        return 0
+
     def _layout_bar(self) -> None:
+        listening = self._mic_state != "idle"
+        self.hint.setText(self._hint_text())
+        self.btn_mic.setText("Parar de ouvir" if listening else "Ditar comentário")
+        self.btn_mic.setEnabled(bool(self.marks))
         self.btn_undo.setEnabled(bool(self.marks))
-        self.btn_send.setEnabled(bool(self.marks))
+        self.btn_send.setEnabled((bool(self.marks) or self.hands) and not listening)
         self.bar.adjustSize()
         self.bar.move((self.width() - self.bar.width()) // 2, 18)
 
@@ -123,10 +177,117 @@ class AnnotationOverlay(QWidget):
             self._editing = None
             self.editor.hide()
         if self.marks:
-            self.marks.pop()
+            self._drop(len(self.marks) - 1)
         self._layout_bar()
         self.setFocus()
         self.update()
+
+    def _drop(self, index: int) -> None:
+        mark = self.marks.pop(index)
+        if mark is self._mic_mark and self._mic_state != "idle":
+            self.dictation_stop.emit(False)  # o comentário era desta marcação: não há mais onde pôr
+
+    # ----------------------------------------------------- pelas mãos ----
+    def _region_rect(self, region: tuple[float, float, float, float]) -> QRect:
+        x, y, w, h = region
+        rect = QRect(round(x * self.width()), round(y * self.height()),
+                     max(8, round(w * self.width())), max(8, round(h * self.height())))
+        return rect.intersected(self.rect())
+
+    def hand_region(self, region: tuple[float, float, float, float] | None, progress: float = 0.0) -> None:
+        """A região que as mãos enquadram agora, em frações da tela, e quanto falta para ela fixar.
+        None quando não há moldura."""
+        rect = self._region_rect(region) if region is not None and len(self.marks) < MAX_MARKS else None
+        appeared = (rect is None) != (self._hand_rect is None)
+        if rect == self._hand_rect and progress == self._hand_progress:
+            return
+        self._hand_rect, self._hand_progress = rect, progress
+        if appeared:
+            self._layout_bar()
+        self.update()
+
+    def hand_fix(self, region: tuple[float, float, float, float]) -> bool:
+        """A moldura parou: a região vira uma marcação. False se o limite de marcações já foi atingido."""
+        self._hand_rect, self._hand_progress = None, 0.0
+        if len(self.marks) >= MAX_MARKS:
+            self.flash(f"O limite é de {MAX_MARKS} marcações. Joinha envia.")
+            return False
+        if self.editor.isVisible():
+            self._commit()
+        self.add_mark(self._region_rect(region))
+        return True
+
+    def hand_undo(self) -> None:
+        """Polegar para baixo: desfaz a última marcação. Sem nenhuma, fecha a marcação."""
+        if self.marks:
+            self.undo()
+        else:
+            self.cancel()
+
+    def show_camera(self, image: QImage | None) -> None:
+        """Mostra a imagem da câmera no canto de baixo. None esconde."""
+        if image is None or image.isNull() or not self.hands:
+            self.camera.hide()
+            return
+        pixmap = QPixmap.fromImage(image.scaledToWidth(CAMERA_WIDTH, Qt.TransformationMode.SmoothTransformation))
+        self.camera.setPixmap(pixmap)
+        self.camera.resize(pixmap.size())
+        self.camera.move(self.width() - pixmap.width() - 18, self.height() - pixmap.height() - 18)
+        self.camera.show()
+
+    def flash(self, text: str, seconds: float = 4.0) -> None:
+        """Mostra um aviso na barra por alguns segundos."""
+        self._notice = text
+        self._layout_bar()
+        QTimer.singleShot(int(seconds * 1000), lambda: self._clear_notice(text))
+
+    def _clear_notice(self, text: str) -> None:
+        if self._notice == text and not self._done:
+            self._notice = ""
+            self._layout_bar()
+
+    # ---------------------------------------------- comentário ditado ----
+    def dictation_target(self) -> int | None:
+        """A marcação que recebe o comentário ditado: a que está em edição, ou a última."""
+        if self._editing is not None and self._editing < len(self.marks):
+            return self._editing
+        return len(self.marks) - 1 if self.marks else None
+
+    def _toggle_dictation(self) -> None:
+        if self._mic_state != "idle":
+            self.dictation_stop.emit(True)
+            return
+        target = self.dictation_target()
+        if target is not None:
+            self.dictate.emit(target)
+
+    def set_mic(self, state: str, index: int | None = None) -> None:
+        """Estado do microfone: "listening", "speech", "transcribing" ou "idle". ``index`` escolhe a
+        marcação que recebe o comentário, ao começar a ouvir."""
+        if index is not None and 0 <= index < len(self.marks):
+            if self.editor.isVisible():
+                self._commit()  # o que já foi digitado fica; o ditado entra depois
+            self._mic_mark = self.marks[index]
+        self._mic_state = state
+        if state == "idle":
+            self.setFocus()
+        else:
+            self._notice = ""  # um aviso antigo (não ouvi nada) não vale para o ditado novo
+        self._layout_bar()
+        self.update()
+
+    def add_comment(self, text: str) -> bool:
+        """Junta o texto ditado ao comentário da marcação escolhida em ``set_mic``."""
+        mark, self._mic_mark = self._mic_mark, None
+        if not self._mic_number_of(mark) or not text.strip():
+            return False
+        mark["comment"] = f"{mark['comment']} {text.strip()}".strip()
+        self._layout_bar()
+        self.update()
+        return True
+
+    def _mic_number_of(self, mark: dict | None) -> int:
+        return next((n for n, item in enumerate(self.marks, start=1) if item is mark), 0)
 
     def mousePressEvent(self, event) -> None:
         pos = event.position().toPoint()
@@ -134,7 +295,7 @@ class AnnotationOverlay(QWidget):
             for index in range(len(self.marks) - 1, -1, -1):
                 if self.marks[index]["rect"].contains(pos):
                     self._commit()
-                    del self.marks[index]
+                    self._drop(index)
                     self._layout_bar()
                     self.update()
                     return
@@ -172,7 +333,7 @@ class AnnotationOverlay(QWidget):
                 self.undo()
             else:
                 self.cancel()
-        elif enter and self.marks and not self.editor.isVisible():
+        elif enter and (self.marks or self.hands) and not self.editor.isVisible():
             self.accept()
         else:
             super().keyPressEvent(event)
@@ -184,23 +345,37 @@ class AnnotationOverlay(QWidget):
         p.drawPixmap(self.rect(), self.shot)
         p.fillRect(self.rect(), QColor(10, 8, 6, 120))
         ratio = self.shot.width() / max(1, self.width())
-        rects = [mark["rect"] for mark in self.marks] + ([self._drag] if self._drag else [])
+        rects = [mark["rect"] for mark in self.marks] + [r for r in (self._drag, self._hand_rect) if r]
         for rect in rects:  # a região marcada aparece sem o escurecimento
             source = QRect(int(rect.x() * ratio), int(rect.y() * ratio),
                            int(rect.width() * ratio), int(rect.height() * ratio))
             p.drawPixmap(rect, self.shot, source)
-        draw_marks(p, [(mark["rect"], mark["comment"]) for mark in self.marks], 1.0)
-        if self._drag:
-            p.setPen(QPen(ACCENT, 2, Qt.PenStyle.DashLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(self._drag)
+        draw_marks(p, [(mark["rect"], self._shown_comment(mark)) for mark in self.marks], 1.0)
+        for rect in (self._drag, self._hand_rect):
+            if rect:
+                p.setPen(QPen(ACCENT, 2, Qt.PenStyle.DashLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(rect)
+        if self._hand_rect and self._hand_progress > 0:  # a barra enche enquanto a moldura fica parada
+            rect = self._hand_rect
+            top = rect.bottom() + 5 if rect.bottom() + 12 < self.height() else rect.top() - 10
+            p.fillRect(QRect(rect.left(), top, rect.width(), 5), QColor(33, 30, 27, 200))
+            p.fillRect(QRect(rect.left(), top, int(rect.width() * self._hand_progress), 5), ACCENT)
         p.end()
+
+    def _shown_comment(self, mark: dict) -> str:
+        if mark is not self._mic_mark or self._mic_state == "idle":
+            return mark["comment"]
+        status = "Transcrevendo…" if self._mic_state == "transcribing" else "Ouvindo…"
+        return f"{mark['comment']}  {status}".strip()
 
     # -------------------------------------------------------------- saída ----
     def accept(self) -> None:
+        if self._mic_state != "idle":
+            return  # o comentário ainda está sendo ditado
         if self.editor.isVisible():
             self._commit()
-        if not self.marks:
+        if not self.marks and not self.hands:
             return
         ratio = self.shot.width() / max(1, self.width())
         image = self.shot.toImage().convertToFormat(QImage.Format.Format_RGB888)
@@ -272,6 +447,11 @@ def _fit(image: QImage, max_edge: int) -> QImage:
         return image
     return image.scaled(max_edge, max_edge, Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation)
+
+
+def plain_capture(image: QImage, max_edge: int) -> tuple[bytes, QImage]:
+    """Uma captura sem marcações: (JPEG para a IA, miniatura para o anexo)."""
+    return _encode(_fit(image, max_edge)), _fit(image, 640)
 
 
 def build_message(result: dict, monitor: int | None, max_edge: int) -> dict:

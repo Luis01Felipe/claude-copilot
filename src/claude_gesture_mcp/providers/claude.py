@@ -12,8 +12,8 @@ import sys
 
 from ..config import Settings
 from .base import (
-    AUTO_ALLOW, NO_MEMORY, PREFIX, SERVER_NAME, Backend, Catalog, Host, ModelInfo, ProviderStatus, SkillInfo, describe,
-    gesture_server, system_prompt,
+    AUTO_ALLOW, NO_MEMORY, PREFIX, SERVER_NAME, STEP_LIMIT, Backend, Catalog, describe, gesture_server, Host,
+    ModelInfo, ProviderStatus, SkillInfo, system_prompt,
 )
 
 # Ferramentas do Claude Code oferecidas ao chat. "Agent" são os subagentes; "Skill", as skills.
@@ -33,6 +33,8 @@ DESCRIPTIONS = {
     "Most efficient for simpler tasks": "O mais eficiente para tarefas simples",
     "Fastest for quick answers": "O mais rápido para respostas curtas",
 }
+# Tamanho máximo de uma mensagem vinda do Claude Code. Capturas de tela vêm embutidas na mensagem.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 
 class ClaudeBackend(Backend):
@@ -44,6 +46,10 @@ class ClaudeBackend(Backend):
         super().__init__(settings, host)
         self._client = None
         self._connected: tuple[str, str] | None = None  # (modelo, inteligência) da conexão aberta
+        # O Claude Code está mesmo no modo automático? Só ele sabe se a conta e o modelo têm o modo:
+        # None até ele dizer. Com False, quem cuida do modo automático é o mascote.
+        self._native: bool | None = None
+        self._warned = False
 
     @classmethod
     def status(cls, settings: Settings) -> ProviderStatus:
@@ -75,12 +81,20 @@ class ClaudeBackend(Backend):
             skills="all" if s.chat_skills else None,
             system_prompt=system_prompt(self.who),
             can_use_tool=self._can_use_tool,
-            permission_mode="default",
+            # No modo automático, a verificação de segurança do Claude Code aprova ou barra cada ação.
+            # O que ela não consegue verificar vem perguntar ao usuário, em vez de ser recusado.
+            permission_mode="auto" if self.auto else "default",
+            ask_when_auto_mode_cannot_check=True,
             model=self.model if self.model and self.model != "default" else None,
             effort=self.effort or None,
             resume=self.resume,
             cwd=os.path.expanduser("~"),
-            max_turns=60,
+            # Uma tarefa longa na tela passa fácil de cem passos. O limite existe para a IA não rodar
+            # sem fim com o usuário longe; ao chegar nele, ela para e espera um "continue".
+            max_turns=s.chat_max_steps if s.chat_max_steps > 0 else None,
+            # Uma captura de tela chega inteira numa mensagem só. O limite padrão do SDK (1 MB) é
+            # menor que uma tela cheia de texto em base64, e estourá-lo derrubava a conversa.
+            max_buffer_size=MAX_MESSAGE_BYTES,
             include_partial_messages=True,
             stderr=lambda line: print(f"[claude] {line}", file=sys.stderr),
         )
@@ -97,6 +111,7 @@ class ClaudeBackend(Backend):
     async def close(self) -> None:
         client, self._client = self._client, None
         self._connected = None
+        self._native = None
         if client is not None:
             try:
                 await client.disconnect()
@@ -115,6 +130,30 @@ class ClaudeBackend(Backend):
         elif model != previous[0]:
             await self._client.set_model(model if model and model != "default" else None)
             self._connected = (model, effort)
+
+    async def set_auto(self, auto: bool) -> None:
+        await super().set_auto(auto)
+        self._warned = False
+        if self._client is None:
+            return
+        try:
+            await self._client.set_permission_mode("auto" if auto else "default")
+        except Exception as exc:
+            # A conexão não aceitou a troca: a próxima mensagem reabre no modo certo, com a mesma conversa.
+            print(f"[claude] troca do modo de permissões: {exc}", file=sys.stderr)
+            self.resume = self.session_id
+            await self.close()
+
+    def _mode(self, data: dict | None) -> None:
+        """O Claude Code disse em que modo de permissões está."""
+        mode = (data or {}).get("permissionMode")
+        if not mode:
+            return
+        self._native = mode == "auto"
+        if self.auto and not self._native and not self._warned:
+            self._warned = True
+            self.host.note("O modo automático do Claude não está disponível nesta conta ou neste modelo. "
+                           "O mascote aprova sozinho e só confirma o que é difícil de desfazer.")
 
     # ------------------------------------------------------------- catálogo
     async def catalog(self) -> Catalog:
@@ -138,7 +177,9 @@ class ClaudeBackend(Backend):
         return stream()
 
     async def turn(self, text: str, images: list[bytes]) -> tuple[bool, str]:
-        from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolUseBlock
+        from claude_agent_sdk import (
+            AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolUseBlock,
+        )
 
         try:
             await self.connect()
@@ -150,9 +191,25 @@ class ClaudeBackend(Backend):
             self.host.tool(NO_MEMORY)
             await self.connect()
         error, detail = False, ""
+        limited = False  # parou no limite de passos
+
+        def remember(session_id) -> None:
+            # Guarda a conversa assim que o Claude Code diz qual é. Se a resposta cair no meio, mesmo
+            # na primeira mensagem, a próxima retoma a mesma conversa em vez de começar outra do zero.
+            if session_id and session_id != self.session_id:
+                self.session_id = self.resume = str(session_id)
+                self.host.session(self.session_id)
+
         try:
             await self._client.query(self._message(text, images) if images else text)
             async for message in self._client.receive_response():
+                if isinstance(message, SystemMessage):
+                    if message.subtype in ("init", "status"):
+                        self._mode(message.data)
+                    if message.subtype == "init":
+                        remember((message.data or {}).get("session_id"))
+                elif not getattr(message, "parent_tool_use_id", None):  # as de subagente não contam
+                    remember(getattr(message, "session_id", None))
                 if isinstance(message, StreamEvent):
                     event = message.event or {}
                     delta = event.get("delta") or {}
@@ -168,16 +225,23 @@ class ClaudeBackend(Backend):
                         elif isinstance(block, ToolUseBlock):
                             self.host.tool(describe(block.name, block.input))
                 elif isinstance(message, ResultMessage):
-                    if message.session_id and message.session_id != self.session_id:
-                        self.session_id = self.resume = message.session_id
-                        self.host.session(message.session_id)
-                    if message.is_error:
+                    if message.subtype == "error_max_turns":
+                        error, detail, limited = True, STEP_LIMIT, True
+                    elif message.is_error:
                         error = True
                         detail = str(message.result or "; ".join(map(str, message.errors or [])) or message.subtype)
+                    if self._native:  # no modo automático, quem barrou foi a verificação de segurança
+                        for denial in message.permission_denials or []:
+                            if isinstance(denial, dict) and denial.get("tool_name"):
+                                self.host.tool("✕ Barrado pela verificação de segurança: "
+                                               + describe(str(denial["tool_name"]), denial.get("tool_input") or {}))
         except Exception:
             self.resume = self.session_id  # reconecta na próxima mensagem, mantendo a memória
             await self.close()
             raise
+        if limited:  # a próxima mensagem retoma a mesma conversa, com a contagem de passos zerada
+            self.resume = self.session_id
+            await self.close()
         return error, detail
 
     async def interrupt(self) -> None:
@@ -190,7 +254,9 @@ class ClaudeBackend(Backend):
     async def _can_use_tool(self, tool: str, args: dict, _context):
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
-        if await self.host.approve(tool, describe(tool, args)):
+        # No modo automático do Claude Code, só chega aqui o que a verificação dele não pôde decidir:
+        # esses pedidos são sempre do usuário. Sem o modo dele, o mascote decide pelo que é arriscado.
+        if await self.host.approve(tool, describe(tool, args), args, must_ask=bool(self._native)):
             return PermissionResultAllow(updated_input=args)
         return PermissionResultDeny(message="O usuário não aprovou esta ação. Não insista; pergunte o que ele prefere.")
 

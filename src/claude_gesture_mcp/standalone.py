@@ -1,6 +1,6 @@
-"""Controle por gestos sem o Claude: ``python -m claude_gesture_mcp.standalone``.
+"""Gestos sem o mascote nem o Claude: ``python -m claude_gesture_mcp.standalone``.
 
-Serve para testar e ajustar os gestos. Ctrl+C encerra.
+Serve para testar o reconhecimento: mostra a pose, a moldura e o passar a mão. Ctrl+C encerra.
 """
 
 from __future__ import annotations
@@ -14,14 +14,13 @@ from .server import start_runtime
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Controle do Windows por gestos de mão.")
-    parser.add_argument("--observe", action="store_true", help="só mostra as poses; não move o mouse")
+    parser = argparse.ArgumentParser(description="Reconhecimento dos gestos de mão do copiloto.")
     parser.add_argument("--no-preview", action="store_true", help="não abre a janela da câmera")
     args = parser.parse_args()
 
     r = start_runtime(autostart_gestures=False)
     try:
-        r.engine.start(show_preview=not args.no_preview, control=not args.observe)
+        r.engine.start(show_preview=not args.no_preview)
     except GestureError as exc:
         print(f"Não foi possível iniciar os gestos: {exc}", file=sys.stderr)
         sys.exit(1)

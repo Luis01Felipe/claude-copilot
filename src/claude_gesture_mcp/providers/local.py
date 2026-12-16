@@ -23,12 +23,12 @@ import uuid
 from ..config import Settings
 from . import localtools, skills
 from .base import (
-    AUTO_ALLOW, NO_MEMORY, PREFIX, Backend, Catalog, Host, ModelInfo, ProviderStatus, SkillInfo,
-    describe, system_prompt,
+    AUTO_ALLOW, NO_MEMORY, PREFIX, STEP_LIMIT, Backend, Catalog, describe, Host, ModelInfo, ProviderStatus,
+    SkillInfo, system_prompt,
 )
 from .mcpclient import McpPool, configured_servers
 
-MAX_STEPS = 40  # chamadas ao modelo numa mesma mensagem do usuário
+MAX_STEPS = 40  # chamadas ao modelo de um subagente; as da conversa seguem ``chat_max_steps``
 KEEP_IMAGES = 3  # mensagens com imagem mantidas no contexto (capturas antigas já não valem)
 COMPACT_AT = 0.75  # fração do contexto que dispara a compactação
 COMPACT_KEEP = 0.4  # fração do contexto que fica inteira depois de compactar
@@ -336,7 +336,7 @@ class LocalBackend(Backend):
         known = {spec["name"] for spec in self._tools(None, depth)}
         if name not in known:
             return f"Ferramenta desconhecida: {name}. Use só as ferramentas oferecidas.", []
-        if self._needs_approval(name) and not await self.host.approve(name, summary):
+        if self._needs_approval(name) and not await self.host.approve(name, summary, args):
             return DENIED, []
         if name == "Skill":
             skill = self._skills.get(str(args.get("skill") or args.get("name") or "").strip().lower())
@@ -379,7 +379,8 @@ class LocalBackend(Backend):
         model = self._model()
         tools = self._tools(model, depth)
         last = ""
-        for _step in range(MAX_STEPS):
+        steps = MAX_STEPS if depth else (self.settings.chat_max_steps if self.settings.chat_max_steps > 0 else 10**9)
+        for _step in range(steps):
             if self._stopped:
                 return last
             messages[0] = {"role": "system", "content": self._system(model, depth)}
@@ -419,6 +420,8 @@ class LocalBackend(Backend):
                 else:
                     messages[-1]["content"] += "\n[Veio uma imagem, mas este modelo não vê imagens.]"
             await self._maybe_compact(messages, state["prompt_tokens"])
+        if depth == 0:
+            self._limited = True  # a conversa parou no limite de passos: ``turn`` avisa e ela pode continuar
         return last or "Parei depois de muitas etapas sem chegar a uma resposta."
 
     # ------------------------------------------------------------ compactação
@@ -506,6 +509,7 @@ class LocalBackend(Backend):
         self.messages.append(entry)
         if self.session_id:
             self.host.session(self.session_id)
+        self._limited = False
         try:
             await self._loop(self.messages, 0)
         except LocalError as exc:
@@ -514,7 +518,7 @@ class LocalBackend(Backend):
             return True, self._explain(str(exc))
         finally:
             self._save()
-        return False, ""
+        return (True, STEP_LIMIT) if self._limited else (False, "")
 
     def _explain(self, detail: str) -> str:
         low = detail.lower()
