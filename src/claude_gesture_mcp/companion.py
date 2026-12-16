@@ -39,21 +39,24 @@ def _prepare_process(log_dir: str) -> None:
     subprocess.Popen.__init__ = quiet_init
 
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import (  # noqa: E402
+    QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal,
+)
 from PySide6.QtGui import (  # noqa: E402
     QColor, QCursor, QFont, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QMenu, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from . import screen as screen_mod  # noqa: E402
 from . import stt, system, ui, win32_input  # noqa: E402
 from .annotate import AnnotationOverlay, build_message  # noqa: E402
 from .camera import Camera  # noqa: E402
-from .chats import ChatStore, when  # noqa: E402
+from .chats import ChatStore, day_group, when  # noqa: E402
 from .config import Settings, load_settings, save_settings  # noqa: E402
 from .gestures import POSE_PT, GestureEngine, GestureError  # noqa: E402
 from .mascot import MascotWidget  # noqa: E402
@@ -130,27 +133,6 @@ def _repolish(widget: QWidget) -> None:
     widget.style().polish(widget)
 
 
-def _menu(parent: QWidget) -> QMenu:
-    menu = QMenu(parent)
-    menu.setWindowFlags(
-        menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
-    )
-    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # cantos arredondados de verdade
-    return menu
-
-
-def _add(menu: QMenu, text: str, slot, icon=None, checked: bool | None = None, enabled: bool = True):
-    action = menu.addAction(icon, text) if icon is not None else menu.addAction(text)
-    if checked is not None:
-        action.setCheckable(True)
-        action.setChecked(checked)
-        action.triggered.connect(lambda value: slot(value))
-    else:
-        action.triggered.connect(lambda _value=False: slot())
-    action.setEnabled(enabled)
-    return action
-
-
 class InputEdit(QPlainTextEdit):
     """Campo de texto que cresce de 1 a 6 linhas."""
 
@@ -199,11 +181,335 @@ class InputEdit(QPlainTextEdit):
 
 
 class ClickFrame(QFrame):
+    """Linha clicável. Fica com o clique: se ele subisse até a janela, viraria arrasto e nunca chegaria aqui."""
+
     clicked = Signal()
 
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._down = False
+
+    def mousePressEvent(self, event) -> None:
+        self._down = event.button() == Qt.MouseButton.LeftButton
+        event.accept()
+
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+        down, self._down = self._down, False
+        if down and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
             self.clicked.emit()
+        event.accept()
+
+
+class DragBar(QWidget):
+    """Cabeçalho do painel: arrastar por ele move a janela."""
+
+    drag_started = Signal()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_started.emit()
+
+
+class IconButton(QToolButton):
+    """Botão de ícone: o traço clareia quando o mouse está em cima."""
+
+    def __init__(self, name: str, size: int, color: str = ui.MUTED, hover: str = ui.TEXT) -> None:
+        super().__init__()
+        self._size = size
+        self.setIconSize(QSize(size, size))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.set_icon(name, color, hover)
+
+    def set_icon(self, name: str, color: str = ui.MUTED, hover: str = ui.TEXT) -> None:
+        self.icon_name = name
+        self._icons = (ui.icon(name, color, self._size), ui.icon(name, hover, self._size))
+        self.setIcon(self._icons[1 if self.underMouse() else 0])
+
+    def enterEvent(self, event) -> None:
+        self.setIcon(self._icons[1])
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.setIcon(self._icons[0])
+        super().leaveEvent(event)
+
+
+class HoverTips(QObject):
+    """Dica própria dos botões: aparece mesmo com a janela sem foco e mostra o atalho em destaque."""
+
+    DELAY_MS = 400
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.k = 1.0
+        self._target: QWidget | None = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self.show_for(self._target))
+        self.window = QWidget(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
+                              | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint
+                              | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        outer = QHBoxLayout(self.window)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+        frame = QFrame()
+        frame.setObjectName("tip")
+        outer.addWidget(frame)
+        self._row = QHBoxLayout(frame)
+        self.text = QLabel()
+        self.text.setObjectName("tiptext")
+        self.keys = QLabel()
+        self.keys.setObjectName("keycap")
+        self._row.addWidget(self.text)
+        self._row.addWidget(self.keys)
+        self.set_scale(1.0)
+
+    def set_scale(self, scale: float) -> None:
+        self.k = scale
+        self.window.setStyleSheet(ui.stylesheet(scale))
+        self._row.setContentsMargins(round(9 * scale), round(5 * scale), round(7 * scale), round(5 * scale))
+        self._row.setSpacing(round(7 * scale))
+
+    def attach(self, widget: QWidget, text: str, keys: str = "") -> None:
+        """Liga (ou atualiza) a dica de um botão. ``keys`` é o atalho, mostrado numa tecla ao lado."""
+        if widget.property("tip") is None:
+            widget.installEventFilter(self)
+        widget.setProperty("tip", text)
+        widget.setProperty("tip_keys", keys)
+        if self._target is widget and self.window.isVisible():
+            self.show_for(widget)
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.Enter:
+            self._target = watched
+            self._timer.start(self.DELAY_MS)
+        elif kind in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress, QEvent.Type.Hide, QEvent.Type.Wheel):
+            if watched is self._target:
+                self.hide()
+        return False
+
+    def hide(self) -> None:
+        self._timer.stop()
+        self._target = None
+        self.window.hide()
+
+    def show_for(self, widget: QWidget | None) -> None:
+        try:
+            if widget is None or not widget.isVisible() or not widget.property("tip"):
+                self.window.hide()
+                return
+            self.text.setText(widget.property("tip"))
+            keys = widget.property("tip_keys") or ""
+            self.keys.setText(keys)
+            self.keys.setVisible(bool(keys))
+            self.window.layout().activate()
+            self.window.adjustSize()
+            size = self.window.sizeHint()
+            top = widget.mapToGlobal(QPoint(widget.width() // 2, 0))
+            gap = round(7 * self.k)
+            area = (QGuiApplication.screenAt(top) or QGuiApplication.primaryScreen()).availableGeometry()
+            x = max(area.left() + 4, min(area.right() - size.width() - 4, top.x() - size.width() // 2))
+            y = top.y() - size.height() - gap
+            if y < area.top() + 4:  # sem espaço em cima: vai para baixo do botão
+                y = top.y() + widget.height() + gap
+            self.window.move(x, y)
+            self.window.show()
+            self.window.raise_()
+        except RuntimeError:  # o botão foi destruído numa remontagem
+            self.hide()
+
+
+class Switch(QWidget):
+    """Chave liga/desliga desenhada, só para mostrar o estado."""
+
+    def __init__(self, on: bool, scale: float, enabled: bool = True) -> None:
+        super().__init__()
+        self.on = on
+        self.live = enabled
+        self.setFixedSize(round(28 * scale), round(16 * scale))
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def set_on(self, on: bool) -> None:
+        self.on = on
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(1.0 if self.live else 0.45)
+        painter.setPen(Qt.PenStyle.NoPen)
+        radius = self.height() / 2
+        painter.setBrush(QColor(ui.ACCENT if self.on else ui.BORDER))
+        painter.drawRoundedRect(QRectF(self.rect()), radius, radius)
+        knob = self.height() - 2 * round(self.height() * 0.16)
+        x = self.width() - knob - (self.height() - knob) / 2 if self.on else (self.height() - knob) / 2
+        painter.setBrush(QColor("#FFFFFF" if self.on else ui.MUTED))
+        painter.drawEllipse(QRectF(x, (self.height() - knob) / 2, knob, knob))
+
+
+class Popover(QWidget):
+    """Menu do mascote: linhas com ícone, descrição, atalho e chave, no mesmo estilo do painel."""
+
+    def __init__(self, owner: QWidget, scale: float, min_width: int = 0) -> None:
+        super().__init__(owner, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # cantos arredondados de verdade
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.k = scale
+        self.rows: list[ClickFrame] = []
+        self.closed = lambda: None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.frame = QFrame()
+        self.frame.setObjectName("popover")
+        self.frame.setMinimumWidth(min_width)
+        outer.addWidget(self.frame)
+        self.box = QVBoxLayout(self.frame)
+        self.box.setContentsMargins(self.S(6), self.S(6), self.S(6), self.S(6))
+        self.box.setSpacing(self.S(1))
+
+    def S(self, value: float) -> int:
+        return round(value * self.k)
+
+    def title(self, text: str) -> None:
+        label = QLabel(text.upper())
+        label.setObjectName("poptitle")
+        label.setContentsMargins(self.S(8), self.S(6), self.S(8), self.S(3))
+        self.box.addWidget(label)
+
+    def separator(self) -> None:
+        line = QFrame()
+        line.setObjectName("popsep")
+        line.setFixedHeight(1)
+        holder = QVBoxLayout()
+        holder.setContentsMargins(self.S(8), self.S(5), self.S(8), self.S(5))
+        holder.addWidget(line)
+        self.box.addLayout(holder)
+
+    def row(self, text: str, slot, icon: str | None = None, keys: str = "", sub: str = "",
+            checked: bool | None = None, enabled: bool = True, keep_open: bool | None = None) -> ClickFrame:
+        """Uma linha. Com ``checked`` vira chave: ``slot`` recebe o novo valor e o menu continua aberto."""
+        S = self.S
+        row = ClickFrame()
+        row.setObjectName("poprow")
+        row.text = text
+        row.checked = checked
+        row.setProperty("off", "false" if enabled else "true")
+        if not enabled:
+            row.setCursor(Qt.CursorShape.ArrowCursor)
+        line = QHBoxLayout(row)
+        line.setContentsMargins(S(8), S(6), S(8), S(6))
+        line.setSpacing(S(9))
+        if icon is not None:
+            picture = QLabel()
+            picture.setPixmap(ui.pixmap(icon, ui.TEXT if enabled else ui.FAINT, S(16)))
+            picture.setFixedSize(S(16), S(16))
+            line.addWidget(picture)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        label = QLabel(text)
+        label.setObjectName("poptext")
+        label.setProperty("off", "false" if enabled else "true")
+        texts.addWidget(label)
+        if sub:
+            detail = QLabel(sub)
+            detail.setObjectName("popsub")
+            texts.addWidget(detail)
+        line.addLayout(texts, 1)
+        if keys:
+            cap = QLabel(keys)
+            cap.setObjectName("keycap")
+            line.addSpacing(S(10))
+            line.addWidget(cap, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.switch = None
+        if checked is not None:
+            row.switch = Switch(checked, self.k, enabled)
+            line.addSpacing(S(6))
+            line.addWidget(row.switch)
+        stay = (checked is not None) if keep_open is None else keep_open
+
+        def fire() -> None:
+            if not enabled:
+                return
+            if checked is None:
+                self.close()
+                slot()
+                return
+            row.checked = not row.checked
+            row.switch.set_on(row.checked)
+            if not stay:
+                self.close()
+            slot(row.checked)
+
+        row.clicked.connect(fire)
+        self.rows.append(row)
+        self.box.addWidget(row)
+        return row
+
+    def segments(self, text: str, options: list[tuple[str, object]], current, slot) -> None:
+        """Uma escolha entre poucas opções, lado a lado."""
+        S = self.S
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(S(8), S(4), S(8), S(6))
+        box.setSpacing(S(6))
+        label = QLabel(text)
+        label.setObjectName("poptext")
+        box.addWidget(label)
+        line = QHBoxLayout()
+        line.setSpacing(S(4))
+        self.segment_buttons = []
+        for caption, value in options:
+            button = QToolButton()
+            button.setObjectName("seg")
+            button.setText(caption)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setProperty("current", "true" if value == current else "false")
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda _checked=False, value=value: (self.close(), slot(value)))
+            line.addWidget(button)
+            self.segment_buttons.append(button)
+        box.addLayout(line)
+        self.box.addWidget(holder)
+
+    def labels(self) -> list[str]:
+        return [row.text for row in self.rows]
+
+    def trigger(self, text: str) -> None:
+        next(row for row in self.rows if row.text == text).clicked.emit()
+
+    def closeEvent(self, event) -> None:
+        self.closed()
+        super().closeEvent(event)
+
+    def _place(self, x: int, y: int, size: QSize) -> None:
+        at = QPoint(x, y)
+        area = (QGuiApplication.screenAt(at) or QGuiApplication.primaryScreen()).availableGeometry()
+        self.move(max(area.left() + 4, min(area.right() - size.width() - 4, x)),
+                  max(area.top() + 4, min(area.bottom() - size.height() - 4, y)))
+        self.show()
+
+    def open_at(self, button: QWidget, above: bool = False, align_right: bool = False) -> None:
+        self.ensurePolished()
+        self.adjustSize()
+        size = self.sizeHint()
+        gap = self.S(6)
+        x = button.width() - size.width() if align_right else 0
+        corner = button.mapToGlobal(QPoint(x, -size.height() - gap if above else button.height() + gap))
+        self._place(corner.x(), corner.y(), size)
+
+    def open_at_point(self, point: QPoint) -> None:
+        self.ensurePolished()
+        self.adjustSize()
+        size = self.sizeHint()
+        self._place(point.x() - size.width(), point.y() - size.height(), size)
 
 
 class ResizeGrip(QWidget):
@@ -216,7 +522,6 @@ class ResizeGrip(QWidget):
         super().__init__(parent)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        self.setToolTip("Arraste para mudar o tamanho do painel")
         self._origin: QPoint | None = None
 
     def paintEvent(self, _event) -> None:
@@ -479,8 +784,13 @@ class Companion(QWidget):
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        root = QVBoxLayout(self)
-        root.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)  # a janela segue o conteúdo
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)  # dicas mesmo com a janela sem foco
+        self._anchor: QPoint | None = None  # canto inferior direito da janela, que nunca sai do lugar sozinho
+        self._frozen: QSize | None = None  # tamanho fixo da janela enquanto o painel é redimensionado
+        self._syncing = False
+        self._hold = False
+        self.tips = HoverTips(self)
+        QVBoxLayout(self)
         self._build()
 
         self.ui_request.connect(self._on_ui_request)
@@ -508,20 +818,17 @@ class Companion(QWidget):
         self._stream_timer.start(60)
         self._balloon_timer = QTimer(self)
         self._balloon_timer.setSingleShot(True)
-        self._balloon_timer.timeout.connect(lambda: self.balloon.hide())
+        self._balloon_timer.timeout.connect(self._hide_balloon)
         self._refresh()
 
     # ------------------------------------------------------------ montagem ----
     def S(self, value: float) -> int:
         return round(value * self.k)
 
-    def _icon_button(self, name: str, tip: str, slot=None, size: int = 17, color: str = ui.MUTED) -> QToolButton:
-        button = QToolButton()
-        button.setIcon(ui.icon(name, color, self.S(size)))
-        button.setIconSize(QSize(self.S(size), self.S(size)))
-        button.setToolTip(tip)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    def _icon_button(self, name: str, tip: str, slot=None, size: int = 17, color: str = ui.MUTED,
+                     keys: str = "") -> IconButton:
+        button = IconButton(name, self.S(size), color, ui.TEXT if color in (ui.MUTED, ui.FAINT) else color)
+        self.tips.attach(button, tip, keys)
         if slot is not None:
             button.clicked.connect(lambda _checked=False: slot())
         return button
@@ -530,9 +837,10 @@ class Companion(QWidget):
         button = QToolButton()
         button.setText(text)
         button.setObjectName(name)
-        button.setToolTip(tip)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if tip:
+            self.tips.attach(button, tip)
         button.clicked.connect(lambda _checked=False: slot())
         return button
 
@@ -548,6 +856,7 @@ class Companion(QWidget):
         self.k = max(0.8, min(1.6, s.mascot_scale))
         S = self.S
         self.setStyleSheet(ui.stylesheet(self.k))
+        self.tips.set_scale(self.k)
         min_w, min_h, max_w, max_h = self._limits()
         self.panel_w = max(min_w, min(max_w, S(s.mascot_panel_width)))
         self.panel_h = max(min_h, min(max_h, S(s.mascot_panel_height)))
@@ -556,6 +865,7 @@ class Companion(QWidget):
         root = self.layout()
         root.setContentsMargins(S(16), S(14), S(16), S(6))
         root.setSpacing(2)
+        root.addStretch(1)  # se a janela estiver maior que o conteúdo, ele fica embaixo, à direita
 
         self.panel = QFrame()
         self.panel.setObjectName("panel")
@@ -569,11 +879,13 @@ class Companion(QWidget):
         box.setContentsMargins(S(14), S(10), S(14), S(12))
         box.setSpacing(S(8))
 
-        # ---- cabeçalho: conversas | título e estado | nova conversa, ajustes, minimizar, fechar
-        header = QHBoxLayout()
+        # ---- cabeçalho (arrastar por ele move a janela): conversas | título e estado | ações
+        self.header = DragBar()
+        self.header.drag_started.connect(self._start_drag)
+        header = QHBoxLayout(self.header)
+        header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(S(2))
-        self.btn_list = self._icon_button("menu", "Conversas", lambda: self._show_page(
-            PAGE_CHAT if self.pages.currentIndex() == PAGE_LIST else PAGE_LIST))
+        self.btn_list = self._icon_button("menu", "Conversas guardadas", self._toggle_list)
         header.addWidget(self.btn_list)
         titles = QVBoxLayout()
         titles.setContentsMargins(S(4), 0, 0, 0)
@@ -587,11 +899,12 @@ class Companion(QWidget):
         header.addLayout(titles, 1)
         self.btn_new = self._icon_button("newchat", "Nova conversa", self._new_chat)
         header.addWidget(self.btn_new)
-        self.btn_menu = self._icon_button("sliders", "Gestos, voz, tamanho e comandos", self._show_settings_menu)
+        self.btn_menu = self._icon_button("sliders", "Ajustes: gestos, voz e tamanho", self._show_settings_menu)
         header.addWidget(self.btn_menu)
-        header.addWidget(self._icon_button("minimize", "Minimizar (fica só o mascote)", lambda: self._set_panel(False)))
-        header.addWidget(self._icon_button("close", "Fechar o mascote (desliga os gestos)", self.quit))
-        box.addLayout(header)
+        header.addWidget(self._icon_button("minimize", "Minimizar", lambda: self._set_panel(False),
+                                           keys=_key(s.hotkey_mascot)))
+        header.addWidget(self._icon_button("close", "Fechar o mascote", self.quit))
+        box.addWidget(self.header)
         self._title_width = inner - 5 * S(30) - S(8)
 
         self.camera_view = QLabel()
@@ -638,11 +951,11 @@ class Companion(QWidget):
         self.composer = QFrame()
         self.composer.setObjectName("composer")
         composer_box = QVBoxLayout(self.composer)
-        composer_box.setContentsMargins(S(12), S(9), S(8), S(8))
-        composer_box.setSpacing(S(6))
+        composer_box.setContentsMargins(S(8), S(9), S(8), S(8))
+        composer_box.setSpacing(S(7))
         self.attach_row = QWidget()
         self.attach_box = QHBoxLayout(self.attach_row)
-        self.attach_box.setContentsMargins(0, 0, 0, 0)
+        self.attach_box.setContentsMargins(S(4), 0, 0, 0)
         self.attach_box.setSpacing(S(5))
         self.attach_box.addStretch(1)
         self.attach_row.hide()
@@ -652,11 +965,16 @@ class Companion(QWidget):
         self.input.escaped.connect(lambda: self._set_panel(False))
         self.input.textChanged.connect(self._update_send)
         self.input.focus_changed.connect(self._composer_focus)
-        composer_box.addWidget(self.input)
+        field = QHBoxLayout()
+        field.setContentsMargins(S(5), 0, 0, 0)
+        field.addWidget(self.input)
+        composer_box.addLayout(field)
         tools = QHBoxLayout()
-        tools.setSpacing(S(4))
-        self.btn_attach = self._icon_button(
-            "plus", "Anexar: marcar a tela ou usar o texto selecionado", self._show_attach_menu)
+        tools.setSpacing(S(6))
+        round_size = 2 * S(15)  # o dobro do raio do estilo: fica redondo em qualquer escala
+        self.btn_attach = self._icon_button("plus", "Anexar", self._show_attach_menu, 16)
+        self.btn_attach.setObjectName("plus")
+        self.btn_attach.setFixedSize(round_size, round_size)
         tools.addWidget(self.btn_attach)
         self.level = QProgressBar()
         self.level.setRange(0, 100)
@@ -667,12 +985,14 @@ class Companion(QWidget):
         self.mic_hint = QLabel("")
         self.mic_hint.setObjectName("hint")
         tools.addWidget(self.mic_hint, 1)
-        self.btn_mic = self._icon_button("mic", "", lambda: self.start_dictation(), 18)
+        self.btn_mic = self._icon_button("mic", "Falar", lambda: self.start_dictation(), 18,
+                                         keys=_key(s.hotkey_mic))
         self.btn_mic.setObjectName("mic")
+        self.btn_mic.setFixedSize(round_size, round_size)
         tools.addWidget(self.btn_mic)
-        self.btn_send = self._icon_button("send", "Enviar (Enter)", self._send_or_stop, 17, DARK)
+        self.btn_send = self._icon_button("send", "Enviar", self._send_or_stop, 17, DARK, keys="Enter")
         self.btn_send.setObjectName("send")
-        self.btn_send.setFixedSize(2 * S(15), 2 * S(15))  # o dobro do raio do estilo: fica redondo em qualquer escala
+        self.btn_send.setFixedSize(round_size, round_size)
         tools.addWidget(self.btn_send)
         composer_box.addLayout(tools)
         chat_box.addWidget(self.composer)
@@ -693,10 +1013,16 @@ class Companion(QWidget):
         list_page = QWidget()
         list_box = QVBoxLayout(list_page)
         list_box.setContentsMargins(0, 0, 0, 0)
-        list_box.setSpacing(S(6))
-        top = self._page_header("Conversas")
-        top.addWidget(self._text_button("Nova conversa", "primary", self._new_chat))
-        list_box.addLayout(top)
+        list_box.setSpacing(S(8))
+        list_box.addLayout(self._page_header("Conversas"))
+        self.btn_new_big = QPushButton("  Nova conversa")
+        self.btn_new_big.setObjectName("newchat")
+        self.btn_new_big.setIcon(ui.icon("plus", ui.ACCENT_HOVER, S(15)))
+        self.btn_new_big.setIconSize(QSize(S(15), S(15)))
+        self.btn_new_big.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_new_big.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_new_big.clicked.connect(lambda _checked=False: self._new_chat())
+        list_box.addWidget(self.btn_new_big)
         scroll = QScrollArea()
         scroll.setObjectName("chatview")
         scroll.setWidgetResizable(True)
@@ -707,7 +1033,7 @@ class Companion(QWidget):
         holder.setObjectName("listbody")
         self.list_column = QVBoxLayout(holder)
         self.list_column.setContentsMargins(0, 0, S(8), 0)
-        self.list_column.setSpacing(S(2))
+        self.list_column.setSpacing(S(3))
         self.list_column.addStretch(1)
         scroll.setWidget(holder)
         list_box.addWidget(scroll, 1)
@@ -716,6 +1042,7 @@ class Companion(QWidget):
 
         self.grip = ResizeGrip(self.panel, S(18))
         self.grip.move(0, 0)
+        self.tips.attach(self.grip, "Arraste para mudar o tamanho do painel")
         self.grip.dragged.connect(self._on_grip)
         self.grip.released.connect(self._on_grip_done)
         self.grip.raise_()
@@ -731,7 +1058,7 @@ class Companion(QWidget):
         self.balloon.hide()
         bottom.addWidget(self.balloon, 0, Qt.AlignmentFlag.AlignBottom)
         self.mascot = MascotWidget(scale=self.k)
-        self.mascot.setToolTip(f"{NAME}: clique para abrir ou minimizar, arraste para mover, botão direito para o menu")
+        self.tips.attach(self.mascot, "Clique: abre ou minimiza  ·  Arraste: move  ·  Botão direito: menu")
         self.mascot.clicked.connect(lambda: self._set_panel(not self.panel.isVisible()))
         self.mascot.drag_started.connect(self._start_drag)
         self.mascot.menu_requested.connect(self._show_menu)
@@ -744,11 +1071,22 @@ class Companion(QWidget):
         self._on_busy(self.chat.busy)
 
     def _page_header(self, title: str) -> QHBoxLayout:
+        S = self.S
         row = QHBoxLayout()
-        row.setSpacing(self.S(4))
-        row.addWidget(self._icon_button("back", "Voltar para a conversa", lambda: self._show_page(PAGE_CHAT), 15))
-        label = QLabel(title.upper())
-        label.setObjectName("section")
+        row.setSpacing(S(8))
+        back = QToolButton()
+        back.setObjectName("navbtn")
+        back.setText("Voltar")
+        back.setIcon(ui.icon("back", ui.MUTED, S(13)))
+        back.setIconSize(QSize(S(13), S(13)))
+        back.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        back.setCursor(Qt.CursorShape.PointingHandCursor)
+        back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        back.clicked.connect(lambda _checked=False: self._show_page(PAGE_CHAT))
+        self.tips.attach(back, "Voltar para a conversa aberta")
+        label = QLabel(title)
+        label.setObjectName("pagetitle")
+        row.addWidget(back)
         row.addWidget(label)
         row.addStretch(1)
         return row
@@ -759,13 +1097,22 @@ class Companion(QWidget):
         page = self.pages.currentIndex()
         draft = self.input.toPlainText()
         focused = self.input.hasFocus()
-        _clear_layout(self.layout())
-        self._build()
-        self.input.setPlainText(draft)
-        self._show_page(page)
-        self.panel.setVisible(was_open)
-        if self._approvals:
-            self._fill_approval()
+        self.tips.hide()
+        self._hold = True  # a janela só muda de tamanho uma vez, no fim
+        self._frozen = None
+        self.setUpdatesEnabled(False)
+        try:
+            _clear_layout(self.layout())
+            self._build()
+            self.input.setPlainText(draft)
+            self._show_page(page)
+            self.panel.setVisible(was_open)
+            if self._approvals:
+                self._fill_approval()
+        finally:
+            self._hold = False
+            self.setUpdatesEnabled(True)
+        self._sync_geometry()
         if focused:
             self.input.setFocus()
         self._refresh()
@@ -787,8 +1134,9 @@ class Companion(QWidget):
         ]
         sections = [
             ("Falar com o Claude", [
-                (_key(s.hotkey_mic), "Liga o <b>microfone</b>. Fale: depois de 1 s de silêncio a mensagem é "
-                                     "enviada sozinha. Aperte de novo para enviar na hora."),
+                (_key(s.hotkey_mic), "Liga o <b>microfone</b>. A mensagem é enviada quando você para de falar "
+                                     "(1 s de silêncio; em falas longas, até 2 s). Aperte de novo para "
+                                     "enviar na hora."),
                 (_key(s.hotkey_chat), "Abre o <b>chat</b> com o cursor no campo de texto."),
                 (_key(s.hotkey_annotate), "<b>Marca a tela</b>: arraste sobre o que interessa, comente e envie."),
                 (_key(s.hotkey_selection), "Anexa o <b>texto selecionado</b> em qualquer programa."),
@@ -799,6 +1147,7 @@ class Companion(QWidget):
                 ("Esc", "Minimiza o painel."),
                 ("Ctrl +  /  Ctrl -", "Aumenta ou diminui a interface."),
                 ("Canto de cima, à esquerda", "Arraste para mudar o tamanho do painel."),
+                ("Cabeçalho ou mascote", "Arraste para mover a janela."),
                 (_key(s.hotkey_toggle_gestures), "Liga ou desliga os gestos."),
                 (_key(s.hotkey_pause_claude), "Pausa ou libera o controle do Claude."),
             ]),
@@ -837,35 +1186,70 @@ class Companion(QWidget):
     # ------------------------------------------------------- tamanho e posição ----
     def place_initial(self) -> None:
         area = QGuiApplication.primaryScreen().availableGeometry()
-        self.layout().activate()
-        self.adjustSize()
-        self.move(area.right() - self.width() - 2, area.bottom() - self.height() - 4)
+        self._anchor = QPoint(area.right() - 2, area.bottom() - 4)
+        self._sync_geometry()
 
-    def resizeEvent(self, event) -> None:
-        # O canto inferior direito fica parado: tudo o que cresce, cresce para cima e para a esquerda.
-        old = event.oldSize()
-        if old.isValid() and self.isVisible():
-            self.move(self.x() + old.width() - event.size().width(), self.y() + old.height() - event.size().height())
-        super().resizeEvent(event)
+    def _sync_geometry(self) -> None:
+        """Ajusta a janela ao conteúdo num passo só (posição e tamanho juntos), com o canto inferior
+        direito parado: tudo o que cresce, cresce para cima e para a esquerda, e o mascote não se mexe."""
+        if self._hold or self._anchor is None:
+            return
+        layout = self.layout()
+        layout.activate()
+        size = self._frozen or layout.sizeHint()
+        rect = QRect(self._anchor.x() - size.width(), self._anchor.y() - size.height(), size.width(), size.height())
+        if rect == self.geometry():
+            return
+        self._syncing = True
+        try:
+            self.setGeometry(rect)
+        finally:
+            self._syncing = False
+        if self.isVisible():
+            self.repaint()  # desenha já no tamanho novo, sem um quadro com o conteúdo antigo fora do lugar
+
+    def event(self, event) -> bool:
+        result = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._sync_geometry()
+        return result
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if not self._syncing and not self._hold and self._anchor is not None and self._frozen is None:
+            geometry = self.geometry()  # o usuário arrastou a janela: o canto passa a ser o novo lugar
+            self._anchor = QPoint(geometry.x() + geometry.width(), geometry.y() + geometry.height())
 
     def _set_panel(self, visible: bool) -> None:
+        self.tips.hide()
         self.panel.setVisible(visible)
         if visible:
             self.balloon.hide()
+        self._sync_geometry()
+
+    def _hide_balloon(self) -> None:
+        self.balloon.hide()
+        self._sync_geometry()
 
     def _start_drag(self) -> None:
+        self.tips.hide()
         handle = self.windowHandle()
         if handle is not None:
             handle.startSystemMove()
 
-    def mousePressEvent(self, event) -> None:  # arrastar pelo painel
-        if event.button() == Qt.MouseButton.LeftButton and self.panel.isVisible():
-            self._start_drag()
-
     def _on_grip(self, dx: int, dy: int) -> None:
+        min_w, min_h, max_w, max_h = self._limits()
         if self._grip_start is None:
             self._grip_start = (self.panel_w, self.panel_h)
-        min_w, min_h, max_w, max_h = self._limits()
+            self.tips.hide()
+            # A janela cresce uma vez só, até caber o maior painel. Durante o arrasto ela não muda:
+            # só o painel muda dentro dela. Assim o mascote não sai do lugar nem treme.
+            hint = self.layout().sizeHint()
+            self._frozen = QSize(hint.width() - self.panel_w + max_w, hint.height() - self.panel_h + max_h)
+            effect = self.panel.graphicsEffect()
+            if effect is not None:
+                effect.setEnabled(False)  # a sombra é cara de redesenhar a cada movimento
+            self._sync_geometry()
         self.panel_w = max(min_w, min(max_w, self._grip_start[0] - dx))
         self.panel_h = max(min_h, min(max_h, self._grip_start[1] - dy))
         self.panel.setFixedSize(self.panel_w, self.panel_h)
@@ -875,7 +1259,7 @@ class Companion(QWidget):
         self.settings.mascot_panel_width = round(self.panel_w / self.k)
         self.settings.mascot_panel_height = round(self.panel_h / self.k)
         self._save_ui()
-        QTimer.singleShot(0, self._rebuild)  # os textos se ajustam à nova largura
+        QTimer.singleShot(0, self._rebuild)  # os textos se ajustam à nova largura e a janela volta a servir
 
     def set_scale(self, scale: float) -> None:
         scale = max(0.8, min(1.6, round(scale, 2)))
@@ -901,72 +1285,91 @@ class Companion(QWidget):
             print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
 
     # ---------------------------------------------------------------- menus ----
-    def _popup(self, menu: QMenu, button: QToolButton, above: bool = False) -> None:
-        menu.ensurePolished()
-        size = menu.sizeHint()
-        if above:
-            pos = button.mapToGlobal(QPoint(0, -size.height() - 4))
-        else:
-            pos = button.mapToGlobal(QPoint(button.width() - size.width(), button.height() + 4))
-        menu.exec(pos)
+    def _open_popover(self, menu: Popover, button: QWidget, above: bool = False, align_right: bool = False) -> None:
+        self.tips.hide()
+        button.setProperty("active", "true")
+        _repolish(button)
 
-    def _settings_menu(self) -> QMenu:
+        def closed() -> None:
+            try:
+                button.setProperty("active", "false")
+                _repolish(button)
+            except RuntimeError:  # o botão já foi trocado numa remontagem
+                pass
+
+        menu.closed = closed
+        menu.open_at(button, above, align_right)
+
+    def _settings_menu(self) -> Popover:
         s = self.settings
-        menu = _menu(self)
+        menu = Popover(self, self.k, self.S(264))
         running = self.engine.running
-        _add(menu, f"Gestos   {_key(s.hotkey_toggle_gestures)}", lambda _v: self._toggle_gestures(), checked=running)
-        _add(menu, "Gestos movem o mouse", lambda value: self.engine.set_control(value),
-             checked=self.engine.control_enabled, enabled=running)
-        _add(menu, "Mostrar a câmera", lambda value: setattr(self.engine, "show_preview", bool(value)),
-             checked=self.engine.show_preview, enabled=running)
-        menu.addSeparator()
-        _add(menu, "Ler as respostas em voz alta", self._set_voice, checked=self.voice_on)
-        _add(menu, f"Pausar o Claude   {_key(s.hotkey_pause_claude)}", lambda _v: self._toggle_pause(),
-             checked=self.state.paused)
-        menu.addSeparator()
-        sizes = _menu(menu)
-        sizes.setTitle("Tamanho da interface")
-        for value in SCALES:
-            _add(sizes, f"{round(value * 100)}%", lambda _v, value=value: self.set_scale(value),
-                 checked=abs(value - s.mascot_scale) < 0.01)
-        menu.addMenu(sizes)
-        _add(menu, "Comandos e atalhos", self.show_commands)
+        menu.title("Gestos")
+        menu.row("Gestos pela webcam", lambda _value: self._toggle_gestures(), "hand",
+                 _key(s.hotkey_toggle_gestures), checked=running, keep_open=False)
+        menu.row("Gestos movem o mouse", lambda value: self.engine.set_control(value), "cursor",
+                 checked=self.engine.control_enabled, enabled=running)
+        menu.row("Mostrar a câmera", lambda value: setattr(self.engine, "show_preview", bool(value)), "camera",
+                 checked=self.engine.show_preview, enabled=running)
+        menu.separator()
+        menu.title("Claude")
+        menu.row("Ler as respostas em voz alta", self._set_voice, "volume", checked=self.voice_on)
+        menu.row("Pausar o Claude", lambda _value: self._toggle_pause(), "pause",
+                 _key(s.hotkey_pause_claude), checked=self.state.paused)
+        menu.separator()
+        menu.segments("Tamanho da interface", [(f"{round(value * 100)}%", value) for value in SCALES],
+                      min(SCALES, key=lambda value: abs(value - s.mascot_scale)), self.set_scale)
+        menu.separator()
+        menu.row("Comandos e atalhos", self.show_commands, "help")
         return menu
 
     def _show_settings_menu(self) -> None:
-        self._popup(self._settings_menu(), self.btn_menu)
+        self._open_popover(self._settings_menu(), self.btn_menu, align_right=True)
 
-    def _attach_menu(self) -> QMenu:
+    def _attach_menu(self) -> Popover:
         s = self.settings
-        menu = _menu(self)
-        _add(menu, f"Marcar a tela   {_key(s.hotkey_annotate)}", self.start_annotation,
-             ui.icon("mark", ui.TEXT, self.S(15)))
-        _add(menu, f"Usar o texto selecionado   {_key(s.hotkey_selection)}", self.use_selection,
-             ui.icon("text", ui.TEXT, self.S(15)))
+        menu = Popover(self, self.k, self.S(250))
+        menu.row("Marcar a tela", self.start_annotation, "mark", _key(s.hotkey_annotate),
+                 "Arraste sobre o que interessa e comente")
+        menu.row("Usar o texto selecionado", self.use_selection, "text", _key(s.hotkey_selection),
+                 "Do programa que você estava usando")
         return menu
 
     def _show_attach_menu(self) -> None:
-        self._popup(self._attach_menu(), self.btn_attach, above=True)
+        self._open_popover(self._attach_menu(), self.btn_attach, above=True)
+
+    def _mascot_menu(self) -> Popover:
+        s = self.settings
+        menu = Popover(self, self.k, self.S(220))
+        menu.row("Abrir o chat", self.open_chat, "chat", _key(s.hotkey_chat))
+        menu.row("Falar", lambda: self.start_dictation(), "mic", _key(s.hotkey_mic))
+        menu.row("Marcar a tela", self.start_annotation, "mark", _key(s.hotkey_annotate))
+        menu.row("Nova conversa", lambda: (self._set_panel(True), self._new_chat()), "newchat")
+        menu.row("Conversas", lambda: (self._set_panel(True), self._show_page(PAGE_LIST)), "menu")
+        menu.separator()
+        menu.row("Desligar os gestos" if self.engine.running else "Ligar os gestos", self._toggle_gestures, "hand",
+                 _key(s.hotkey_toggle_gestures))
+        menu.row("Liberar o Claude" if self.state.paused else "Pausar o Claude", self._toggle_pause, "pause",
+                 _key(s.hotkey_pause_claude))
+        menu.row("Comandos e atalhos", self.show_commands, "help")
+        menu.separator()
+        menu.row("Fechar o mascote", self.quit, "power")
+        return menu
 
     def _show_menu(self, pos: QPoint) -> None:
-        menu = _menu(self)
-        _add(menu, "Abrir o chat", self.open_chat)
-        _add(menu, "Falar", lambda: self.start_dictation())
-        _add(menu, "Marcar a tela", self.start_annotation)
-        _add(menu, "Nova conversa", lambda: (self._set_panel(True), self._new_chat()))
-        _add(menu, "Conversas", lambda: (self._set_panel(True), self._show_page(PAGE_LIST)))
-        menu.addSeparator()
-        _add(menu, "Desligar os gestos" if self.engine.running else "Ligar os gestos", self._toggle_gestures)
-        _add(menu, "Liberar o Claude" if self.state.paused else "Pausar o Claude", self._toggle_pause)
-        _add(menu, "Comandos e atalhos", self.show_commands)
-        menu.addSeparator()
-        _add(menu, "Fechar o mascote", self.quit)
-        menu.exec(pos)
+        self.tips.hide()
+        self._mascot_menu().open_at_point(pos)
+
+    def _toggle_list(self) -> None:
+        self._show_page(PAGE_CHAT if self.pages.currentIndex() == PAGE_LIST else PAGE_LIST)
 
     def _show_page(self, page: int) -> None:
         if page == PAGE_LIST:
             self._render_list()
         self.pages.setCurrentIndex(page)
+        self.btn_list.setProperty("active", "true" if page == PAGE_LIST else "false")
+        _repolish(self.btn_list)
+        self.tips.attach(self.btn_list, "Voltar para a conversa" if page == PAGE_LIST else "Conversas guardadas")
 
     def show_commands(self) -> None:
         self._set_panel(True)
@@ -1075,35 +1478,80 @@ class Companion(QWidget):
             _discard(self.list_column.takeAt(0).widget())
         chats = self.store.list()
         if not chats:
-            empty = QLabel("Nenhuma conversa guardada ainda.")
+            empty = QLabel("Nenhuma conversa guardada ainda. O que você conversar aqui aparece nesta lista.")
             empty.setObjectName("note")
+            empty.setWordWrap(True)
+            _fit(empty, self._list_width)
             self.list_column.insertWidget(0, empty)
-        for position, entry in enumerate(chats):
+        group = None
+        for entry in chats:
+            current = entry["id"] == self.chat_data["id"]
+            name = day_group(entry["updated"])
+            if name != group:  # conversas agrupadas por dia: Hoje, Ontem, Anteriores
+                label = QLabel(name.upper())
+                label.setObjectName("section")
+                label.setContentsMargins(S(10), 0 if group is None else S(8), 0, S(2))
+                self.list_column.insertWidget(self.list_column.count() - 1, label)
+                group = name
             item = ClickFrame()
             item.setObjectName("chatitem")
-            item.setProperty("current", "true" if entry["id"] == self.chat_data["id"] else "false")
+            item.setProperty("current", "true" if current else "false")
             item.setProperty("chat_id", entry["id"])
-            item.setCursor(Qt.CursorShape.PointingHandCursor)
             item.setFixedWidth(self._list_width)
             row = QHBoxLayout(item)
-            row.setContentsMargins(S(10), S(7), S(4), S(7))
+            row.setContentsMargins(S(10), S(7), S(6), S(7))
+            row.setSpacing(S(6))
             texts = QVBoxLayout()
             texts.setSpacing(1)
             title = QLabel()
             title.setObjectName("itemtitle")
             title.ensurePolished()
             title.setText(title.fontMetrics().elidedText(
-                entry["title"], Qt.TextElideMode.ElideRight, self._list_width - S(62)))
+                entry["title"], Qt.TextElideMode.ElideRight, self._list_width - S(92)))
             title.setToolTip(entry["title"])
-            date = QLabel(when(entry["updated"]))
+            count = entry.get("count", 0)
+            meta = QHBoxLayout()
+            meta.setSpacing(S(6))
+            date = QLabel(f"{when(entry['updated'])}  ·  {count} {'mensagem' if count == 1 else 'mensagens'}")
             date.setObjectName("itemdate")
+            meta.addWidget(date)
+            if current:
+                here = QLabel("aberta agora")
+                here.setObjectName("itemnow")
+                meta.addWidget(here)
+            meta.addStretch(1)
             texts.addWidget(title)
-            texts.addWidget(date)
+            texts.addLayout(meta)
             row.addLayout(texts, 1)
-            row.addWidget(self._icon_button(
-                "trash", "Apagar esta conversa", lambda i=entry["id"]: self._delete_chat(i), 14, ui.FAINT))
+            delete = self._icon_button("trash", "Apagar esta conversa", None, 14, ui.FAINT)
+            delete.setObjectName("delete")
+            delete.clicked.connect(lambda _checked=False, b=delete, i=entry["id"]: self._ask_delete(b, i))
+            row.addWidget(delete)
+            item.delete_button = delete
             item.clicked.connect(lambda i=entry["id"]: self._open_chat(i))
-            self.list_column.insertWidget(position, item)
+            self.list_column.insertWidget(self.list_column.count() - 1, item)
+
+    def _ask_delete(self, button: QToolButton, chat_id: str) -> None:
+        """Primeiro clique arma ("Apagar?"), o segundo apaga. Sem o segundo, desarma sozinho."""
+        if button.property("armed") == "true":
+            self._delete_chat(chat_id)
+            return
+        button.setProperty("armed", "true")
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        button.setText("Apagar?")
+        _repolish(button)
+        self.tips.attach(button, "Clique de novo para apagar. Não dá para desfazer.")
+        QTimer.singleShot(3500, lambda: self._disarm(button))
+
+    def _disarm(self, button: QToolButton) -> None:
+        try:
+            if button.property("armed") == "true":
+                button.setProperty("armed", "false")
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                _repolish(button)
+                self.tips.attach(button, "Apagar esta conversa")
+        except RuntimeError:  # a lista já foi refeita
+            pass
 
     def _leave_chat(self) -> None:
         if self.chat.busy:
@@ -1184,8 +1632,8 @@ class Companion(QWidget):
         self.chat.send("\n\n".join(parts), images)
 
     def _on_busy(self, busy: bool) -> None:
-        self.btn_send.setIcon(ui.icon("stop" if busy else "send", DARK, self.S(17)))
-        self.btn_send.setToolTip("Parar a resposta" if busy else "Enviar (Enter)")
+        self.btn_send.set_icon("stop" if busy else "send", DARK, DARK)
+        self.tips.attach(self.btn_send, "Parar a resposta" if busy else "Enviar", "" if busy else "Enter")
         self.btn_send.setProperty("mode", "stop" if busy else "send")
         self.view.set_thinking("Pensando…" if busy else None)
         self._update_send()
@@ -1462,14 +1910,12 @@ class Companion(QWidget):
     def _set_mic_state(self, state: str) -> None:
         self._mic_state = state
         recording = state in ("listening", "speech")
-        self.btn_mic.setIcon(ui.icon("stop" if recording else "mic", "#FFFFFF" if recording else ui.MUTED, self.S(18)))
+        self.btn_mic.set_icon("stop" if recording else "mic", "#FFFFFF" if recording else ui.MUTED,
+                              "#FFFFFF" if recording else ui.TEXT)
         self.btn_mic.setEnabled(state != "transcribing")
         self.btn_mic.setProperty("recording", "true" if recording else "false")
         _repolish(self.btn_mic)
-        key = _key(self.settings.hotkey_mic)
-        self.btn_mic.setToolTip(
-            f"Enviar agora ({key})" if recording else f"Falar ({key}): envio sozinho quando você parar"
-        )
+        self.tips.attach(self.btn_mic, "Enviar agora" if recording else "Falar", _key(self.settings.hotkey_mic))
         self.level.setVisible(recording)
         self._update_placeholder()
 
@@ -1559,6 +2005,7 @@ class Companion(QWidget):
         width = self.balloon.fontMetrics().horizontalAdvance(plain) + self.S(34)  # uma linha só, se couber
         self.balloon.setFixedWidth(max(self.S(70), min(self.S(240), width)))
         self.balloon.show()
+        self._sync_geometry()
         self._balloon_timer.start(int(seconds * 1000))
 
     # ---------------------------------------------------------- sinais externos ----
@@ -1697,6 +2144,8 @@ class Companion(QWidget):
                 self._last_event = event["id"]
                 if event["type"] == "pose" and not self._approvals and not st["ask_prompt"]:
                     command = self.settings.mascot_gesture_commands.get(event.get("pose"))
+                    if command == "mic" and self.recorder.active:
+                        continue  # o gesto só liga o microfone; visto de novo no meio da fala, não a corta
                     if command and now - self._command_t > 3.0:
                         self._command_t = now
                         self._on_hotkey(command)
@@ -1734,6 +2183,7 @@ class Companion(QWidget):
         self._poll.stop()
         self._stream_timer.stop()
         self._save()
+        self.tips.hide()
         self.hide()
         if self._overlay is not None:
             self._overlay.cancel()

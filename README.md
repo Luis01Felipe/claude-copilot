@@ -27,7 +27,7 @@ Projeto independente, sem vínculo com a Anthropic.
 | | |
 | :--- | :--- |
 | **Chat no canto da tela** | Texto, respostas ao vivo, histórico de conversas que o Claude retoma com a memória. |
-| **Voz** | Fale e a mensagem é enviada depois de 1 s de silêncio. A transcrição roda no seu computador (Whisper). O mascote responde em voz alta. |
+| **Voz** | Fale e a mensagem é enviada quando você para (1 s de silêncio; em falas longas, até 2 s). A transcrição roda no seu computador (Whisper). O mascote responde em voz alta. |
 | **Apontar na tela** | Marque regiões da tela e comente cada uma. Ou selecione um texto em qualquer programa e mande para o chat. |
 | **Agir no computador** | O Claude vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
 | **Gestos** | Sua mão move o cursor, clica, arrasta e rola. Responda ao Claude com joinha ou polegar para baixo. |
@@ -65,7 +65,7 @@ O passo a passo completo, com o registro no app do Claude e no Claude Code, est�
 
 | Atalho | Efeito |
 | :--- | :--- |
-| `Ctrl+Alt+F10` | Liga o microfone. A mensagem é enviada depois de 1 s de silêncio. |
+| `Ctrl+Alt+F10` | Liga o microfone. A mensagem é enviada quando você para de falar. |
 | `Ctrl+Alt+F9` | Abre o chat com o cursor no campo de texto. |
 | `Ctrl+Alt+F8` | Mostra ou minimiza o mascote. |
 | `Ctrl+Alt+F7` | Marca e comenta regiões da tela. |

@@ -88,6 +88,10 @@ class Settings:
     stt_language: str = "pt"  # vazio = detectar
     # Depois da fala, este tanto de silêncio encerra a gravação.
     stt_silence_seconds: float = 1.0
+    # Em falas longas a pausa tolerada cresce até este valor (dá tempo de pensar no meio do ditado).
+    stt_long_silence_seconds: float = 2.0
+    # Duração máxima de uma gravação.
+    stt_max_seconds: float = 300.0
     # Envia a mensagem ditada sem esperar o Enter.
     stt_autosend: bool = True
     # Pose segurada -> comando do mascote ("mic", "chat", "toggle"). {} desliga.

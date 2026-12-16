@@ -60,8 +60,9 @@ class ChatStore:
         for name in names:
             chat = self.load(name[:-5])
             if chat:
+                count = sum(1 for m in chat.get("messages", []) if m.get("role") in ("user", "claude"))
                 out.append({"id": chat["id"], "title": chat.get("title") or "Conversa",
-                            "updated": chat.get("updated", 0)})
+                            "updated": chat.get("updated", 0), "count": count})
         out.sort(key=lambda item: item["updated"], reverse=True)
         return out[:limit]
 
@@ -91,3 +92,9 @@ def when(timestamp: float, now: float | None = None) -> str:
     if (day.tm_year, day.tm_yday) == (yesterday.tm_year, yesterday.tm_yday):
         return f"ontem {clock}"
     return time.strftime("%d/%m/%Y", day)
+
+
+def day_group(timestamp: float, now: float | None = None) -> str:
+    """Grupo da lista de conversas: "Hoje", "Ontem" ou "Anteriores"."""
+    label = when(timestamp, now)
+    return "Hoje" if label.startswith("hoje") else "Ontem" if label.startswith("ontem") else "Anteriores"

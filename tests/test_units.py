@@ -21,11 +21,13 @@ sys.path.insert(0, str(ROOT / "tests"))
 TMP = tempfile.mkdtemp(prefix="cgm-units-")
 os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
 
+import numpy as np  # noqa: E402
+
 from claude_gesture_mcp import ipc, ui  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
-from claude_gesture_mcp.chats import ChatStore, when  # noqa: E402
+from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
-from claude_gesture_mcp.stt import BLOCK, RATE, Endpointer  # noqa: E402
+from claude_gesture_mcp.stt import BLOCK, RATE, VAD_STEP, Endpointer, Listener  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 
@@ -95,6 +97,20 @@ def test_when() -> None:
     check("data antiga no formato DD/MM/AAAA", when(now - 10 * 86400, now) == "05/12/2026", when(now - 10 * 86400, now))
 
 
+def test_day_group() -> None:
+    now = time.mktime((2026, 12, 15, 15, 0, 0, 0, 0, -1))
+    check("conversas de hoje, de ontem e anteriores caem em grupos separados",
+          [day_group(now - h * 3600, now) for h in (1, 20, 30, 24 * 9)] == ["Hoje", "Ontem", "Ontem", "Anteriores"],
+          str([day_group(now - h * 3600, now) for h in (1, 20, 30, 24 * 9)]))
+    store = ChatStore(os.path.join(TMP, "logs-contagem"))
+    chat = store.new()
+    chat["messages"] += [{"role": "user", "text": "oi", "attachments": []}, {"role": "tools", "items": ["Ver a tela"]},
+                         {"role": "claude", "text": "Olá!"}, {"role": "note", "text": "aviso"}]
+    store.save(chat)
+    check("a lista conta só as mensagens da conversa (sem ações nem avisos)", store.list()[0]["count"] == 2,
+          str(store.list()[0]))
+
+
 def test_theme() -> None:
     base = ui.stylesheet(1.0)
     big = ui.stylesheet(1.5)
@@ -106,8 +122,8 @@ def test_theme() -> None:
     from PySide6.QtGui import QGuiApplication
 
     app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
-    names = ["menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text",
-             "trash", "help", "back", "grip"]
+    names = list(ui.ICONS)
+    check("ícones dos menus existem", {"hand", "cursor", "camera", "volume", "pause", "chat", "power"} <= set(names))
     blank = []
     for name in names:
         image = ui.icon(name, "#FFFFFF", 18).pixmap(18, 18).toImage()
@@ -157,6 +173,95 @@ def test_endpointer() -> None:
         ep.feed(0.011)  # ambiente barulhento, abaixo do limiar inicial
     check("limiar sobe com o ruído do ambiente", ep.threshold > start and not ep.started,
           f"{start:.4f} -> {ep.threshold:.4f}")
+
+    def seconds(value: float) -> int:
+        return round(value / block)
+
+    ep = Endpointer(silence_seconds=1.0, long_silence_seconds=2.0)
+    for _ in range(seconds(2.0)):
+        ep.feed(loud)
+    tail = [ep.feed(quiet) for _ in range(seconds(1.0))]
+    check("comando curto continua encerrando com 1 s de silêncio", tail[-1] == "end" and "end" not in tail[:-1],
+          f"{ep.silence_needed:.2f}")
+
+    ep = Endpointer(silence_seconds=1.0, long_silence_seconds=2.0)
+    for _ in range(seconds(12.0)):
+        ep.feed(loud)
+    pause = [ep.feed(quiet) for _ in range(seconds(1.6))]
+    more = [ep.feed(loud) for _ in range(seconds(1.0))]
+    check("em fala longa, uma pausa de 1,6 s para pensar não encerra", "end" not in pause + more,
+          f"{ep.silence_needed:.2f}")
+    tail = [ep.feed(quiet) for _ in range(seconds(2.0))]
+    check("em fala longa, 2 s de silêncio encerram", tail[-1] == "end" and "end" not in tail[:-1])
+
+    ep = Endpointer(silence_seconds=1.0)
+    for _ in range(seconds(1.0)):
+        ep.feed(loud)
+    soft = [ep.feed(0.010) for _ in range(seconds(2.0))]  # entre o limiar de continuar e o de começar
+    check("fim de frase dito baixo ainda conta como fala", set(soft) == {"speech"} and ep.keep_threshold < 0.010 < ep.threshold,
+          f"{ep.keep_threshold:.4f} < 0.010 < {ep.threshold:.4f}")
+
+    ep = Endpointer(silence_seconds=1.0)
+    for _ in range(10):
+        ep.feed(quiet)
+    states = []
+    for _ in range(40):  # 36 s de fala com respiros baixos de 0,6 s entre as frases
+        states += [ep.feed(loud) for _ in range(10)] + [ep.feed(0.0075) for _ in range(20)]
+    check("respiros entre as frases não sobem o limiar até cortar a fala",
+          "end" not in states and ep.keep_threshold <= 0.012, f"{ep.keep_threshold:.4f}")
+
+    ep = Endpointer(silence_seconds=1.0)
+    states = [ep.feed(quiet, voiced=True) for _ in range(10)] + [ep.feed(loud, voiced=False) for _ in range(seconds(1.0))]
+    check("com detector de voz, vale o que ele diz e não o nível",
+          states[3] == "speech" and states[-1] == "end", f"{states[3]} {states[-1]}")
+
+
+def test_listener() -> None:
+    block = np.zeros(BLOCK, dtype=np.float32)
+    rng = np.random.default_rng(3)
+
+    def sound(rms: float) -> np.ndarray:
+        return rng.normal(0, rms, BLOCK).astype(np.float32)
+
+    def hears_above(level: float):
+        # Detector de mentira: "voz" é qualquer janela de 32 ms com nível acima de ``level``.
+        return lambda audio: (np.sqrt((audio.reshape(-1, VAD_STEP) ** 2).mean(axis=1)) > level) * 0.9
+
+    def run(listener, blocks) -> list[str]:
+        return [listener.feed(b)[0] for b in blocks]
+
+    whisper_level = 0.004  # voz baixa: abaixo de qualquer limiar de nível
+    voice = [sound(whisper_level) for _ in range(round(1.5 * RATE / BLOCK))]
+    silence = [block.copy() for _ in range(round(1.2 * RATE / BLOCK))]
+
+    alone = Listener(Settings())
+    states = run(alone, voice + silence)
+    check("sem detector de voz, a voz muito baixa não é percebida pelo nível", set(states) == {"wait"})
+
+    aided = Listener(Settings(), hears_above(0.002))
+    states = run(aided, voice + silence)
+    check("com detector de voz, a voz muito baixa é percebida e a fala encerra depois do silêncio",
+          "speech" in states[:15] and aided.endpoint.started and "end" in states
+          and len(voice) + 30 <= states.index("end") <= len(voice) + 38,  # ~1 s depois da voz
+          f"{states.index('speech') if 'speech' in states else -1} {states.index('end') if 'end' in states else -1}")
+    check("o áudio inteiro fica guardado para a transcrição",
+          len(aided.audio()) == len(voice + silence) * BLOCK, str(len(aided.audio())))
+
+    deaf = Listener(Settings(), lambda audio: np.zeros(len(audio) // VAD_STEP, dtype=np.float32))
+    states = run(deaf, [sound(0.08) for _ in range(round(2.0 * RATE / BLOCK))])
+    check("barulho alto que não é voz não inicia a fala", set(states) == {"wait"} and not deaf.endpoint.started)
+
+    def broken(_audio):
+        raise RuntimeError("detector quebrado")
+
+    fallback = Listener(Settings(), broken)
+    states = run(fallback, [sound(0.08) for _ in range(20)])
+    check("detector de voz com defeito: segue com o nível do som", fallback.vad is None and "speech" in states)
+
+    settings = Settings()
+    check("padrões: 1 s de pausa, até 2 s em fala longa, gravação de até 5 min",
+          (settings.stt_silence_seconds, settings.stt_long_silence_seconds, settings.stt_max_seconds) == (1.0, 2.0, 300.0)
+          and alone.endpoint.max_blocks == round(300.0 * RATE / BLOCK))
 
 
 def test_config() -> None:
@@ -230,7 +335,7 @@ def test_ipc() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_theme, test_endpointer, test_config, test_describe, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_config, test_describe, test_ipc):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

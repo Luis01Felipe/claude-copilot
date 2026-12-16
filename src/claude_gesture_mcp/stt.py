@@ -77,6 +77,7 @@ class Transcriber:
         def work() -> None:
             try:
                 self.load()
+                load_vad()
                 # Uma passada em silêncio deixa a primeira transcrição de verdade rápida.
                 self.transcribe(np.zeros(RATE // 2, dtype=np.float32))
             except SttError:
@@ -88,7 +89,9 @@ class Transcriber:
         self.load()
         language = self.settings.stt_language or None
         segments, _info = self._model.transcribe(
-            audio, language=language, beam_size=3, vad_filter=True, condition_on_previous_text=False,
+            audio, language=language, beam_size=3, condition_on_previous_text=False,
+            # Filtro de voz mais tolerante que o padrão: não descarta trechos ditos baixo.
+            vad_filter=True, vad_parameters={"threshold": 0.35, "speech_pad_ms": 500},
             initial_prompt="Conversa com o assistente Claude sobre o computador, em português do Brasil."
             if language == "pt" else None,
         )
@@ -99,15 +102,27 @@ class Endpointer:
     """Decide, bloco a bloco, quando a fala começou e quando acabou (silêncio depois da fala).
 
     Puro: recebe o nível RMS de cada bloco de 30 ms. O limiar acompanha o ruído do ambiente.
+    Para começar, a voz precisa passar de um limiar alto; para continuar, basta um mais baixo
+    (assim o fim de frase dito baixinho ainda conta como fala). Quem chama pode informar em
+    ``feed`` se há voz no bloco (detector de voz); sem isso, vale o nível.
+
+    Em falas longas, a pausa que encerra cresce de ``silence_seconds`` até ``long_silence_seconds``:
+    quem dita um texto comprido para para pensar, quem dá um comando curto quer resposta rápida.
     """
 
     def __init__(self, silence_seconds: float = 1.0, block_seconds: float = BLOCK / RATE,
-                 start_timeout: float = 7.0, max_seconds: float = 60.0) -> None:
+                 start_timeout: float = 7.0, max_seconds: float = 300.0,
+                 long_silence_seconds: float | None = None, long_from_seconds: float = 3.0,
+                 long_after_seconds: float = 10.0) -> None:
         self.block = block_seconds
-        self.silence_blocks = max(1, round(silence_seconds / block_seconds))
+        self.silence = max(block_seconds, silence_seconds)
+        self.long_silence = max(self.silence, long_silence_seconds or 0.0)
+        self.long_from = long_from_seconds
+        self.long_after = max(long_from_seconds + block_seconds, long_after_seconds)
         self.start_blocks = round(start_timeout / block_seconds)
         self.max_blocks = round(max_seconds / block_seconds)
         self.noise = 0.004
+        self.noise_cap = 0.0
         self.blocks = 0
         self.voiced_run = 0
         self.silent_run = 0
@@ -116,30 +131,118 @@ class Endpointer:
 
     @property
     def threshold(self) -> float:
+        """Nível que a voz precisa passar para a fala começar."""
         return max(0.012, self.noise * 3.2)
 
-    def feed(self, rms: float) -> str:
+    @property
+    def keep_threshold(self) -> float:
+        """Nível que basta para a fala continuar, depois de começada."""
+        return max(0.008, self.noise * 2.0)
+
+    @property
+    def silence_needed(self) -> float:
+        """Segundos de silêncio que encerram a gravação agora (cresce com o tempo de fala)."""
+        spoken = self.voiced_total * self.block  # até long_from vale a pausa curta; em long_after, a longa
+        grow = max(0.0, min(1.0, (spoken - self.long_from) / (self.long_after - self.long_from)))
+        return self.silence + (self.long_silence - self.silence) * grow
+
+    def feed(self, rms: float, voiced: bool | None = None) -> str:
         """Devolve "wait" (ainda sem fala), "speech", "end" (acabou de falar), "timeout" ou "max"."""
         self.blocks += 1
-        voiced = rms > self.threshold
+        if voiced is None:
+            voiced = rms > (self.keep_threshold if self.started else self.threshold)
         if voiced:
             self.voiced_run += 1
             self.silent_run = 0
             self.voiced_total += 1
-            if self.voiced_run >= 4:  # ~120 ms seguidos: é fala, não um estalo
+            if self.voiced_run >= 4 and not self.started:  # ~120 ms seguidos: é fala, não um estalo
                 self.started = True
+                self.noise_cap = max(0.004, self.noise * 1.25)
         else:
             self.voiced_run = 0
             self.silent_run += 1
-            if not self.started or self.silent_run > 3:
+            if not self.started:
                 self.noise = 0.95 * self.noise + 0.05 * rms  # ruído de fundo, medido fora da fala
+            elif self.silent_run > 10:
+                # No meio da fala o ruído é reavaliado devagar e com teto: os trechos baixos entre as
+                # palavras não podem subir o limiar até a própria voz deixar de contar como fala.
+                self.noise = min(self.noise_cap, 0.98 * self.noise + 0.02 * rms)
         if not self.started:
             return "timeout" if self.blocks >= self.start_blocks else "wait"
-        if self.silent_run >= self.silence_blocks:
+        if self.silent_run >= round(self.silence_needed / self.block):
             return "end"
         if self.blocks >= self.max_blocks:
             return "max"
         return "speech"
+
+
+VAD_STEP = 512  # amostras por janela do detector de voz (32 ms)
+
+
+def load_vad() -> Callable[[np.ndarray], np.ndarray] | None:
+    """Detector de voz (Silero) que acompanha o Whisper. Sem ele, vale só o nível do som."""
+    try:
+        from faster_whisper.vad import get_vad_model
+
+        return get_vad_model()
+    except Exception:
+        return None
+
+
+class Listener:
+    """Junta os blocos do microfone e decide quando a fala acabou.
+
+    Com o detector de voz, é ele quem diz se cada bloco tem voz: ouve fala baixa que o nível do
+    som não alcança e ignora barulho que não é voz. Sem ele, vale o nível (``Endpointer``).
+    """
+
+    START = 0.5  # probabilidade de voz para a fala começar
+    KEEP = 0.3  # para continuar, basta menos
+    CONTEXT = 1.5  # segundos de áudio que o detector examina a cada bloco
+
+    def __init__(self, settings: Settings, vad: Callable[[np.ndarray], np.ndarray] | None = None) -> None:
+        self.endpoint = Endpointer(
+            settings.stt_silence_seconds, max_seconds=settings.stt_max_seconds,
+            long_silence_seconds=settings.stt_long_silence_seconds,
+        )
+        self.vad = vad
+        self.chunks: list[np.ndarray] = []
+
+    def audio(self) -> np.ndarray:
+        return np.concatenate(self.chunks) if self.chunks else np.zeros(0, dtype=np.float32)
+
+    def _tail(self, seconds: float) -> np.ndarray:
+        wanted = int(seconds * RATE)
+        parts, have = [], 0
+        for chunk in reversed(self.chunks):
+            parts.append(chunk)
+            have += len(chunk)
+            if have >= wanted:
+                break
+        tail = np.concatenate(parts[::-1])[-wanted:]
+        return tail[len(tail) % VAD_STEP:]
+
+    def voice_probability(self) -> float | None:
+        """Probabilidade de haver voz no fim do áudio recebido até agora, ou None sem detector."""
+        if self.vad is None:
+            return None
+        tail = self._tail(self.CONTEXT)
+        if len(tail) < 4 * VAD_STEP:
+            return 0.0  # áudio de menos para o detector opinar: ainda não é fala
+        try:
+            probs = np.asarray(self.vad(tail), dtype=np.float32).reshape(-1)
+        except Exception:
+            self.vad = None  # detector com defeito: segue só com o nível do som
+            return None
+        return float(probs[-2:].max())
+
+    def feed(self, mono: np.ndarray) -> tuple[str, float]:
+        """Recebe um bloco de áudio. Devolve (veredito do ``Endpointer``, nível RMS do bloco)."""
+        self.chunks.append(mono)
+        rms = float(np.sqrt(np.mean(mono * mono)))
+        probability = self.voice_probability()
+        voiced = None if probability is None else probability >= (self.KEEP if self.endpoint.started else self.START)
+        return self.endpoint.feed(rms, voiced), rms
 
 
 class Recorder:
@@ -183,8 +286,8 @@ class Recorder:
         except Exception as exc:
             self.on_event("error", f"Áudio indisponível: {exc}")
             return
-        endpoint = Endpointer(self.settings.stt_silence_seconds)
-        chunks: list[np.ndarray] = []
+        listener = Listener(self.settings, load_vad())
+        endpoint = listener.endpoint
         reason = "end"
         try:
             with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=BLOCK) as stream:
@@ -192,10 +295,7 @@ class Recorder:
                 announced = False
                 while not self._stop.is_set():
                     data, _overflow = stream.read(BLOCK)
-                    mono = data[:, 0].copy()
-                    chunks.append(mono)
-                    rms = float(np.sqrt(np.mean(mono * mono)))
-                    verdict = endpoint.feed(rms)
+                    verdict, rms = listener.feed(data[:, 0].copy())
                     now = time.monotonic()
                     if now - last_level > 0.06:
                         last_level = now
@@ -217,7 +317,7 @@ class Recorder:
             return
         self.on_event("transcribing")
         try:
-            text = self.transcriber.transcribe(np.concatenate(chunks))
+            text = self.transcriber.transcribe(listener.audio())
         except Exception as exc:
             self.on_event("error", str(exc) if isinstance(exc, SttError) else f"Falha ao transcrever: {exc}")
             return
