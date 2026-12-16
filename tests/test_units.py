@@ -264,6 +264,32 @@ def test_listener() -> None:
           and alone.endpoint.max_blocks == round(300.0 * RATE / BLOCK))
 
 
+def test_shortcuts() -> None:
+    from claude_gesture_mcp import shortcuts
+
+    check("ícone do aplicativo acompanha o pacote", shortcuts.ICON.is_file() and shortcuts.ICON.stat().st_size > 2000)
+    check("o Windows informa as pastas do menu Iniciar, da área de trabalho e de inicialização",
+          all(str(shortcuts.folder(place)) for place in shortcuts.PLACES))
+    menu = os.path.join(TMP, "atalhos", "menu")
+    check("sem atalho criado, a resposta é não", not shortcuts.exists("menu", menu))
+    path = shortcuts.create("menu", menu)
+    info = shortcuts.read(path)
+    check("atalho do menu abre o mascote sem console, na pasta do projeto e com o ícone",
+          path.name == "Claude Copilot.lnk" and shortcuts.exists("menu", menu)
+          and info["target"].lower().endswith(("pythonw.exe", "python.exe"))
+          and info["args"] == "-m claude_gesture_mcp.companion"
+          and os.path.samefile(info["folder"], shortcuts.PROJECT_ROOT) and "gesto.ico" in info["icon"], str(info))
+    startup = os.path.join(TMP, "atalhos", "inicializar")
+    info = shortcuts.read(shortcuts.create("startup", startup))
+    check("atalho de abrir com o Windows abre o mascote minimizado",
+          info["args"] == "-m claude_gesture_mcp.companion --minimized", info["args"])
+    shortcuts.create("startup", startup)
+    check("criar de novo só refaz o atalho", os.listdir(startup) == ["Claude Copilot.lnk"], str(os.listdir(startup)))
+    check("remover apaga o atalho e avisa quando não havia nenhum",
+          shortcuts.remove("startup", startup) is True and not shortcuts.exists("startup", startup)
+          and shortcuts.remove("startup", startup) is False)
+
+
 def test_config() -> None:
     path = os.environ["CLAUDE_GESTURE_CONFIG"]
     if os.path.exists(path):
@@ -335,7 +361,7 @@ def test_ipc() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_config, test_describe, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_ipc):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

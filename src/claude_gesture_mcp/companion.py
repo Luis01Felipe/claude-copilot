@@ -43,7 +43,7 @@ from PySide6.QtCore import (  # noqa: E402
     QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (  # noqa: E402
-    QColor, QCursor, QFont, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+    QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (  # noqa: E402
@@ -53,7 +53,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from . import screen as screen_mod  # noqa: E402
-from . import stt, system, ui, win32_input  # noqa: E402
+from . import shortcuts, stt, system, ui, win32_input  # noqa: E402
 from .annotate import AnnotationOverlay, build_message  # noqa: E402
 from .camera import Camera  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -1148,6 +1148,7 @@ class Companion(QWidget):
                 ("Ctrl +  /  Ctrl -", "Aumenta ou diminui a interface."),
                 ("Canto de cima, à esquerda", "Arraste para mudar o tamanho do painel."),
                 ("Cabeçalho ou mascote", "Arraste para mover a janela."),
+                ("Ajustes  >  Abrir com o Windows", "O mascote abre sozinho quando você liga o computador."),
                 (_key(s.hotkey_toggle_gestures), "Liga ou desliga os gestos."),
                 (_key(s.hotkey_pause_claude), "Pausa ou libera o controle do Claude."),
             ]),
@@ -1320,8 +1321,21 @@ class Companion(QWidget):
         menu.segments("Tamanho da interface", [(f"{round(value * 100)}%", value) for value in SCALES],
                       min(SCALES, key=lambda value: abs(value - s.mascot_scale)), self.set_scale)
         menu.separator()
+        menu.row("Abrir com o Windows", self._set_autostart, "power", checked=shortcuts.exists("startup"))
         menu.row("Comandos e atalhos", self.show_commands, "help")
         return menu
+
+    def _set_autostart(self, enabled: bool) -> None:
+        """Liga ou desliga o atalho na pasta Inicializar do Windows (abre só o mascote, minimizado)."""
+        try:
+            if enabled:
+                shortcuts.create("startup")
+            else:
+                shortcuts.remove("startup")
+        except shortcuts.ShortcutError as exc:
+            self._note(f"Não consegui mudar a abertura com o Windows: {exc}")
+            return
+        self._hint("Vou abrir junto com o Windows, só o mascote." if enabled else "Não abro mais com o Windows.")
 
     def _show_settings_menu(self) -> None:
         self._open_popover(self._settings_menu(), self.btn_menu, align_right=True)
@@ -2217,6 +2231,8 @@ def main() -> None:
     app = QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
     app.setFont(QFont("Segoe UI", 9))
+    if shortcuts.ICON.is_file():
+        app.setWindowIcon(QIcon(str(shortcuts.ICON)))
     window = Companion(settings)
     try:
         window.server = ipc.CompanionServer(settings.log_dir, window.handle_ipc)
@@ -2225,6 +2241,8 @@ def main() -> None:
         sys.exit(0)
     window.server.start()
     window.start_services()
+    if shortcuts.MINIMIZED in sys.argv[1:]:  # aberto junto com o Windows: só o mascote, sem o painel
+        window._set_panel(False)
     window.show()
     window.place_initial()
     code = app.exec()
