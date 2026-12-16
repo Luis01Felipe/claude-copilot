@@ -14,7 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
-from . import screen, system, win32_input
+from . import __version__, screen, system, win32_input
 from .camera import Camera, CameraError
 from . import ipc
 from .config import Settings, load_settings, save_settings
@@ -54,7 +54,7 @@ enviar mensagens, compras, encerrar processos).
 - O Windows não aceita entrada simulada em janelas de administrador, no UAC nem na tela de bloqueio.
 """
 
-mcp = MCPServer("claude-gesture", title="Claude Gesture (controle do PC)", instructions=INSTRUCTIONS, version="1.1.0")
+mcp = MCPServer("claude-gesture", title="Claude Gesture (controle do PC)", instructions=INSTRUCTIONS, version=__version__)
 
 
 class Runtime:

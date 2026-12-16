@@ -1,0 +1,681 @@
+"""Testes dos provedores de IA do chat: Claude, Codex, Ollama e LM Studio.
+
+Não chama nenhuma IA de verdade. O Ollama, o LM Studio, o Codex e o servidor MCP são imitados
+por servidores locais que seguem o protocolo documentado de cada um.
+
+    .venv\\Scripts\\python.exe tests\\test_providers.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import struct
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+TMP = tempfile.mkdtemp(prefix="cgm-providers-")
+os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
+
+from claude_gesture_mcp import launch, providers, shortcuts  # noqa: E402
+from claude_gesture_mcp.config import Settings, load_settings  # noqa: E402
+from claude_gesture_mcp.providers import codex, local, localtools, skills  # noqa: E402
+from claude_gesture_mcp.providers.base import Host, describe  # noqa: E402
+from claude_gesture_mcp.providers.claude import parse_catalog  # noqa: E402
+from smoke_mcp import check, results  # noqa: E402
+
+PYTHON = os.path.join(os.path.dirname(sys.executable), "python.exe")
+FAKE_MCP = {"claude-gesture": {"command": PYTHON if os.path.isfile(PYTHON) else sys.executable,
+                               "args": [str(ROOT / "tests" / "fake_mcp.py")], "env": {}}}
+
+
+class RecordingHost(Host):
+    """Guarda o que o provedor mandou para a interface e responde às aprovações."""
+
+    def __init__(self, answers: dict[str, bool] | None = None) -> None:
+        self.events: list[tuple] = []
+        self.answers = answers or {}
+        self.asked: list[tuple[str, str]] = []
+
+    def delta(self, text): self.events.append(("delta", text))
+    def text(self, text): self.events.append(("text", text))
+    def tool(self, summary): self.events.append(("tool", summary))
+    def note(self, text): self.events.append(("note", text))
+    def session(self, session_id): self.events.append(("session", session_id))
+
+    async def approve(self, tool: str, summary: str) -> bool:
+        self.asked.append((tool, summary))
+        return self.answers.get(tool, False)
+
+    def of(self, kind: str) -> list:
+        return [event[1] for event in self.events if event[0] == kind]
+
+
+# ---------------------------------------------------------- servidores falsos
+class FakeServer:
+    """Imita o Ollama (/api/*) e a API compatível com a OpenAI (/v1/*). As respostas do chat são roteirizadas."""
+
+    def __init__(self) -> None:
+        self.plays: list = []  # cada item: lista de pedaços, ou função(corpo) -> lista de pedaços
+        self.requests: list[dict] = []
+        self.slow = False
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def _json(self, data: dict, code: int = 200) -> None:
+                raw = json.dumps(data).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:
+                if self.path == "/api/version":
+                    self._json({"version": "0.0-teste"})
+                elif self.path == "/api/tags":
+                    self._json({"models": [
+                        {"name": "qwen3:8b", "details": {"parameter_size": "8.2B", "quantization_level": "Q4_K_M"}},
+                        {"name": "gemma3:4b", "details": {"parameter_size": "4.3B"}},
+                        {"name": "gpt-oss:20b", "details": {"parameter_size": "20.9B"}},
+                        {"name": "nomic-embed-text", "details": {}},
+                    ]})
+                elif self.path == "/api/v0/models":
+                    self._json({"data": [
+                        {"id": "qwen/qwen3-8b", "type": "vlm", "state": "loaded", "quantization": "Q4_K_M",
+                         "capabilities": ["tool_use"], "max_context_length": 32768, "loaded_context_length": 8192},
+                        {"id": "google/gemma-3-4b", "type": "llm", "state": "not-loaded", "capabilities": []},
+                        {"id": "text-embedding-nomic", "type": "embeddings", "state": "not-loaded"},
+                    ]})
+                elif self.path == "/v1/models":
+                    self._json({"data": [{"id": "qwen/qwen3-8b"}]})
+                else:
+                    self._json({"error": "não existe"}, 404)
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if self.path == "/api/show":
+                    name = body.get("model")
+                    shown = {
+                        "qwen3:8b": {"capabilities": ["completion", "tools", "thinking", "vision"]},
+                        "gemma3:4b": {"capabilities": ["completion"]},
+                        "gpt-oss:20b": {"capabilities": ["completion", "tools", "thinking"],
+                                        "thinking": {"values": ["low", "medium", "high"], "default": "medium"}},
+                        "nomic-embed-text": {"capabilities": ["embedding"]},
+                    }.get(name)
+                    self._json(shown or {"error": "modelo não encontrado"}, 200 if shown else 404)
+                    return
+                outer.requests.append({"path": self.path, "body": body})
+                play = outer.plays.pop(0) if outer.plays else None
+                chunks = play(body) if callable(play) else play
+                sse = self.path.startswith("/v1/")
+                if chunks is None:
+                    chunks = ([{"choices": [{"delta": {"content": "ok"}}]}] if sse
+                              else [{"message": {"content": "ok"}}, {"done": True, "prompt_eval_count": 10}])
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if sse else "application/x-ndjson")
+                self.end_headers()
+                try:
+                    for chunk in chunks:
+                        if outer.slow:
+                            time.sleep(0.25)
+                        line = f"data: {json.dumps(chunk)}\n\n" if sse else json.dumps(chunk) + "\n"
+                        self.wfile.write(line.encode("utf-8"))
+                        self.wfile.flush()
+                    if sse:
+                        self.wfile.write(b"data: [DONE]\n\n")
+                except OSError:
+                    pass  # o cliente interrompeu
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+
+
+def ollama_call(name: str, arguments: dict) -> dict:
+    return {"message": {"content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}}
+
+
+def ollama_say(*pieces: str, tokens: int = 50) -> list[dict]:
+    return [{"message": {"content": piece}} for piece in pieces] + [{"done": True, "prompt_eval_count": tokens}]
+
+
+def settings_for(**changes) -> Settings:
+    settings = Settings(log_dir=os.path.join(TMP, "logs"), skill_dirs=os.path.join(TMP, "skills"))
+    for key, value in changes.items():
+        setattr(settings, key, value)
+    return settings
+
+
+# -------------------------------------------------------------------- testes
+def test_launch() -> None:
+    exe, env = launch.windowless()
+    with open(exe, "rb") as fh:
+        head = fh.read(1024)
+    subsystem = struct.unpack_from("<H", head, struct.unpack_from("<I", head, 0x3C)[0] + 0x5C)[0]
+    if "__PYVENV_LAUNCHER__" in env:
+        check("o mascote abre pelo pythonw do Python base, que não tem console", subsystem == 2, f"{exe} ({subsystem})")
+        check("o ambiente virtual vai pela variável do lançador",
+              os.path.normcase(env["__PYVENV_LAUNCHER__"]).startswith(os.path.normcase(sys.prefix)), str(env))
+        check("o atalho roda o launch.py", shortcuts.arguments("menu") == f'"{shortcuts.LAUNCHER}"'
+              and shortcuts.arguments("startup").endswith(shortcuts.MINIMIZED), shortcuts.arguments("startup"))
+    else:
+        check("sem Python base, o atalho usa o módulo direto", "-m claude_gesture_mcp.companion" in shortcuts.arguments("menu"))
+    argv, child_env = launch.command(["--minimized"])
+    check("a linha de comando abre o mascote com os argumentos", argv[1:] == ["-m", "claude_gesture_mcp.companion", "--minimized"])
+    check("o processo reaberto é marcado para não reabrir de novo", child_env.get(launch.RELAUNCHED) == "1")
+    os.environ[launch.RELAUNCHED] = "1"
+    check("um processo já reaberto não se considera dono de console", launch.owns_console() is False)
+    del os.environ[launch.RELAUNCHED]
+    check("atalho com o lançador certo aponta para o mesmo executável", str(shortcuts.launcher()) == exe)
+
+    # Atalhos antigos (pythonw do ambiente, que abre um terminal) são refeitos; os de outra cópia ficam como estão.
+    real_folder = shortcuts.folder
+    shortcuts.folder = lambda place: Path(TMP) / "atalhos" / place  # nunca as pastas reais do Windows
+    try:
+        old_target = os.path.join(sys.prefix, "Scripts", "pythonw.exe")
+        for place, where in (("menu", str(shortcuts.PROJECT_ROOT)), ("desktop", TMP)):
+            link = shortcuts.link_path(place)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            shortcuts._powershell(shortcuts._CREATE, {
+                "CGM_LINK": str(link), "CGM_TARGET": old_target, "CGM_ARGS": "-m claude_gesture_mcp.companion",
+                "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
+        fixed = shortcuts.repair()
+        mine, other = shortcuts.read(shortcuts.link_path("menu")), shortcuts.read(shortcuts.link_path("desktop"))
+        check("o atalho antigo desta instalação é refeito sem console",
+              fixed == ["menu"] and os.path.normcase(mine["target"]) == os.path.normcase(exe)
+              and mine["args"] == shortcuts.arguments("menu"), f"{fixed} {mine}")
+        check("o atalho de outra cópia do projeto não é tocado",
+              os.path.normcase(other["target"]) == os.path.normcase(old_target), str(other))
+        check("atalho já certo não é refeito de novo", shortcuts.repair() == [])
+    finally:
+        shortcuts.folder = real_folder
+
+
+def test_claude_catalog() -> None:
+    effort = {"supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}
+    premium = {
+        "models": [
+            {"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5 · For complex work", **effort},
+            {"value": "claude-fable-5-2", "displayName": "Fable 5.2", "description": "For your toughest challenges", **effort},
+            {"value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest for quick answers"},
+            {"value": "claude-opus-4-6", "displayName": "Opus 4.6", "overflow": True, **effort},
+        ],
+        "commands": [
+            {"name": "compact", "description": "Free up context", "builtin": True},
+            {"name": "heapdump", "description": "Dump the heap", "builtin": True},
+            {"name": "minha-skill", "description": "Faz algo (user)", "argumentHint": "[alvo]"},
+            {"name": "__interno", "description": "x"},
+        ],
+        "account": {"subscriptionType": "Claude Team", "email": "x@y.z"},
+    }
+    catalog = parse_catalog(premium)
+    check("o plano com Fable lista o Fable", catalog.model("claude-fable-5-2") is not None)
+    default = catalog.default()
+    check("o padrão diz qual modelo é", default.id == "default" and default.label == "Padrão (Opus 5.5)"
+          and default.short == "Opus 5.5", f"{default.label} / {default.short}")
+    check("níveis de inteligência vêm do modelo", catalog.model("claude-fable-5-2").efforts[-1] == "max"
+          and catalog.model("haiku").efforts == [])
+    check("descrição do modelo em português", catalog.model("claude-fable-5-2").description == "Para os desafios mais difíceis")
+    check("versões antigas ficam marcadas", catalog.model("claude-opus-4-6").extra is True)
+    names = [skill.name for skill in catalog.skills]
+    check("skills do usuário e só os comandos úteis", names == ["compact", "minha-skill"], str(names))
+    check("o plano aparece", catalog.account == "Claude Team")
+    check("sem skills, sobram os comandos", [s.name for s in parse_catalog(premium, with_skills=False).skills] == ["compact"])
+
+    basic = dict(premium, models=[m for m in premium["models"] if "fable" not in m["value"]])
+    check("o plano sem Fable não lista o Fable", parse_catalog(basic).model("claude-fable-5-2") is None)
+
+
+def test_codex_parsing() -> None:
+    model = codex.parse_model({"id": "gpt-5.2-codex", "model": "gpt-5.2-codex", "displayName": "GPT-5.2-Codex",
+                               "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
+                               "defaultReasoningEffort": "high", "isDefault": True})
+    check("modelo do Codex com os níveis de raciocínio", model.efforts == ["low", "high"] and model.default_effort == "high"
+          and model.is_default)
+    check("modelo escondido não entra", codex.parse_model({"id": "x", "hidden": True}) is None)
+    check("comando do Codex vira resumo em português",
+          codex.summarize({"type": "commandExecution", "command": "dir"}) == "Executar no PowerShell: dir")
+    check("edição do Codex lista os arquivos", codex.summarize({"type": "fileChange", "changes": [
+        {"path": "C:/a/nota.txt"}, {"path": "C:/a/b.py"}]}) == "Editar arquivos: nota.txt, b.py")
+    check("ferramenta MCP do Codex usa o resumo do projeto", codex.summarize({
+        "type": "mcpToolCall", "server": "claude-gesture", "tool": "screenshot", "arguments": {}}) == "Ver a tela")
+    check("ferramenta de outro servidor MCP mostra servidor e nome",
+          describe("mcp__github__create_issue", {"title": "x"}).startswith("github: create_issue"))
+
+
+def test_skills() -> None:
+    folder = Path(TMP) / "skills"
+    (folder / "planilha").mkdir(parents=True)
+    (folder / "planilha" / "SKILL.md").write_text(
+        "---\nname: Planilha Financeira\ndescription: >\n  Monta planilhas\n  com fórmulas.\n---\n\n# Passos\n1. Abra o Excel.\n",
+        encoding="utf-8")
+    (folder / "sem-cabecalho").mkdir()
+    (folder / "sem-cabecalho" / "SKILL.md").write_text("Só instruções.", encoding="utf-8")
+    (folder / "vazia").mkdir()
+    found = {skill.name: skill for skill in skills.discover(settings_for())}
+    check("skill com cabeçalho é lida", "planilha-financeira" in found
+          and found["planilha-financeira"].description == "Monta planilhas com fórmulas.", str(list(found)))
+    check("skill sem cabeçalho usa o nome da pasta", "sem-cabecalho" in found)
+    check("pasta sem SKILL.md é ignorada", "vazia" not in found)
+    body = found["planilha-financeira"].body()
+    check("as instruções vão sem o cabeçalho e com a pasta", "Abra o Excel" in body and "description:" not in body
+          and str(folder / "planilha") in body)
+
+
+def test_localtools() -> None:
+    path = os.path.join(TMP, "notas", "a.txt")
+    run = lambda name, **args: asyncio.run(localtools.run(name, args))  # noqa: E731
+    check("Write grava criando a pasta", "Gravado" in run("Write", file_path=path, content="um\ndois\ntrês\n"))
+    check("Read devolve as linhas numeradas", run("Read", file_path=path, offset=2, limit=1) == "2\tdois\n[… mais 1 linhas]")
+    check("Edit troca um trecho único", "Editado" in run("Edit", file_path=path, old_string="dois", new_string="2")
+          and "2\t2" in run("Read", file_path=path))
+    check("Edit recusa trecho que não existe", "Não achei" in run("Edit", file_path=path, old_string="zzz", new_string="x"))
+    check("Glob acha o arquivo", path in run("Glob", pattern="**/*.txt", path=TMP))
+    check("Grep acha o texto com arquivo e linha", f"{path}:3:" in run("Grep", pattern="tr.s", path=TMP, glob="*.txt"))
+    check("argumento faltando volta como texto", "Falta o argumento" in run("Read"))
+    check("PowerShell roda e devolve a saída", run("PowerShell", command="Write-Output (2+3)") == "5")
+    check("PowerShell informa o código de saída", "código de saída 3" in run("PowerShell", command="exit 3"))
+    check("só leitura roda sem perguntar", localtools.AUTO == {"Read", "Glob", "Grep"})
+
+
+async def _ollama(server: FakeServer) -> None:
+    local.configured_servers = lambda _settings: FAKE_MCP  # o servidor MCP de teste no lugar do real
+    settings = settings_for(ollama_host=server.url)
+    check("Ollama no ar é reconhecido", local.OllamaBackend.status(settings).available)
+    off = local.OllamaBackend.status(settings_for(ollama_host="http://127.0.0.1:9"))
+    check("Ollama parado fica indisponível e diz o motivo", not off.available and "Ollama" in off.reason, off.reason)
+
+    host = RecordingHost({"mcp__claude-gesture__type_text": False, "PowerShell": True})
+    backend = local.OllamaBackend(settings, host)
+    catalog = await backend.catalog()
+    names = [model.id for model in catalog.models]
+    check("modelos vêm do servidor, sem o de embeddings", names == ["qwen3:8b", "gemma3:4b", "gpt-oss:20b"], str(names))
+    check("inteligência liga/desliga quando o modelo pensa", catalog.model("qwen3:8b").efforts == ["off", "on"])
+    check("níveis nomeados vêm do modelo", catalog.model("gpt-oss:20b").efforts == ["low", "medium", "high"]
+          and catalog.model("gpt-oss:20b").default_effort == "medium")
+    check("modelo sem ferramentas é marcado", catalog.model("gemma3:4b").tools is False
+          and "sem ferramentas" in catalog.model("gemma3:4b").description)
+    check("skills e compactar aparecem no catálogo", {"planilha-financeira", "compact"} <= {s.name for s in catalog.skills})
+
+    # ---- um turno com ferramentas: uma livre, uma negada, uma aprovada
+    backend.model, backend.effort = "qwen3:8b", "on"
+    server.plays = [
+        [ollama_call("mcp__claude-gesture__screenshot", {}),
+         ollama_call("mcp__claude-gesture__type_text", {"text": "oi"}),
+         ollama_call("PowerShell", {"command": "Write-Output 7"}), {"done": True, "prompt_eval_count": 900}],
+        ollama_say("<think>devo responder</think>A tela ", "mostra o ", "Bloco de Notas."),
+    ]
+    error, detail = await backend.turn("o que tem na tela?", [b"\x89PNG-captura"])
+    check("turno com ferramentas termina sem erro", not error, detail)
+    first = server.requests[0]["body"]
+    tools = [tool["function"]["name"] for tool in first["tools"]]
+    check("o modelo recebe as ferramentas embutidas, as do MCP, skills e subagente",
+          {"PowerShell", "Read", "Edit", "Skill", "Agent", "mcp__claude-gesture__screenshot"} <= set(tools), str(tools))
+    check("pede o contexto configurado e a inteligência escolhida",
+          first["options"]["num_ctx"] == settings.local_context_tokens and first["think"] is True)
+    check("o prompt fala das skills", "planilha-financeira" in first["messages"][0]["content"])
+    check("a imagem do usuário vai para o modelo que vê imagens", len(first["messages"][1].get("images") or []) == 1)
+    check("leitura roda sem perguntar; o resto pede aprovação",
+          [tool for tool, _ in host.asked] == ["mcp__claude-gesture__type_text", "PowerShell"], str(host.asked))
+    second = server.requests[1]["body"]["messages"]
+    results_ = [m["content"] for m in second if m["role"] == "tool"]
+    check("resultados voltam ao modelo: tela, negação e saída do comando",
+          results_[0] == "Tela 1920x1080" and "não aprovou" in results_[1] and results_[2] == "7", str(results_))
+    check("a captura devolvida pela ferramenta segue como imagem",
+          second[-1]["role"] == "user" and len(second[-1].get("images") or []) == 1)
+    check("as ações aparecem para o usuário em português",
+          host.of("tool") == ["Ver a tela", "Digitar: “oi”", "Executar no PowerShell: Write-Output 7"], str(host.of("tool")))
+    check("a resposta chega aos pedaços e sem o raciocínio",
+          "".join(host.of("delta")) == "A tela mostra o Bloco de Notas." and host.of("text") == ["A tela mostra o Bloco de Notas."],
+          str(host.of("delta")))
+
+    # ---- conversa guardada e retomada
+    session = host.of("session")[-1]
+    saved = json.load(open(os.path.join(settings.log_dir, "local_sessions", f"{session}.json"), encoding="utf-8"))
+    check("a conversa é guardada sem as imagens", all("images" not in m for m in saved["messages"]) and len(saved["messages"]) >= 6)
+    again = local.OllamaBackend(settings, RecordingHost())
+    again.model = "qwen3:8b"
+    await again.reset(session)
+    server.requests.clear()
+    await again.turn("e agora?", [])
+    history = server.requests[0]["body"]["messages"]
+    check("retomar traz a memória da conversa", any("Bloco de Notas" in m.get("content", "") for m in history)
+          and history[-1]["content"] == "e agora?")
+    lost = RecordingHost()
+    gone = local.OllamaBackend(settings, lost)
+    await gone.reset("ollama-inexistente")
+    await gone.turn("oi", [])
+    check("conversa perdida avisa e segue sem memória", any("retomar" in t for t in lost.of("tool")), str(lost.events))
+    await gone.close()
+    await again.close()
+
+    # ---- skill chamada pelo usuário e pelo modelo
+    host.events.clear()
+    server.requests.clear()
+    server.plays = [[ollama_call("Skill", {"skill": "planilha-financeira"}), {"done": True}], ollama_say("Pronto.")]
+    await backend.turn("/planilha-financeira some a coluna B", [])
+    sent = server.requests[0]["body"]["messages"][-1]["content"]
+    check("/skill leva as instruções junto com o pedido", "Abra o Excel" in sent and sent.endswith("some a coluna B"))
+    loaded = [m["content"] for m in server.requests[1]["body"]["messages"] if m["role"] == "tool"][-1]
+    check("a ferramenta Skill entrega as instruções", "Abra o Excel" in loaded)
+
+    # ---- subagente
+    host.events.clear()
+    server.requests.clear()
+    server.plays = [
+        [ollama_call("Agent", {"description": "pesquisar", "prompt": "Ache o arquivo de notas"}), {"done": True}],
+        [ollama_call("Read", {"file_path": os.path.join(TMP, "notas", "a.txt")}), {"done": True}],
+        ollama_say("Relatório: o arquivo tem 3 linhas."),
+        ollama_say("O subagente achou 3 linhas."),
+    ]
+    await backend.turn("delegue a pesquisa", [])
+    sub = server.requests[1]["body"]
+    check("o subagente tem contexto próprio e não delega de novo",
+          len(sub["messages"]) == 2 and sub["messages"][1]["content"] == "Ache o arquivo de notas"
+          and "Agent" not in [t["function"]["name"] for t in sub["tools"]])
+    report = [m["content"] for m in server.requests[3]["body"]["messages"] if m["role"] == "tool"][-1]
+    check("só o relatório volta ao agente principal", report == "Relatório: o arquivo tem 3 linhas.", report)
+    check("as ações do subagente aparecem recuadas", any(t.startswith("↳ Ler ") for t in host.of("tool")), str(host.of("tool")))
+    check("o texto interno do subagente não vira resposta", host.of("text") == ["O subagente achou 3 linhas."], str(host.of("text")))
+
+    # ---- compactação automática e manual
+    small = local.OllamaBackend(settings_for(ollama_host=server.url, local_context_tokens=2048), host)
+    small.model = "qwen3:8b"
+    host.events.clear()
+    server.requests.clear()
+    big = os.path.join(TMP, "grande.txt")
+    Path(big).write_text("\n".join(f"linha {i} " + "x" * 60 for i in range(400)), encoding="utf-8")
+    server.plays = [
+        [ollama_call("Read", {"file_path": big, "limit": 100}), {"done": True, "prompt_eval_count": 300}],
+        [ollama_call("Read", {"file_path": big, "offset": 100, "limit": 100}), {"done": True, "prompt_eval_count": 1900}],
+        lambda body: ollama_say("RESUMO: o usuário pediu para ler grande.txt; 200 linhas lidas."),
+        ollama_say("Li o arquivo."),
+    ]
+    await small.turn("leia o arquivo grande", [])
+    asked = server.requests[2]["body"]
+    check("contexto cheio dispara o pedido de resumo", asked["messages"][0]["content"] == local.COMPACT_PROMPT
+          and "tools" not in asked and "linha 5" in asked["messages"][1]["content"])
+    after = server.requests[3]["body"]["messages"]
+    check("o começo da conversa vira o resumo", after[1]["content"].startswith("[Resumo da conversa até aqui]\nRESUMO")
+          and len(after) < 8, f"{len(after)} mensagens")
+    check("o usuário é avisado da compactação", any("compactado" in t for t in host.of("tool")))
+    host.events.clear()
+    server.plays = [ollama_say("RESUMO manual.")]
+    await small.turn("/compact", [])
+    check("/compact resume a conversa inteira", len(small.messages) == 3 and "RESUMO manual." in small.messages[1]["content"]
+          and host.of("text") == ["Resumi a conversa para liberar contexto."], str(small.messages)[:200])
+    await small.close()
+
+    # ---- interromper
+    host.events.clear()
+    server.slow = True
+    server.plays = [ollama_say(*[f"pedaço {i} " for i in range(40)])]
+    task = asyncio.create_task(backend.turn("conte devagar", []))
+    await asyncio.sleep(0.9)
+    await backend.interrupt()
+    error, detail = await asyncio.wait_for(task, 5)
+    server.slow = False
+    check("interromper encerra o turno sem erro e guarda o que já saiu",
+          not error and 0 < len(host.of("delta")) < 40, f"{error} {detail} {len(host.of('delta'))}")
+
+    # ---- modelo sem ferramentas e sem visão
+    host.events.clear()
+    server.requests.clear()
+    await backend.reset()
+    backend.model = "gemma3:4b"
+    await backend.turn("oi", [b"\xff\xd8foto"])
+    body = server.requests[0]["body"]
+    check("modelo sem ferramentas só conversa", "tools" not in body and "images" not in body["messages"][1]
+          and len(host.of("note")) == 2, str(host.of("note")))
+    server.plays = [[{"error": "model requires more system memory"}]]
+    error, detail = await backend.turn("oi", [])
+    check("erro do servidor chega ao usuário", error and "memory" in detail, detail)
+    await backend.close()
+
+
+def test_ollama() -> None:
+    server = FakeServer()
+    try:
+        asyncio.run(_ollama(server))
+    finally:
+        server.close()
+
+
+async def _lmstudio(server: FakeServer) -> None:
+    local.configured_servers = lambda _settings: FAKE_MCP
+    settings = settings_for(lmstudio_host=server.url)
+    check("LM Studio com o servidor ligado é reconhecido", local.LMStudioBackend.status(settings).available)
+    host = RecordingHost({"mcp__claude-gesture__type_text": True})
+    backend = local.LMStudioBackend(settings, host)
+    catalog = await backend.catalog()
+    check("modelos do LM Studio, sem o de embeddings", [m.id for m in catalog.models] == ["qwen/qwen3-8b", "google/gemma-3-4b"])
+    check("o modelo carregado é o padrão e define o contexto",
+          catalog.default().id == "qwen/qwen3-8b" and backend._context == 8192 and catalog.default().vision)
+    server.plays = [
+        [{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "mcp__claude-gesture__type_text", "arguments": "{\"te"}}]}}]},
+         {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "xt\": \"olá\"}"}}]}}]},
+         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+         {"choices": [], "usage": {"prompt_tokens": 120, "total_tokens": 140}}],
+        [{"choices": [{"delta": {"content": "Digitei "}}]}, {"choices": [{"delta": {"content": "olá."}}]}],
+    ]
+    error, detail = await backend.turn("digite olá", [b"\x89PNGx"])
+    check("turno pelo LM Studio termina sem erro", not error, detail)
+    first, second = server.requests[0]["body"], server.requests[1]["body"]
+    check("usa a API compatível com a OpenAI", server.requests[0]["path"] == "/v1/chat/completions" and first["stream"] is True)
+    parts = first["messages"][1]["content"]
+    check("a imagem vai como image_url", parts[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+    call = second["messages"][2]["tool_calls"][0]
+    check("a chamada que chegou aos pedaços é remontada", call["id"] == "call_a"
+          and json.loads(call["function"]["arguments"]) == {"text": "olá"}, str(call))
+    check("o resultado volta ligado à chamada", second["messages"][3] == {"role": "tool", "tool_call_id": "call_a", "content": "digitado: olá"})
+    check("a resposta final chega", host.of("text") == ["Digitei olá."])
+    server.plays = [[{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "Read", "arguments": "{ruim"}}]}}]},
+                     {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}], None]
+    await backend.turn("leia", [])
+    bad = [m["content"] for m in server.requests[-1]["body"]["messages"] if m["role"] == "tool"][-1]
+    check("argumentos inválidos voltam como erro para o modelo corrigir", "JSON válido" in bad, bad)
+    await backend.close()
+
+
+def test_lmstudio() -> None:
+    server = FakeServer()
+    try:
+        asyncio.run(_lmstudio(server))
+    finally:
+        server.close()
+
+
+async def _codex() -> None:
+    log = os.path.join(TMP, "codex.jsonl")
+    os.environ["FAKE_CODEX_LOG"] = log
+    wrapper = os.path.join(TMP, "codex.cmd")
+    with open(wrapper, "w", encoding="utf-8") as fh:
+        fh.write(f'@"{sys.executable}" "{ROOT / "tests" / "fake_codex.py"}" %*\r\n')
+    settings = settings_for(codex_path=wrapper)
+    check("Codex instalado é reconhecido", codex.CodexBackend.status(settings).available)
+    missing = codex.CodexBackend.status(settings_for(codex_path=os.path.join(TMP, "nao-existe.exe")))
+    check("sem o Codex, o provedor fica indisponível e diz o que instalar", not missing.available and "npm" in missing.reason)
+
+    host = RecordingHost({"PowerShell": True})
+    backend = codex.CodexBackend(settings, host)
+    catalog = await backend.catalog()
+    check("modelos vêm do Codex, sem os escondidos", [m.id for m in catalog.models] == ["gpt-5.2-codex", "gpt-5.2"])
+    check("níveis de raciocínio por modelo", catalog.default().efforts == ["low", "medium", "high"]
+          and catalog.model("gpt-5.2").efforts == ["minimal", "high"])
+    check("skills ligadas do Codex e o plano", [s.name for s in catalog.skills] == ["compact", "planilha"] and catalog.account == "plus")
+
+    backend.model, backend.effort = "gpt-5.2", "high"
+    error, detail = await asyncio.wait_for(backend.turn("/planilha some a coluna B", [b"\x89PNGimagem"]), 20)
+    check("turno pelo Codex termina sem erro", not error, detail)
+    sent = [json.loads(line) for line in open(log, encoding="utf-8")]
+    start = next(entry["params"] for entry in sent if entry["method"] == "thread/start")
+    check("a conversa abre pedindo aprovação e com o servidor MCP do projeto",
+          start["approvalPolicy"] == "untrusted" and "claude-gesture" in start["config"]["mcp_servers"]
+          and "Codex" in start["developerInstructions"] and "sandbox" not in start)
+    turn = next(entry["params"] for entry in sent if entry["method"] == "turn/start")
+    kinds = [item["type"] for item in turn["input"]]
+    check("o turno leva imagem, skill, modelo e raciocínio",
+          kinds == ["localImage", "skill", "text"] and turn["input"][2]["text"] == "$planilha some a coluna B"
+          and turn["model"] == "gpt-5.2" and turn["effort"] == "high" and os.path.isfile(turn["input"][0]["path"]), str(turn)[:300])
+    check("o pedido de aprovação do Codex chega ao usuário",
+          host.asked == [("PowerShell", "Executar no PowerShell: Remove-Item teste.txt")], str(host.asked))
+    answer = next(entry["params"] for entry in sent if entry["method"] == "approval/response")
+    check("a resposta volta no formato do Codex", answer == {"decision": "accept"}, str(answer))
+    check("ações e resposta aparecem na conversa",
+          host.of("tool") == ["Ver a tela", "Executar no PowerShell: Remove-Item teste.txt"]
+          and "".join(host.of("delta")) == "Olá mundo" and host.of("text") == ["Olá mundo (accept)"], str(host.events))
+    check("o id da conversa é guardado para retomar", host.of("session") == ["thr_1"] and backend.session_id == "thr_1")
+
+    host.answers["PowerShell"] = False
+    host.events.clear()
+    await asyncio.wait_for(backend.turn("de novo", []), 20)
+    check("negar vira decline", host.of("text") == ["Olá mundo (decline)"], str(host.of("text")))
+
+    error, detail = await asyncio.wait_for(backend.turn("falhe agora", []), 20)
+    check("falha do Codex chega com o motivo", error and "limite de uso" in detail, detail)
+
+    task = asyncio.create_task(backend.turn("espere", []))
+    await asyncio.sleep(0.5)
+    await backend.interrupt()
+    error, detail = await asyncio.wait_for(task, 10)
+    check("interromper encerra o turno sem erro", not error, detail)
+
+    host.events.clear()
+    error, detail = await asyncio.wait_for(backend.turn("/compact", []), 20)
+    check("/compact pede a compactação ao Codex", not error and any("compactado" in t for t in host.of("tool")), str(host.events))
+
+    await backend.reset("thr_antiga")
+    await backend.connect()
+    check("retomar usa a conversa guardada", backend.session_id == "thr_antiga")
+    host.events.clear()
+    await backend.reset("thr_perdida")
+    await backend.connect()
+    check("conversa perdida avisa e abre uma nova", backend.session_id == "thr_1" and any("retomar" in t for t in host.of("tool")),
+          f"{backend.session_id} {host.events}")
+    await backend.close()
+    check("fechar encerra o processo do Codex", backend._proc is None)
+
+
+def test_codex() -> None:
+    asyncio.run(_codex())
+
+
+def test_chat_session() -> None:
+    from PySide6.QtCore import QCoreApplication
+
+    from claude_gesture_mcp.chat import ChatSession
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    server = FakeServer()
+    local.configured_servers = lambda _settings: FAKE_MCP
+    with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as fh:
+        json.dump({"log_dir": os.path.join(TMP, "logs"), "chat_provider": "ollama", "ollama_host": server.url,
+                   "lmstudio_host": "http://127.0.0.1:9", "codex_path": os.path.join(TMP, "nao-existe.exe"),
+                   "chat_models": {"ollama": "modelo-que-sumiu"}, "chat_efforts": {"ollama": "high"},
+                   "skill_dirs": os.path.join(TMP, "skills")}, fh)
+    settings = load_settings()
+    check("a escolha guardada é lida do config.json", settings.chat_provider == "ollama"
+          and settings.chat_models == {"ollama": "modelo-que-sumiu"})
+    chat = ChatSession(settings)
+    seen: dict[str, list] = {"notice": [], "text": [], "done": [], "ask": [], "catalog": []}
+    chat.notice.connect(seen["notice"].append)
+    chat.assistant_text.connect(seen["text"].append)
+    chat.turn_finished.connect(lambda error, detail: seen["done"].append((error, detail)))
+    chat.catalog_changed.connect(lambda: seen["catalog"].append(1))
+    chat.permission_requested.connect(lambda request_id, tool, summary: (seen["ask"].append((tool, summary)),
+                                                                         chat.resolve(request_id, True, always=True)))
+
+    def pump(until, timeout: float = 30.0) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            app.processEvents()
+            if until():
+                return True
+            time.sleep(0.01)
+        return False
+
+    try:
+        chat.warm_up()
+        check("o catálogo do provedor em uso é carregado", pump(lambda: bool(chat.catalog().models)))
+        states = {status.id: status.available for status in chat.provider_list()}
+        check("só os provedores que a máquina tem ficam disponíveis",
+              states["ollama"] and not states["lmstudio"] and not states["codex"], str(states))
+        check("modelo que não existe mais volta para o padrão, com aviso",
+              pump(lambda: bool(seen["notice"])) and chat.model == "" and chat.effort == ""
+              and "modelo-que-sumiu" in seen["notice"][0], str(seen["notice"]))
+        check("o modelo atual é o padrão do provedor", chat.current_model().id == "qwen3:8b" and chat.label == "Ollama")
+        chat.set_model("gpt-oss:20b")
+        chat.set_effort("high")
+        saved = json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))
+        check("a escolha de modelo e inteligência é gravada",
+              saved["chat_models"]["ollama"] == "gpt-oss:20b" and saved["chat_efforts"]["ollama"] == "high", str(saved))
+        check("os níveis oferecidos são os do modelo escolhido", chat.efforts() == ["low", "medium", "high"])
+        chat.set_model("qwen3:8b")
+        check("nível que o novo modelo não aceita é descartado", chat.effort == "")
+
+        chat.set_model("gpt-oss:20b")
+        chat.set_effort("low")
+        server.requests.clear()
+        server.plays = [[ollama_call("mcp__claude-gesture__type_text", {"text": "a"}),
+                         ollama_call("mcp__claude-gesture__type_text", {"text": "b"}), {"done": True}], ollama_say("Feito.")]
+        chat.send("digite a e b")
+        check("o turno termina e a resposta chega à interface", pump(lambda: bool(seen["done"])) and seen["text"] == ["Feito."],
+              f"{seen['done']} {seen['text']}")
+        check("o modelo e a inteligência escolhidos vão no pedido",
+              server.requests[0]["body"]["model"] == "gpt-oss:20b" and server.requests[0]["body"]["think"] == "low")
+        check("“Sempre” vale para a mesma ferramenta até o fim da conversa",
+              seen["ask"] == [("type_text", "Digitar: “a”")], str(seen["ask"]))
+
+        check("não troca para um provedor igual ao atual", chat.set_provider("ollama") is False)
+        check("troca de provedor muda o chat e grava", chat.set_provider("lmstudio") is True and chat.provider == "lmstudio"
+              and json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))["chat_provider"] == "lmstudio")
+        chat.reset("ollama-x", provider="ollama")
+        check("abrir uma conversa antiga volta para quem a criou", chat.provider == "ollama")
+    finally:
+        chat.close()
+        server.close()
+
+
+def test_registry() -> None:
+    check("os quatro provedores existem, na ordem do menu", providers.ORDER == ("claude", "codex", "ollama", "lmstudio"))
+    classes = [providers.backend_class(name) for name in providers.ORDER]
+    check("cada provedor tem id e nome próprios", [c.id for c in classes] == list(providers.ORDER)
+          and [c.label for c in classes] == ["Claude", "Codex", "Ollama", "LM Studio"])
+    check("provedor desconhecido cai no Claude", providers.create("outro", settings_for(), Host()).id == "claude")
+
+
+def main() -> None:
+    for test in (test_launch, test_registry, test_claude_catalog, test_codex_parsing, test_skills, test_localtools,
+                 test_ollama, test_lmstudio, test_codex, test_chat_session):
+        print(f"\n== {test.__name__[5:]}", flush=True)
+        try:
+            test()
+        except Exception as exc:  # um grupo que quebra não esconde os outros
+            import traceback
+
+            traceback.print_exc()
+            check(f"{test.__name__} terminou sem exceção", False, f"{type(exc).__name__}: {exc}")
+    failed = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(failed)}/{len(results)} verificações passaram")
+    sys.stdout.flush()
+    os._exit(1 if failed else 0)  # threads dos servidores de teste não seguram a saída
+
+
+if __name__ == "__main__":
+    main()

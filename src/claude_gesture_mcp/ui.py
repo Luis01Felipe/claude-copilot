@@ -47,6 +47,10 @@ QToolButton::menu-indicator {{ image: none; }}
 #plus[active="true"] {{ background: {HOVER_RAISED}; border-color: {FAINT}; }}
 #mic:hover {{ background: {HOVER_RAISED}; }}
 #plus:pressed, #mic:pressed {{ background: {PRESSED}; }}
+#skills {{ border-radius: 15px; }}
+#skills:hover, #skills[active="true"] {{ background: {HOVER_RAISED}; }}
+#modelchip {{ color: {MUTED}; border: 1px solid transparent; border-radius: 9px; padding: 4px 7px; font-size: 11px; }}
+#modelchip:hover, #modelchip[active="true"] {{ background: {HOVER_RAISED}; color: {TEXT}; }}
 #mic[recording="true"] {{ background: {DANGER}; }}
 #mic[recording="true"]:hover {{ background: {DANGER_HOVER}; }}
 #send {{ background: {ACCENT}; border-radius: 15px; padding: 6px; }}
@@ -108,6 +112,10 @@ QPlainTextEdit {{ background: transparent; color: {TEXT}; border: none; padding:
 #popsub {{ color: {MUTED}; font-size: 10px; }}
 #poptitle {{ color: {FAINT}; font-size: 10px; font-weight: 600; }}
 #popsep {{ background: {BORDER}; }}
+#poplist, #poplistbody {{ background: transparent; border: none; }}
+#popfield {{ background: {RAISED}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px;
+             padding: 5px 8px; font-size: 12px; selection-background-color: {ACCENT}; }}
+#popfield:focus {{ border-color: {FAINT}; }}
 #keycap {{ color: {MUTED}; background: {RAISED}; border: 1px solid {BORDER}; border-radius: 4px;
            padding: 1px 5px; font-size: 10px; }}
 #seg {{ color: {MUTED}; border: 1px solid {BORDER}; border-radius: 7px; padding: 3px 4px; font-size: 11px; }}
@@ -132,7 +140,8 @@ QToolTip {{ background: #141413; color: {TEXT}; border: 1px solid {BORDER}; padd
 """
 
 ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
-         "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power")
+         "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power", "spark", "check", "plug",
+         "refresh")
 
 
 def stylesheet(scale: float) -> str:
@@ -264,6 +273,29 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
     elif name == "power":
         p.drawArc(QRectF(5.5, 6.5, 13, 13), 125 * 16, 290 * 16)
         _lines(p, (12, 4, 12, 11.5))
+    elif name == "spark":  # skills: estrela de quatro pontas
+        path = QPainterPath()
+        path.moveTo(12, 4)
+        path.cubicTo(12.6, 9.2, 14.8, 11.4, 20, 12)
+        path.cubicTo(14.8, 12.6, 12.6, 14.8, 12, 20)
+        path.cubicTo(11.4, 14.8, 9.2, 12.6, 4, 12)
+        path.cubicTo(9.2, 11.4, 11.4, 9.2, 12, 4)
+        p.drawPath(path)
+    elif name == "check":
+        _stroke(p, c, 2.0)
+        _lines(p, (6, 12.5, 10.3, 16.8), (10.3, 16.8, 18, 7.5))
+    elif name == "plug":  # servidores MCP
+        _lines(p, (9, 4.5, 9, 9), (15, 4.5, 15, 9), (12, 16.5, 12, 20))
+        path = QPainterPath()
+        path.moveTo(6.5, 9)
+        path.lineTo(17.5, 9)
+        path.lineTo(17.5, 11)
+        path.cubicTo(17.5, 18.3, 6.5, 18.3, 6.5, 11)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "refresh":
+        p.drawArc(QRectF(5.5, 5.5, 13, 13), 40 * 16, 280 * 16)
+        _lines(p, (17.6, 4.6, 17.6, 8.6), (17.6, 8.6, 13.6, 8.6))
 
 
 def pixmap(name: str, color: str = MUTED, size: int = 18) -> QPixmap:

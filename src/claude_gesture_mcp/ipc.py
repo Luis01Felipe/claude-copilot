@@ -12,8 +12,6 @@ import hashlib
 import json
 import os
 import secrets
-import subprocess
-import sys
 import threading
 import time
 from multiprocessing.connection import Client, Listener
@@ -21,6 +19,7 @@ from typing import Any, Callable
 
 import psutil
 
+from . import launch as launch_mod
 from .config import PROJECT_ROOT
 
 ENGINE_METHODS = {
@@ -187,22 +186,7 @@ def launch(log_dir: str, wait: float = 15.0) -> bool:
     """Abre o mascote, se ainda não estiver aberto. True quando ele responde."""
     if alive(log_dir, max_age=0):
         return True
-    folder = os.path.dirname(sys.executable)
-    exe = os.path.join(folder, "pythonw.exe")
-    if not os.path.isfile(exe):
-        exe = sys.executable
-    detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    proc = None
-    for flags in (detached | 0x01000000, detached):  # com e sem CREATE_BREAKAWAY_FROM_JOB
-        try:
-            proc = subprocess.Popen(
-                [exe, "-m", "claude_gesture_mcp.companion"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                cwd=str(PROJECT_ROOT), env=clean_env(), creationflags=flags, close_fds=True,
-            )
-            break
-        except OSError:
-            continue
+    proc = launch_mod.start(cwd=str(PROJECT_ROOT), env=clean_env())
     if proc is None:
         return False
     deadline = time.monotonic() + wait

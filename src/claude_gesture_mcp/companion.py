@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from . import ipc
+from . import ipc, launch
 
 
 def _prepare_process(log_dir: str) -> None:
@@ -47,7 +47,7 @@ from PySide6.QtGui import (  # noqa: E402
     QShortcut,
 )
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QPlainTextEdit,
+    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -68,6 +68,9 @@ MIC_SETTINGS = "ms-settings:privacy-microphone"
 SCALES = (0.85, 1.0, 1.15, 1.3, 1.5)
 PAGE_CHAT, PAGE_INFO, PAGE_LIST = 0, 1, 2
 DARK = "#1B1815"  # traço sobre o botão coral
+# Níveis de inteligência, do jeito curto que cabe nos botões do menu.
+EFFORTS = {"": "Auto", "off": "Deslig.", "on": "Ligada", "none": "Nenhuma", "minimal": "Mín.", "low": "Baixa",
+           "medium": "Média", "high": "Alta", "xhigh": "Extra", "max": "Máx."}
 
 
 def _key(combo: str) -> str:
@@ -363,6 +366,8 @@ class Popover(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.k = scale
         self.rows: list[ClickFrame] = []
+        self.field: QLineEdit | None = None
+        self._list: tuple[QScrollArea, QWidget, int] | None = None
         self.closed = lambda: None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -373,6 +378,7 @@ class Popover(QWidget):
         self.box = QVBoxLayout(self.frame)
         self.box.setContentsMargins(self.S(6), self.S(6), self.S(6), self.S(6))
         self.box.setSpacing(self.S(1))
+        self._target = self.box  # onde entram as próximas linhas
 
     def S(self, value: float) -> int:
         return round(value * self.k)
@@ -392,14 +398,72 @@ class Popover(QWidget):
         holder.addWidget(line)
         self.box.addLayout(holder)
 
+    def begin_list(self, max_height: int) -> None:
+        """As próximas linhas entram numa lista com rolagem, com no máximo ``max_height`` de altura."""
+        area = QScrollArea()
+        area.setObjectName("poplist")
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.viewport().setAutoFillBackground(False)
+        holder = QWidget()
+        holder.setObjectName("poplistbody")
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(self.S(1))
+        area.setWidget(holder)
+        self.box.addWidget(area)
+        self._list = (area, holder, max_height)
+        self._target = column
+
+    def end_list(self) -> None:
+        if self._list is not None:
+            area, holder, max_height = self._list
+            self._target.addStretch(1)
+            holder.ensurePolished()
+            area.setFixedHeight(max(self.S(30), min(max_height, holder.sizeHint().height())))
+        self._list = None
+        self._target = self.box
+
+    def filter_field(self, placeholder: str) -> QLineEdit:
+        """Campo de busca: esconde as linhas que não têm o texto digitado. Enter escolhe a primeira."""
+        field = QLineEdit()
+        field.setObjectName("popfield")
+        field.setPlaceholderText(placeholder)
+        holder = QVBoxLayout()
+        holder.setContentsMargins(self.S(2), self.S(2), self.S(2), self.S(5))
+        holder.addWidget(field)
+        self.box.addLayout(holder)
+
+        def narrow(text: str) -> None:
+            words = text.lower().split()
+            for row in self.rows:
+                row.setVisible(all(word in row.search for word in words))
+
+        def pick() -> None:
+            first = next((row for row in self.rows if not row.isHidden()), None)
+            if first is not None:
+                first.clicked.emit()
+
+        field.textChanged.connect(narrow)
+        field.returnPressed.connect(pick)
+        self.field = field
+        return field
+
     def row(self, text: str, slot, icon: str | None = None, keys: str = "", sub: str = "",
-            checked: bool | None = None, enabled: bool = True, keep_open: bool | None = None) -> ClickFrame:
-        """Uma linha. Com ``checked`` vira chave: ``slot`` recebe o novo valor e o menu continua aberto."""
+            checked: bool | None = None, enabled: bool = True, keep_open: bool | None = None,
+            selected: bool | None = None) -> ClickFrame:
+        """Uma linha. Com ``checked`` vira chave: ``slot`` recebe o novo valor e o menu continua aberto.
+
+        Com ``selected`` é uma opção entre várias: a escolhida ganha a marca à direita.
+        """
         S = self.S
         row = ClickFrame()
         row.setObjectName("poprow")
         row.text = text
+        row.search = f"{text} {sub}".lower()
         row.checked = checked
+        row.selected = selected
         row.setProperty("off", "false" if enabled else "true")
         if not enabled:
             row.setCursor(Qt.CursorShape.ArrowCursor)
@@ -432,6 +496,13 @@ class Popover(QWidget):
             row.switch = Switch(checked, self.k, enabled)
             line.addSpacing(S(6))
             line.addWidget(row.switch)
+        if selected is not None:
+            mark = QLabel()
+            mark.setFixedSize(S(14), S(14))
+            if selected:
+                mark.setPixmap(ui.pixmap("check", ui.ACCENT_HOVER, S(14)))
+            line.addSpacing(S(6))
+            line.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
         stay = (checked is not None) if keep_open is None else keep_open
 
         def fire() -> None:
@@ -449,7 +520,7 @@ class Popover(QWidget):
 
         row.clicked.connect(fire)
         self.rows.append(row)
-        self.box.addWidget(row)
+        self._target.addWidget(row)
         return row
 
     def segments(self, text: str, options: list[tuple[str, object]], current, slot) -> None:
@@ -459,9 +530,10 @@ class Popover(QWidget):
         box = QVBoxLayout(holder)
         box.setContentsMargins(S(8), S(4), S(8), S(6))
         box.setSpacing(S(6))
-        label = QLabel(text)
-        label.setObjectName("poptext")
-        box.addWidget(label)
+        if text:
+            label = QLabel(text)
+            label.setObjectName("poptext")
+            box.addWidget(label)
         line = QHBoxLayout()
         line.setSpacing(S(4))
         self.segment_buttons = []
@@ -504,6 +576,8 @@ class Popover(QWidget):
         x = button.width() - size.width() if align_right else 0
         corner = button.mapToGlobal(QPoint(x, -size.height() - gap if above else button.height() + gap))
         self._place(corner.x(), corner.y(), size)
+        if self.field is not None:
+            self.field.setFocus()
 
     def open_at_point(self, point: QPoint) -> None:
         self.ensurePolished()
@@ -807,6 +881,8 @@ class Companion(QWidget):
         self.chat.turn_finished.connect(self._on_turn_finished)
         self.chat.busy_changed.connect(self._on_busy)
         self.chat.session_changed.connect(self._on_session)
+        self.chat.catalog_changed.connect(self._on_catalog)
+        self.chat.notice.connect(self._note)
         for sequence, step in (("Ctrl+=", 1), ("Ctrl++", 1), ("Ctrl+-", -1)):
             QShortcut(QKeySequence(sequence), self, activated=lambda step=step: self._step_scale(step))
 
@@ -976,6 +1052,17 @@ class Companion(QWidget):
         self.btn_attach.setObjectName("plus")
         self.btn_attach.setFixedSize(round_size, round_size)
         tools.addWidget(self.btn_attach)
+        self.btn_skills = self._icon_button("spark", "Skills e comandos", self._show_skills_menu, 16)
+        self.btn_skills.setObjectName("skills")
+        self.btn_skills.setFixedSize(round_size, round_size)
+        tools.addWidget(self.btn_skills)
+        self.btn_model = QToolButton()
+        self.btn_model.setObjectName("modelchip")
+        self.btn_model.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_model.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_model.clicked.connect(lambda _checked=False: self._show_model_menu())
+        self._chip_width = max(S(70), inner - 2 * S(8) - 4 * round_size - 5 * S(6) - S(6))
+        tools.addWidget(self.btn_model)
         self.level = QProgressBar()
         self.level.setRange(0, 100)
         self.level.setTextVisible(False)
@@ -1069,6 +1156,7 @@ class Companion(QWidget):
         self._refresh_attachments()
         self._render_chat()
         self._on_busy(self.chat.busy)
+        self._on_catalog()
 
     def _page_header(self, title: str) -> QHBoxLayout:
         S = self.S
@@ -1313,9 +1401,14 @@ class Companion(QWidget):
         menu.row("Mostrar a câmera", lambda value: setattr(self.engine, "show_preview", bool(value)), "camera",
                  checked=self.engine.show_preview, enabled=running)
         menu.separator()
-        menu.title("Claude")
+        menu.title("Chat")
         menu.row("Ler as respostas em voz alta", self._set_voice, "volume", checked=self.voice_on)
-        menu.row("Pausar o Claude", lambda _value: self._toggle_pause(), "pause",
+        menu.row("Usar skills", lambda value: self._set_chat_option("chat_skills", value), "spark",
+                 checked=s.chat_skills)
+        if self.chat.provider == "claude":
+            menu.row("MCPs da conta do Claude", lambda value: self._set_chat_option("chat_user_mcps", value), "plug",
+                     sub="Mais ferramentas, mais uso do plano", checked=s.chat_user_mcps)
+        menu.row("Pausar a IA", lambda _value: self._toggle_pause(), "pause",
                  _key(s.hotkey_pause_claude), checked=self.state.paused)
         menu.separator()
         menu.segments("Tamanho da interface", [(f"{round(value * 100)}%", value) for value in SCALES],
@@ -1324,6 +1417,15 @@ class Companion(QWidget):
         menu.row("Abrir com o Windows", self._set_autostart, "power", checked=shortcuts.exists("startup"))
         menu.row("Comandos e atalhos", self.show_commands, "help")
         return menu
+
+    def _set_chat_option(self, key: str, value: bool) -> None:
+        """Liga ou desliga uma opção do chat e reabre a conexão com o provedor, mantendo a conversa."""
+        setattr(self.settings, key, bool(value))
+        try:
+            save_settings({key: bool(value)})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
+        self.chat.reload()
 
     def _set_autostart(self, enabled: bool) -> None:
         """Liga ou desliga o atalho na pasta Inicializar do Windows (abre só o mascote, minimizado)."""
@@ -1352,6 +1454,111 @@ class Companion(QWidget):
     def _show_attach_menu(self) -> None:
         self._open_popover(self._attach_menu(), self.btn_attach, above=True)
 
+    # ------------------------------------------------- IA, modelo e skills ----
+    def _on_catalog(self) -> None:
+        """Mudou o provedor, a lista de modelos ou a escolha: atualiza o botão do compositor."""
+        chat = self.chat
+        model = chat.current_model()
+        name = (model.short or model.label) if model else chat.label
+        effort = chat.effort
+        if not effort and model is not None and model.default_effort in model.efforts:
+            effort = model.default_effort
+        parts = ([] if chat.provider == "claude" and model else [chat.label]) + ([name] if model else [])
+        if effort and model is not None and model.efforts:
+            parts.append(EFFORTS.get(effort, effort))
+        full = " · ".join(parts)
+        self.btn_model.ensurePolished()
+        self.btn_model.setText(self.btn_model.fontMetrics().elidedText(
+            full, Qt.TextElideMode.ElideRight, self._chip_width - self.S(16)))
+        detail = f"{chat.label}: {model.label}" if model else chat.label
+        self.tips.attach(self.btn_model, f"{detail}  ·  clique para trocar a IA, o modelo e a inteligência")
+        self._update_placeholder()
+
+    def _model_menu(self) -> Popover:
+        chat = self.chat
+        menu = Popover(self, self.k, self.S(300))
+        catalog = chat.catalog()
+        menu.title("IA")
+        for status in chat.provider_list():
+            current = status.id == chat.provider
+            sub = status.reason or (catalog.account if current else "")
+            menu.row(status.label, lambda provider=status.id: self._pick_provider(provider), sub=sub,
+                     enabled=status.available or current, selected=current)
+        menu.separator()
+        menu.title("Modelo")
+        chosen = chat.current_model()
+        if catalog.models:
+            menu.begin_list(self.S(210))
+            for model in sorted(catalog.models, key=lambda m: m.extra):  # versões antigas no fim
+                menu.row(model.label, lambda model_id=model.id: self.chat.set_model(model_id),
+                         sub=model.description, selected=chosen is not None and model.id == chosen.id)
+            menu.end_list()
+        else:
+            status = next((s for s in chat.provider_list() if s.id == chat.provider), None)
+            waiting = status.reason if status is not None and not status.available else "Procurando os modelos…"
+            menu.row(waiting or "Nenhum modelo encontrado", lambda: None, enabled=False)
+        efforts = chat.efforts()
+        if efforts:
+            current = chat.effort
+            if not current and chosen is not None and chosen.default_effort in efforts:
+                current = chosen.default_effort
+            options = [(EFFORTS.get(level, level), level) for level in efforts]
+            if not (chosen is not None and chosen.default_effort in efforts):
+                options.insert(0, (EFFORTS[""], ""))
+            menu.separator()
+            menu.segments("Inteligência", options, current, self.chat.set_effort)
+        menu.separator()
+        menu.row("Procurar de novo", self.chat.refresh, "refresh", sub="IAs instaladas e modelos disponíveis")
+        return menu
+
+    def _show_model_menu(self) -> None:
+        self._open_popover(self._model_menu(), self.btn_model, above=True)
+
+    def _pick_provider(self, provider: str) -> None:
+        if provider == self.chat.provider:
+            return
+        if self.chat.busy:
+            self._hint("Espere a resposta terminar para trocar a IA.")
+            return
+        if self.chat_data["messages"]:  # a memória da conversa fica na IA que a criou: a outra começa do zero
+            self._leave_chat()
+            self.chat_data = self.store.new()
+            self._stream_msg = None
+            self._render_chat()
+            self._show_page(PAGE_CHAT)
+        if self.chat.set_provider(provider):
+            self._hint(f"Agora quem responde é o {self.chat.label}.")
+
+    def _skills_menu(self) -> Popover:
+        menu = Popover(self, self.k, self.S(300))
+        skills = self.chat.skills()
+        if not skills:
+            menu.row("Nenhuma skill encontrada", lambda: None, "spark", enabled=False,
+                     sub="Ligue “Usar skills” em Ajustes" if not self.settings.chat_skills else
+                     f"O {self.chat.label} não tem skills instaladas")
+            return menu
+        if len(skills) > 8:
+            menu.filter_field("Procurar skill ou comando")
+        menu.begin_list(self.S(300))
+        for skill in sorted(skills, key=lambda item: (item.kind != "command", item.name.lower())):
+            description = " ".join(skill.description.split())
+            menu.row(f"/{skill.name}", lambda name=skill.name: self._use_skill(name),
+                     sub=description if len(description) <= 64 else description[:63] + "…")
+        menu.end_list()
+        return menu
+
+    def _show_skills_menu(self) -> None:
+        self._open_popover(self._skills_menu(), self.btn_skills, above=True)
+
+    def _use_skill(self, name: str) -> None:
+        """Põe a skill no começo da mensagem; o usuário completa o pedido e envia."""
+        draft = re.sub(r"^/[\w.:-]+\s*", "", self.input.toPlainText())
+        self.input.setPlainText(f"/{name} {draft}")
+        cursor = self.input.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.input.setTextCursor(cursor)
+        self.input.setFocus()
+
     def _mascot_menu(self) -> Popover:
         s = self.settings
         menu = Popover(self, self.k, self.S(220))
@@ -1363,7 +1570,7 @@ class Companion(QWidget):
         menu.separator()
         menu.row("Desligar os gestos" if self.engine.running else "Ligar os gestos", self._toggle_gestures, "hand",
                  _key(s.hotkey_toggle_gestures))
-        menu.row("Liberar o Claude" if self.state.paused else "Pausar o Claude", self._toggle_pause, "pause",
+        menu.row("Liberar a IA" if self.state.paused else "Pausar a IA", self._toggle_pause, "pause",
                  _key(s.hotkey_pause_claude))
         menu.row("Comandos e atalhos", self.show_commands, "help")
         menu.separator()
@@ -1594,7 +1801,8 @@ class Companion(QWidget):
             self._render_list()
             return
         self._leave_chat()
-        self.chat.reset(data.get("session_id"))  # o Claude retoma a conversa com a memória dela
+        # A IA que criou a conversa a retoma com a memória dela. Conversas antigas eram todas do Claude.
+        self.chat.reset(data.get("session_id"), data.get("provider") or "claude")
         self.chat_data = data
         self._stream_msg = None
         self._render_chat()
@@ -1613,6 +1821,7 @@ class Companion(QWidget):
 
     def _on_session(self, session_id: str) -> None:
         self.chat_data["session_id"] = session_id
+        self.chat_data["provider"] = self.chat.provider
         self._save()
 
     # --------------------------------------------------------------- chat ----
@@ -1743,7 +1952,7 @@ class Companion(QWidget):
         texts = {"listening": "Ouvindo… pode falar.", "speech": "Ouvindo… envio quando você parar.",
                  "transcribing": "Transcrevendo…"}
         self.input.setPlaceholderText(texts.get(
-            self._mic_state, "Diga o que fazer com o anexo…" if self._attachments else "Fale com o Claude…"))
+            self._mic_state, "Diga o que fazer com o anexo…" if self._attachments else f"Fale com o {self.chat.label}…"))
 
     def _remove_attachment(self, index: int) -> None:
         if 0 <= index < len(self._attachments):
@@ -2109,7 +2318,7 @@ class Companion(QWidget):
         self.camera_view.setVisible(running and st["show_preview"])
 
         if paused:
-            text = f"Claude pausado  ·  {_key(self.settings.hotkey_pause_claude)} libera"
+            text = f"IA pausada  ·  {_key(self.settings.hotkey_pause_claude)} libera"
         elif running:
             pose = POSE_PT.get(st["pose"], st["pose"]) if st["pose"] else "sem mão"
             text = f"{st['status']}  ·  {pose}"
@@ -2126,6 +2335,7 @@ class Companion(QWidget):
         if foreground and foreground != int(self.winId()):
             self._foreign_hwnd = foreground
 
+        self.btn_model.setVisible(self._mic_state == "idle" and not self.mic_hint.text())
         self.mascot.set_hand(st["fingers"] if running else None)
         self.mascot.set_light("red" if paused else (st["color"] if running else "gray"))
         now = time.monotonic()
@@ -2189,6 +2399,8 @@ class Companion(QWidget):
             self._note(f"O modelo de voz ({s.stt_model}) será baixado no primeiro uso. Pode levar alguns minutos.")
         self.transcriber.preload()
         QTimer.singleShot(1500, self.chat.warm_up)
+        # Atalhos criados por versões antigas abriam um terminal junto: são refeitos sem ninguém pedir.
+        threading.Thread(target=shortcuts.repair, name="shortcut-repair", daemon=True).start()
 
     def quit(self) -> None:
         if self._quitting:
@@ -2220,6 +2432,9 @@ def main() -> None:
     if sys.platform != "win32":
         print("O mascote só funciona no Windows.", file=sys.stderr)
         sys.exit(1)
+    if launch.owns_console():  # aberto por um atalho antigo: reabre sem a janela de terminal e sai
+        if launch.start(sys.argv[1:], cwd=os.getcwd()) is not None:
+            sys.exit(0)
     settings = load_settings()
     _prepare_process(settings.log_dir)
     if ipc.alive(settings.log_dir, max_age=0):  # já existe um mascote: pede para ele aparecer e sai
