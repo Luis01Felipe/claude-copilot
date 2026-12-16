@@ -30,7 +30,7 @@ from PySide6.QtGui import QEnterEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from claude_gesture_mcp import ipc  # noqa: E402
+from claude_gesture_mcp import ipc, shortcuts  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.companion import ClickFrame, Companion  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
@@ -130,6 +130,7 @@ def main() -> None:
     script = Script()
     mp.tasks.vision.HandLandmarker.create_from_options = staticmethod(lambda _options: script)
     settings = Settings(log_dir=TMP, tts_volume=0)
+    shortcuts.folder = lambda place: Path(TMP) / "atalhos" / place  # o teste não toca nas pastas reais do Windows
     chat = FakeChat()
     window = Companion(settings, chat=chat)
     window.camera = window.engine.camera = FakeCamera()
@@ -168,6 +169,14 @@ def main() -> None:
     check("chave do menu liga e desliga a voz sem fechar o menu",
           window.voice_on is (not voice) and next(r for r in menu.rows if "voz alta" in r.text).switch.on is (not voice))
     menu.trigger("Ler as respostas em voz alta")
+    menu.trigger("Abrir com o Windows")
+    link = shortcuts.link_path("startup")
+    check("a chave Abrir com o Windows cria o atalho de inicialização",
+          link.is_file() and str(link).startswith(TMP) and shortcuts.exists("startup"), str(link))
+    check("o menu de ajustes mostra a chave ligada",
+          next(r for r in window._settings_menu().rows if r.text == "Abrir com o Windows").checked is True)
+    menu.trigger("Abrir com o Windows")
+    check("desligar a chave apaga o atalho de inicialização", not link.exists())
     menu.open_at(window.btn_menu, align_right=True)
     pump(0.15)
     shot("0b-ajustes", menu)

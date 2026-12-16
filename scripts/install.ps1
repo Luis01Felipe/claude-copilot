@@ -4,8 +4,9 @@ Instala o Claude Copilot (pacote claude-gesture-mcp) nesta pasta.
 
 .DESCRIPTION
 Cria o ambiente Python do projeto com o uv, instala as dependências nas versões do uv.lock,
-baixa o modelo de voz e roda uma verificação rápida. No final mostra como registrar o
-servidor no app do Claude. Não altera nenhum arquivo fora da pasta do projeto.
+baixa o modelo de voz, roda uma verificação rápida e cria os atalhos do aplicativo no menu
+Iniciar e na área de trabalho. No final mostra como registrar o servidor no app do Claude.
+Fora da pasta do projeto, só os dois atalhos são criados (use -SemAtalhos para não criar).
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -15,7 +16,8 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -SemVoz
 #>
 param(
     [switch]$SemVoz,     # não baixa o modelo de voz agora (ele é baixado no primeiro uso do microfone)
-    [switch]$SemTestes   # não roda a verificação rápida no final
+    [switch]$SemTestes,  # não roda a verificação rápida no final
+    [switch]$SemAtalhos  # não cria os atalhos no menu Iniciar e na área de trabalho
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,9 +84,21 @@ if (-not $SemTestes) {
     }
 }
 
+$abrir = "com dois cliques em mascote.cmd"
+if (-not $SemAtalhos) {
+    Passo "Atalhos do aplicativo"
+    & $python -m claude_gesture_mcp.shortcuts install
+    if ($LASTEXITCODE -eq 0) {
+        $abrir = "pelo atalho Claude Copilot, no menu Iniciar ou na área de trabalho"
+    } else {
+        Write-Host "Não consegui criar os atalhos. O mascote abre normalmente por mascote.cmd." -ForegroundColor Yellow
+    }
+}
+
 Passo "Pronto"
 $pythonJson = $python.Replace("\", "\\")
-Write-Host "1. Abra o mascote com dois cliques em mascote.cmd."
+Write-Host "1. Abra o mascote $abrir."
+Write-Host "   Para ele abrir junto com o Windows: Ajustes do mascote > Abrir com o Windows."
 Write-Host ""
 Write-Host "2. Para o app do Claude usar as ferramentas, adicione esta entrada em mcpServers"
 Write-Host "   (Configurações > Desenvolvedor > Editar configuração) e reinicie o app:"

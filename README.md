@@ -55,9 +55,17 @@ cd claude-copilot
 .\instalar.cmd
 ```
 
-O instalador cria o ambiente em `.venv`, instala as dependências nas versões do `uv.lock`, baixa o modelo de voz e roda uma verificação rápida. Ele não altera nada fora da pasta do projeto. No final, mostra a entrada pronta para registrar o servidor no app do Claude.
+O instalador cria o ambiente em `.venv`, instala as dependências nas versões do `uv.lock`, baixa o modelo de voz e roda uma verificação rápida. Fora da pasta do projeto, ele cria só dois atalhos: um no menu Iniciar e um na área de trabalho. No final, mostra a entrada pronta para registrar o servidor no app do Claude.
 
-Depois, abra o mascote com dois cliques em `mascote.cmd`.
+Depois, abra o mascote pelo atalho **Claude Copilot**, no menu Iniciar ou na área de trabalho.
+
+Para ele abrir junto com o Windows, ligue **Ajustes > Abrir com o Windows** no mascote. Ele abre minimizado, só o bichinho.
+
+Para remover os atalhos:
+
+```powershell
+.venv\Scripts\python.exe -m claude_gesture_mcp.shortcuts remove
+```
 
 O passo a passo completo, com o registro no app do Claude e no Claude Code, está em [Instalação](https://github.com/Luis01Felipe/claude-copilot/wiki/Instalação).
 
@@ -122,6 +130,7 @@ src/claude_gesture_mcp/
   stt.py            microfone: fim de fala e transcrição com Whisper local
   annotate.py       marcar e comentar regiões da tela
   mascot.py, ui.py  desenho do mascote, tema e ícones
+  shortcuts.py      atalhos do Windows: menu Iniciar, área de trabalho e abrir com o Windows
   gesture_logic.py  gestos -> ações (lógica pura)
   gestures.py       câmera -> MediaPipe -> lógica -> mouse e eventos
   win32_input.py    mouse e teclado via SendInput
