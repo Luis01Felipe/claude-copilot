@@ -54,7 +54,7 @@ enviar mensagens, compras, encerrar processos).
 - O Windows não aceita entrada simulada em janelas de administrador, no UAC nem na tela de bloqueio.
 """
 
-mcp = MCPServer("claude-gesture", title="Claude Gesture (controle do PC)", instructions=INSTRUCTIONS, version="1.0.0")
+mcp = MCPServer("claude-gesture", title="Claude Gesture (controle do PC)", instructions=INSTRUCTIONS, version="1.0.1")
 
 
 class Runtime:

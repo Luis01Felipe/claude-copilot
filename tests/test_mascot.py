@@ -25,12 +25,14 @@ with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as _fh:
     json.dump({"log_dir": TMP}, _fh)
 
 import mediapipe as mp  # noqa: E402
-from PySide6.QtCore import QObject, Signal  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QEnterEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from claude_gesture_mcp import ipc  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
-from claude_gesture_mcp.companion import Companion  # noqa: E402
+from claude_gesture_mcp.companion import ClickFrame, Companion  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
 from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
@@ -104,9 +106,26 @@ def main() -> None:
             app.processEvents()
             time.sleep(0.01)
 
-    def shot(name: str) -> None:
+    def shot(name: str, widget=None) -> None:
         if shots:
-            window.grab().save(str(shots / f"{name}.png"))
+            (widget or window).grab().save(str(shots / f"{name}.png"))
+
+    def chat_rows() -> list:
+        column = window.list_column
+        widgets = [column.itemAt(i).widget() for i in range(column.count())]
+        return [w for w in widgets if isinstance(w, ClickFrame)]
+
+    class PressSpy(QObject):
+        """Conta os cliques que sobem até a janela (lá eles viravam arrasto)."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.count = 0
+
+        def eventFilter(self, watched, event) -> bool:
+            if watched is window and event.type() == QEvent.Type.MouseButtonPress:
+                self.count += 1
+            return False
 
     script = Script()
     mp.tasks.vision.HandLandmarker.create_from_options = staticmethod(lambda _options: script)
@@ -139,13 +158,60 @@ def main() -> None:
     check("conversa vazia mostra a tela de boas-vindas", window._empty is not None and window._empty.isVisible())
     check("enviar fica desligado sem texto", not window.btn_send.isEnabled())
     shot("0-vazio")
-    labels = [a.text() for a in window._settings_menu().actions() if a.text()]
+    menu = window._settings_menu()
+    labels = menu.labels()
     check("menu de ajustes reúne gestos, voz, pausa e tamanho",
           any("Gestos" in t for t in labels) and any("voz alta" in t for t in labels)
-          and any("Pausar" in t for t in labels) and any("Tamanho" in t for t in labels), str(labels))
-    labels = [a.text() for a in window._attach_menu().actions()]
+          and any("Pausar" in t for t in labels) and len(menu.segment_buttons) == 5, str(labels))
+    voice = window.voice_on
+    menu.trigger("Ler as respostas em voz alta")
+    check("chave do menu liga e desliga a voz sem fechar o menu",
+          window.voice_on is (not voice) and next(r for r in menu.rows if "voz alta" in r.text).switch.on is (not voice))
+    menu.trigger("Ler as respostas em voz alta")
+    menu.open_at(window.btn_menu, align_right=True)
+    pump(0.15)
+    shot("0b-ajustes", menu)
+    menu.close()
+    menu = window._attach_menu()
+    labels = menu.labels()
     check("botão + do compositor oferece marcar a tela e texto selecionado",
           len(labels) == 2 and "Marcar a tela" in labels[0] and "texto selecionado" in labels[1], str(labels))
+    menu.open_at(window.btn_attach, above=True)
+    pump(0.15)
+    shot("0c-anexar", menu)
+    menu.close()
+    pump(0.05)
+
+    # ------------------------------------------------- dicas e realce dos botões
+    window.tips.show_for(window.btn_mic)
+    pump(0.05)
+    check("passar o mouse no microfone mostra a dica com o atalho",
+          window.tips.window.isVisible() and window.tips.text.text() == "Falar"
+          and window.tips.keys.isVisible() and window.tips.keys.text() == "Ctrl+Alt+F10",
+          f"{window.tips.text.text()} | {window.tips.keys.text()}")
+    shot("0d-dica", window.tips.window)
+    window.tips.hide()
+    window.tips.DELAY_MS = 30
+    place = QPointF(5, 5)
+    QApplication.sendEvent(window.btn_new, QEnterEvent(place, place, place))
+    pump(0.15)
+    check("a dica aparece sozinha depois de um instante com o mouse parado no botão",
+          window.tips.window.isVisible() and window.tips.text.text() == "Nova conversa", window.tips.text.text())
+    QApplication.sendEvent(window.btn_new, QEvent(QEvent.Type.Leave))
+    pump(0.05)
+    check("a dica some quando o mouse sai do botão", not window.tips.window.isVisible())
+    normal = window.btn_attach.icon().cacheKey()
+    QApplication.sendEvent(window.btn_attach, QEnterEvent(place, place, place))
+    lit = window.btn_attach.icon().cacheKey()
+    QApplication.sendEvent(window.btn_attach, QEvent(QEvent.Type.Leave))
+    check("o ícone do botão acende com o mouse em cima e volta ao sair",
+          lit != normal and window.btn_attach.icon().cacheKey() != lit)
+    window.tips.hide()
+    drags: list[int] = []
+    window.header.drag_started.connect(lambda: drags.append(1))
+    QTest.mousePress(window.header, Qt.MouseButton.LeftButton, pos=window.title.geometry().center())
+    QTest.mouseRelease(window.header, Qt.MouseButton.LeftButton, pos=window.title.geometry().center())
+    check("arrastar pelo cabeçalho move a janela", drags == [1], str(drags))
 
     window.show_commands()
     pump(0.2)
@@ -303,8 +369,19 @@ def main() -> None:
     check("lista tem as duas conversas, a atual primeiro",
           [c["title"] for c in saved] == ["oi", "que horas são?"], str(saved))
     shot("7-conversas")
-    window._open_chat(first_id)
+    rows = chat_rows()
+    texts = [label.text() for label in window.pages.currentWidget().findChildren(QLabel)]
+    check("a lista agrupa por dia e marca a conversa aberta",
+          len(rows) == 2 and "HOJE" in texts and texts.count("aberta agora") == 1
+          and any("2 mensagens" in t for t in texts), str(texts))
+    old_row = next(row for row in rows if row.property("chat_id") == first_id)
+    spy = PressSpy()
+    window.installEventFilter(spy)
+    QTest.mouseClick(old_row, Qt.MouseButton.LeftButton, pos=QPoint(40, old_row.height() // 2))
+    window.removeEventFilter(spy)
     pump(0.2)
+    check("o clique numa conversa fica na linha, não sobe para a janela (onde virava arrasto)", spy.count == 0,
+          str(spy.count))
     log = window.transcript_text()
     check("abrir uma conversa antiga traz as mensagens de volta",
           window.pages.currentIndex() == 0 and "que horas são?" in log and "Resumo pronto." in log
@@ -320,9 +397,20 @@ def main() -> None:
           "e amanhã?" in json.dumps(window.store.load(first_id), ensure_ascii=False)
           and window.store.list()[0]["id"] == first_id)
     other = next(c["id"] for c in window.store.list() if c["id"] != first_id)
-    window._delete_chat(other)
+    window.btn_list.click()
+    pump(0.2)
+    trash = next(row for row in chat_rows() if row.property("chat_id") == other).delete_button
+    QTest.mouseClick(trash, Qt.MouseButton.LeftButton)
+    pump(0.1)
+    check("o primeiro clique na lixeira só pede confirmação",
+          trash.text() == "Apagar?" and trash.property("armed") == "true" and len(window.store.list()) == 2,
+          trash.text())
+    shot("7b-apagar")
+    QTest.mouseClick(trash, Qt.MouseButton.LeftButton)
     pump(0.1)
     check("apagar remove a conversa da lista", [c["id"] for c in window.store.list()] == [first_id])
+    check("depois de apagar, a lista mostra só a que sobrou",
+          [row.property("chat_id") for row in chat_rows()] == [first_id])
     window._new_chat()
     window.input.setPlainText("oi")
     window._send()
@@ -349,10 +437,26 @@ def main() -> None:
     window.input.clear()
     pump(0.3)
     width, height = window.panel.width(), window.panel.height()
-    window._on_grip(-80, -40)
-    pump(0.1)
+    spot = window.mascot.mapToGlobal(window.mascot.rect().bottomRight())
+    corner = window.panel.mapToGlobal(window.panel.rect().bottomRight())
+    window._on_grip(-5, -5)
+    pump(0.05)
+    frozen, seen, steady = window.geometry(), set(), True
+    for step in range(1, 17):
+        window._on_grip(-5 * step, -40 * step // 16)
+        pump(0.02)
+        seen.add(window.panel.width())
+        steady = steady and window.geometry() == frozen \
+            and window.mascot.mapToGlobal(window.mascot.rect().bottomRight()) == spot \
+            and window.panel.mapToGlobal(window.panel.rect().bottomRight()) == corner
+    check("durante o arrasto do canto a janela não muda e o mascote não sai do lugar", steady and len(seen) > 8,
+          f"{len(seen)} larguras, janela {window.geometry()} x {frozen}")
     window._on_grip_done()
     pump(0.3)
+    check("ao soltar, a janela volta a servir no conteúdo e o mascote continua no lugar",
+          window.size() == window.layout().sizeHint()
+          and window.mascot.mapToGlobal(window.mascot.rect().bottomRight()) == spot,
+          f"{window.size()} {window.layout().sizeHint()}")
     check("arrastar o canto muda o tamanho do painel",
           # numa tela baixa (como a do CI) a altura para no limite que cabe na tela
           (window.panel.width(), window.panel.height()) == (width + 80, min(height + 40, window._limits()[3]))
@@ -400,6 +504,21 @@ def main() -> None:
     script.hands = [hand(ROCK)]
     pump(1.2)
     check("indicador + mínimo abre o microfone", len(dictations) == 1, str(len(dictations)))
+    import threading as _threading
+
+    talking = _threading.Thread(target=time.sleep, args=(1.6,))
+    talking.start()
+    window.recorder._thread = talking  # microfone gravando
+    window._command_t = 0.0
+    script.hands = []
+    pump(0.3)
+    script.hands = [hand(ROCK)]
+    pump(1.1)
+    check("o mesmo gesto visto de novo durante a fala não corta a gravação", len(dictations) == 1,
+          str(len(dictations)))
+    talking.join()
+    script.hands = []
+    pump(0.2)
 
     # ----------------------------------------------------- canal com o servidor
     import claude_gesture_mcp.server as server

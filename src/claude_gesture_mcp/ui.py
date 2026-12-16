@@ -8,8 +8,11 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 BG = "#1F1E1D"  # painel
-SURFACE = "#262624"  # área da conversa
+SURFACE = "#262624"  # menus e cartões
 RAISED = "#30302E"  # compositor, balão do usuário
+HOVER = "#3A3936"  # botão sob o mouse, sobre o painel
+HOVER_RAISED = "#484642"  # botão sob o mouse, dentro do compositor
+PRESSED = "#55524D"
 BORDER = "#3D3B37"
 TEXT = "#ECE9E2"
 MUTED = "#A6A39A"
@@ -17,6 +20,7 @@ FAINT = "#77746C"
 ACCENT = "#D97757"
 ACCENT_HOVER = "#E58B6C"
 DANGER = "#D9534F"
+DANGER_HOVER = "#E66A66"
 OK = "#5FD38D"
 
 _TEMPLATE = f"""
@@ -26,31 +30,50 @@ _TEMPLATE = f"""
 #note {{ color: {MUTED}; font-size: 11px; }}
 #thinking {{ color: {MUTED}; font-size: 12px; }}
 #hello {{ color: {TEXT}; font-size: 19px; font-weight: 600; }}
+#pagetitle {{ color: {TEXT}; font-size: 15px; font-weight: 600; }}
 #hint {{ color: {FAINT}; font-size: 11px; }}
-#section {{ color: {MUTED}; font-size: 11px; font-weight: 600; }}
+#section {{ color: {FAINT}; font-size: 10px; font-weight: 600; }}
 
 QToolButton {{ color: {MUTED}; background: transparent; border: none; border-radius: 8px; padding: 5px; }}
-QToolButton:hover {{ background: {RAISED}; color: {TEXT}; }}
+QToolButton:hover {{ background: {HOVER}; color: {TEXT}; }}
+QToolButton:pressed {{ background: {PRESSED}; }}
 QToolButton:disabled {{ color: {FAINT}; }}
+QToolButton[active="true"] {{ background: {RAISED}; }}
+QToolButton[active="true"]:hover {{ background: {HOVER}; }}
 QToolButton::menu-indicator {{ image: none; }}
+#plus, #mic {{ border-radius: 15px; }}
+#plus {{ border: 1px solid {BORDER}; }}
+#plus:hover {{ background: {HOVER_RAISED}; border-color: {FAINT}; }}
+#plus[active="true"] {{ background: {HOVER_RAISED}; border-color: {FAINT}; }}
+#mic:hover {{ background: {HOVER_RAISED}; }}
+#plus:pressed, #mic:pressed {{ background: {PRESSED}; }}
+#mic[recording="true"] {{ background: {DANGER}; }}
+#mic[recording="true"]:hover {{ background: {DANGER_HOVER}; }}
 #send {{ background: {ACCENT}; border-radius: 15px; padding: 6px; }}
 #send:hover {{ background: {ACCENT_HOVER}; }}
+#send:pressed {{ background: {ACCENT}; }}
 #send:disabled {{ background: {BORDER}; }}
-#mic[recording="true"] {{ background: {DANGER}; }}
 #suggest {{ color: {TEXT}; background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px;
             padding: 7px 12px; font-size: 12px; text-align: left; }}
-#suggest:hover {{ background: {RAISED}; border-color: {FAINT}; }}
+#suggest:hover {{ background: {HOVER}; border-color: {FAINT}; }}
+#suggest:pressed {{ background: {PRESSED}; }}
+#newchat {{ color: {TEXT}; background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 11px;
+            padding: 8px 12px; font-size: 12px; font-weight: 600; text-align: left; }}
+#newchat:hover {{ background: {HOVER}; border-color: {ACCENT}; }}
+#newchat:pressed {{ background: {PRESSED}; }}
+#navbtn {{ color: {MUTED}; padding: 4px 10px 4px 5px; font-size: 12px; }}
+#navbtn:hover {{ background: {HOVER}; color: {TEXT}; }}
 #primary {{ background: {ACCENT}; color: #1B1815; font-weight: 600; padding: 6px 14px; border-radius: 9px;
             font-size: 12px; }}
 #primary:hover {{ background: {ACCENT_HOVER}; color: #1B1815; }}
 #ghost {{ color: {TEXT}; border: 1px solid {BORDER}; padding: 5px 12px; border-radius: 9px; font-size: 12px; }}
-#ghost:hover {{ background: {RAISED}; }}
+#ghost:hover {{ background: {HOVER}; border-color: {FAINT}; }}
 #attach {{ color: {TEXT}; background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 9px;
            padding: 3px 8px; font-size: 11px; }}
-#attach:hover {{ border-color: {DANGER}; }}
+#attach:hover {{ border-color: {DANGER}; background: {HOVER}; }}
 #tools {{ color: {MUTED}; background: transparent; border: none; font-size: 11px; text-align: left;
           padding: 3px 6px; border-radius: 7px; }}
-#tools:hover {{ background: {SURFACE}; color: {TEXT}; }}
+#tools:hover {{ background: {HOVER}; color: {TEXT}; }}
 #toolsbody {{ color: {FAINT}; font-size: 11px; padding-left: 10px; }}
 
 #chatview, #chatbody, #listbody {{ background: transparent; }}
@@ -63,33 +86,53 @@ QPlainTextEdit {{ background: transparent; color: {TEXT}; border: none; padding:
                   selection-background-color: {ACCENT}; }}
 #approval {{ background: #2B231D; border: 1px solid {ACCENT}; border-radius: 14px; }}
 #approval QLabel {{ color: {TEXT}; font-size: 12px; }}
-#chatitem {{ background: transparent; border-radius: 10px; }}
-#chatitem:hover {{ background: {SURFACE}; }}
-#chatitem[current="true"] {{ background: {RAISED}; }}
+
+#chatitem {{ background: transparent; border: 1px solid transparent; border-radius: 10px; }}
+#chatitem:hover {{ background: {HOVER}; }}
+#chatitem[current="true"] {{ background: {RAISED}; border-color: {BORDER}; }}
+#chatitem[current="true"]:hover {{ background: {HOVER}; }}
 #itemtitle {{ color: {TEXT}; font-size: 12px; }}
 #itemdate {{ color: {FAINT}; font-size: 10px; }}
+#itemnow {{ color: {ACCENT_HOVER}; font-size: 10px; font-weight: 600; }}
+#delete {{ color: {FAINT}; padding: 5px; font-size: 11px; }}
+#delete:hover {{ background: {PRESSED}; color: {TEXT}; }}
+#delete[armed="true"] {{ background: {DANGER}; color: #FFFFFF; padding: 4px 9px; font-weight: 600; }}
+#delete[armed="true"]:hover {{ background: {DANGER_HOVER}; }}
+
+#popover {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 13px; }}
+#poprow {{ background: transparent; border-radius: 8px; }}
+#poprow:hover {{ background: {HOVER}; }}
+#poprow[off="true"]:hover {{ background: transparent; }}
+#poptext {{ color: {TEXT}; font-size: 12px; }}
+#poptext[off="true"] {{ color: {FAINT}; }}
+#popsub {{ color: {MUTED}; font-size: 10px; }}
+#poptitle {{ color: {FAINT}; font-size: 10px; font-weight: 600; }}
+#popsep {{ background: {BORDER}; }}
+#keycap {{ color: {MUTED}; background: {RAISED}; border: 1px solid {BORDER}; border-radius: 4px;
+           padding: 1px 5px; font-size: 10px; }}
+#seg {{ color: {MUTED}; border: 1px solid {BORDER}; border-radius: 7px; padding: 3px 4px; font-size: 11px; }}
+#seg:hover {{ background: {HOVER}; color: {TEXT}; border-color: {FAINT}; }}
+#seg[current="true"] {{ background: {ACCENT}; color: #1B1815; border-color: {ACCENT}; font-weight: 600; }}
+#tip {{ background: #141413; border: 1px solid {BORDER}; border-radius: 8px; }}
+#tiptext {{ color: {TEXT}; font-size: 11px; }}
+
 QTextBrowser {{ background: transparent; color: {TEXT}; border: none; font-size: 12px;
                 selection-background-color: {ACCENT}; }}
 #balloon {{ background: {BG}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 13px;
             padding: 8px 11px; font-size: 12px; }}
 #camera {{ background: #000000; border-radius: 12px; }}
-#grip {{ background: transparent; }}
 QProgressBar {{ background: {BORDER}; border: none; border-radius: 2px; max-height: 4px; }}
 QProgressBar::chunk {{ background: {OK}; border-radius: 2px; }}
-QMenu {{ background: {SURFACE}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 10px; padding: 5px;
-         font-size: 12px; }}
-QMenu::item {{ padding: 6px 22px 6px 12px; border-radius: 6px; }}
-QMenu::item:selected {{ background: {RAISED}; }}
-QMenu::item:disabled {{ color: {FAINT}; }}
-QMenu::separator {{ height: 1px; background: {BORDER}; margin: 4px 8px; }}
-QMenu::indicator {{ width: 12px; height: 12px; margin-left: 6px; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px 0; }}
 QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 4px; min-height: 24px; }}
 QScrollBar::handle:vertical:hover {{ background: {FAINT}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-QToolTip {{ background: {SURFACE}; color: {TEXT}; border: 1px solid {BORDER}; padding: 4px 6px; font-size: 11px; }}
+QToolTip {{ background: #141413; color: {TEXT}; border: 1px solid {BORDER}; padding: 5px 8px; font-size: 11px; }}
 """
+
+ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
+         "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power")
 
 
 def stylesheet(scale: float) -> str:
@@ -165,21 +208,78 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
         p.drawEllipse(QPointF(12, 16.4), 0.6, 0.6)
     elif name == "back":
         _lines(p, (14.5, 6, 8.5, 12), (8.5, 12, 14.5, 18))
-    elif name == "grip":
-        _stroke(p, c, 1.4)
-        _lines(p, (5, 13, 13, 5), (5, 8.5, 8.5, 5))
+    elif name == "hand":
+        path = QPainterPath()
+        path.moveTo(7.5, 11.5)
+        path.lineTo(7.5, 15)
+        path.cubicTo(7.5, 20.5, 16.5, 20.5, 16.5, 15)
+        path.lineTo(16.5, 11.5)
+        p.drawPath(path)
+        _lines(p, (7.5, 11.5, 7.5, 7.5), (10.5, 11, 10.5, 4.5), (13.5, 11, 13.5, 4.5), (16.5, 11.5, 16.5, 7))
+    elif name == "cursor":
+        path = QPainterPath()
+        path.moveTo(6.5, 4.5)
+        path.lineTo(6.5, 18)
+        path.lineTo(10.2, 14.6)
+        path.lineTo(12.8, 20)
+        path.lineTo(15, 19)
+        path.lineTo(12.5, 13.8)
+        path.lineTo(17.5, 13.5)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "camera":
+        p.drawRoundedRect(QRectF(4, 7.5, 16, 11.5), 2.5, 2.5)
+        _lines(p, (9, 7.5, 10.3, 5), (10.3, 5, 13.7, 5), (13.7, 5, 15, 7.5))
+        p.drawEllipse(QPointF(12, 13.2), 3.1, 3.1)
+    elif name == "volume":
+        path = QPainterPath()
+        path.moveTo(4.5, 10)
+        path.lineTo(8, 10)
+        path.lineTo(12, 6)
+        path.lineTo(12, 18)
+        path.lineTo(8, 14)
+        path.lineTo(4.5, 14)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawArc(QRectF(10.5, 8, 6, 8), -55 * 16, 110 * 16)
+        p.drawArc(QRectF(10, 5, 10, 14), -50 * 16, 100 * 16)
+    elif name == "pause":
+        _stroke(p, c, 2.4)
+        _lines(p, (9, 6.5, 9, 17.5), (15, 6.5, 15, 17.5))
+    elif name == "chat":
+        path = QPainterPath()
+        path.moveTo(7, 5.5)
+        path.lineTo(17, 5.5)
+        path.quadTo(19.5, 5.5, 19.5, 8)
+        path.lineTo(19.5, 13.5)
+        path.quadTo(19.5, 16, 17, 16)
+        path.lineTo(11, 16)
+        path.lineTo(7.5, 19.5)
+        path.lineTo(7.5, 16)
+        path.lineTo(7, 16)
+        path.quadTo(4.5, 16, 4.5, 13.5)
+        path.lineTo(4.5, 8)
+        path.quadTo(4.5, 5.5, 7, 5.5)
+        p.drawPath(path)
+    elif name == "power":
+        p.drawArc(QRectF(5.5, 6.5, 13, 13), 125 * 16, 290 * 16)
+        _lines(p, (12, 4, 12, 11.5))
 
 
-def icon(name: str, color: str = MUTED, size: int = 18) -> QIcon:
+def pixmap(name: str, color: str = MUTED, size: int = 18) -> QPixmap:
     """Ícone de traço desenhado numa grade de 24x24."""
     screen = QGuiApplication.primaryScreen()
     ratio = max(2.0, screen.devicePixelRatio() if screen else 1.0)
-    pixmap = QPixmap(int(size * ratio), int(size * ratio))
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
+    result = QPixmap(int(size * ratio), int(size * ratio))
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(size * ratio / 24, size * ratio / 24)
     _draw(painter, name, QColor(color))
     painter.end()
-    pixmap.setDevicePixelRatio(ratio)
-    return QIcon(pixmap)
+    result.setDevicePixelRatio(ratio)
+    return result
+
+
+def icon(name: str, color: str = MUTED, size: int = 18) -> QIcon:
+    return QIcon(pixmap(name, color, size))
