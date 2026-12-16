@@ -47,19 +47,20 @@ from PySide6.QtGui import (  # noqa: E402
     QShortcut,
 )
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser, QToolButton,
-    QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QSizePolicy, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import screen as screen_mod  # noqa: E402
 from . import shortcuts, stt, system, ui, win32_input  # noqa: E402
-from .annotate import AnnotationOverlay, build_message  # noqa: E402
+from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
 from .config import Settings, load_settings, save_settings  # noqa: E402
+from .gesture_logic import FingerMenu, HandMarker  # noqa: E402
 from .gestures import POSE_PT, GestureEngine, GestureError  # noqa: E402
 from .mascot import MascotWidget  # noqa: E402
+from .providers.base import STEP_LIMIT, mascot_context  # noqa: E402
 from .safety import ControlState, HotkeyListener, beep  # noqa: E402
 from .speech import Speaker, SpeechError  # noqa: E402
 
@@ -67,10 +68,14 @@ NAME = "Gesto"
 MIC_SETTINGS = "ms-settings:privacy-microphone"
 SCALES = (0.85, 1.0, 1.15, 1.3, 1.5)
 PAGE_CHAT, PAGE_INFO, PAGE_LIST = 0, 1, 2
+CONTINUE_LINK = "gesto:continuar"  # link do aviso de pausa no limite de passos
+CONTINUE_TEXT = "Continue de onde você parou."
+GESTURE_LIST = 9  # quantas conversas ou skills o menu de gestos oferece (três partes de três)
+GESTURE_MENU_IDLE = 12.0  # segundos sem nenhuma escolha até o menu de gestos fechar sozinho
+PICTURES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
 DARK = "#1B1815"  # traço sobre o botão coral
-# Níveis de inteligência, do jeito curto que cabe nos botões do menu.
-EFFORTS = {"": "Auto", "off": "Deslig.", "on": "Ligada", "none": "Nenhuma", "minimal": "Mín.", "low": "Baixa",
-           "medium": "Média", "high": "Alta", "xhigh": "Extra", "max": "Máx."}
+EFFORTS = {"": "Automática", "off": "Desligada", "on": "Ligada", "none": "Nenhuma", "minimal": "Mínima",
+           "low": "Baixa", "medium": "Média", "high": "Alta", "xhigh": "Extra", "max": "Máxima"}
 
 
 def _key(combo: str) -> str:
@@ -92,6 +97,116 @@ def _force_foreground(hwnd: int) -> None:
     finally:
         if attached:
             user32.AttachThreadInput(ours, theirs, False)
+
+
+def _cloak(hwnd: int, hidden: bool) -> None:
+    """Esconde ou mostra a janela no compositor do Windows, sem mexer nela: nada pisca na barra de
+    tarefas, o foco não muda e, se as duas chamadas caem no mesmo quadro, ninguém vê diferença."""
+    try:
+        value = ctypes.c_int(1 if hidden else 0)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd), 13, ctypes.byref(value), ctypes.sizeof(value))  # 13 = DWMWA_CLOAK
+    except (AttributeError, OSError):
+        pass
+
+
+class _BitmapHeader(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("width", ctypes.c_int32), ("height", ctypes.c_int32),
+                ("planes", ctypes.c_uint16), ("bits", ctypes.c_uint16), ("compression", ctypes.c_uint32),
+                ("image_size", ctypes.c_uint32), ("x_ppm", ctypes.c_int32), ("y_ppm", ctypes.c_int32),
+                ("colors", ctypes.c_uint32), ("important", ctypes.c_uint32)]
+
+
+class _Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _Rect(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Onde a janela está na tela, em pixels de verdade: (esquerda, topo, direita, base)."""
+    rect = _Rect()
+    try:
+        if not ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+            return None
+    except (AttributeError, OSError):
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def _present(hwnd: int, image: QImage, x: int, y: int) -> bool:
+    """Troca posição, tamanho e imagem de uma janela translúcida numa chamada só (UpdateLayeredWindow).
+
+    O Windows aplica as três coisas juntas: não existe quadro com a janela já no lugar novo e a imagem
+    antiga, que é o que aparece quando se muda a geometria e se redesenha depois.
+    """
+    image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    width, height = image.width(), image.height()
+    if width <= 0 or height <= 0 or image.bytesPerLine() != width * 4:
+        return False
+    try:
+        gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
+    except AttributeError:
+        return False
+    handle = ctypes.c_void_p
+    gdi.CreateCompatibleDC.restype, gdi.CreateCompatibleDC.argtypes = handle, [handle]
+    gdi.CreateDIBSection.restype = handle
+    gdi.CreateDIBSection.argtypes = [handle, ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(handle), handle, ctypes.c_uint32]
+    gdi.SelectObject.restype, gdi.SelectObject.argtypes = handle, [handle, handle]
+    gdi.DeleteObject.argtypes, gdi.DeleteDC.argtypes = [handle], [handle]
+    user.UpdateLayeredWindow.restype = ctypes.c_int
+    user.UpdateLayeredWindow.argtypes = [handle, handle, ctypes.c_void_p, ctypes.c_void_p, handle, ctypes.c_void_p,
+                                         ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+    dc = gdi.CreateCompatibleDC(None)
+    if not dc:
+        return False
+    bitmap = previous = None
+    try:
+        header = _BitmapHeader(ctypes.sizeof(_BitmapHeader), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)  # de cima para baixo
+        bits = handle()
+        bitmap = gdi.CreateDIBSection(dc, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
+        if not bitmap or not bits.value:
+            return False
+        ctypes.memmove(bits.value, bytes(image.constBits()), width * height * 4)
+        previous = gdi.SelectObject(dc, bitmap)
+        size, origin, target = _Point(width, height), _Point(0, 0), _Point(x, y)
+        blend = (ctypes.c_ubyte * 4)(0, 0, 255, 1)  # AC_SRC_OVER, opacidade total, AC_SRC_ALPHA
+        if not user.UpdateLayeredWindow(hwnd, None, ctypes.byref(target), ctypes.byref(size), dc,
+                                        ctypes.byref(origin), 0, ctypes.byref(blend), 2):  # 2 = ULW_ALPHA
+            return False
+        # O Windows não avisa a janela desta mudança. Sem o aviso o Qt segue com a geometria antiga e,
+        # no desenho seguinte, devolve a janela para lá. WM_MOVE e WM_SIZE fazem o Qt reler a posição.
+        user.SendMessageW.restype = ctypes.c_ssize_t
+        user.SendMessageW.argtypes = [handle, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        user.SendMessageW(hwnd, 0x0003, 0, ((y & 0xFFFF) << 16) | (x & 0xFFFF))  # WM_MOVE
+        user.SendMessageW(hwnd, 0x0005, 0, ((height & 0xFFFF) << 16) | (width & 0xFFFF))  # WM_SIZE, SIZE_RESTORED
+        return True
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return False
+    finally:
+        if previous:
+            gdi.SelectObject(dc, previous)
+        if bitmap:
+            gdi.DeleteObject(bitmap)
+        gdi.DeleteDC(dc)
+
+
+def _monitor_at(x: int, y: int, monitors: list[dict]) -> dict | None:
+    """O monitor, na numeração de `screenshot`, que contém o ponto (em pixels reais)."""
+    for monitor in monitors:
+        if (not monitor["all"] and monitor["left"] <= x < monitor["left"] + monitor["width"]
+                and monitor["top"] <= y < monitor["top"] + monitor["height"]):
+            return monitor
+    return None
+
+
+def _own_window(hwnd: int) -> bool:
+    """A janela é deste processo (o mascote, um menu dele, a marcação da tela)?"""
+    pid = ctypes.c_ulong(0)
+    ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value == os.getpid()
 
 
 def _modifiers_down() -> bool:
@@ -127,13 +242,58 @@ def _font(pixels: int, bold: bool = False) -> QFont:
 def _fit(label: QLabel, width: int) -> None:
     """Largura fixa e a altura que o texto pede nessa largura: nada se sobrepõe nem muda de lugar."""
     label.ensurePolished()
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+    # heightForWidth nunca devolve menos que a altura mínima em vigor: sem zerá-la, cada chamada
+    # somaria a folga à altura anterior e o texto andaria de lugar enquanto a resposta é escrita.
+    label.setMinimumHeight(0)
     label.setFixedWidth(width)
     label.setFixedHeight(max(14, label.heightForWidth(width) + 2))
+    # O tamanho já está decidido. Sem isto, o layout refaz a conta da altura de cada texto toda vez que
+    # o painel muda de tamanho, e uma conversa longa deixa o arrasto do canto lento.
+    policy = label.sizePolicy()
+    policy.setHeightForWidth(False)
+    label.setSizePolicy(policy)
 
 
 def _repolish(widget: QWidget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
+
+
+class ElideLabel(QLabel):
+    """Uma linha só, na largura que o layout der: o que não cabe termina em reticências."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(1)
+        self.set_full(text)
+
+    def full(self) -> str:
+        return self._full
+
+    def set_full(self, text: str, tip: bool = False) -> None:
+        if tip:
+            self.setToolTip(text)
+        if text != self._full:
+            self._full = text
+            self._elide()
+
+    def sizeHint(self) -> QSize:
+        self.ensurePolished()
+        return QSize(1, self.fontMetrics().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        self.ensurePolished()
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(1, self.width())))
 
 
 class InputEdit(QPlainTextEdit):
@@ -142,9 +302,11 @@ class InputEdit(QPlainTextEdit):
     submitted = Signal()
     escaped = Signal()
     focus_changed = Signal(bool)
+    image_pasted = Signal(QImage)  # uma imagem colada ou solta no campo: vira anexo
 
     def __init__(self, pixels: int) -> None:
         super().__init__()
+        self.intercept = None  # quem está por cima do campo (a lista do "/") vê as teclas primeiro
         self.setFont(_font(pixels))
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -164,6 +326,8 @@ class InputEdit(QPlainTextEdit):
         self._grow()
 
     def keyPressEvent(self, event) -> None:
+        if self.intercept is not None and self.intercept(event):
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         ):
@@ -173,6 +337,35 @@ class InputEdit(QPlainTextEdit):
             self.escaped.emit()
             return
         super().keyPressEvent(event)
+
+    @staticmethod
+    def _pictures(source) -> list[QImage]:
+        """As imagens que vêm na área de transferência ou no arrasto: um print, ou arquivos de imagem."""
+        if source.hasImage():
+            image = source.imageData()
+            if isinstance(image, QPixmap):
+                image = image.toImage()
+            return [image] if isinstance(image, QImage) and not image.isNull() else []
+        found = []
+        for url in source.urls() if source.hasUrls() else []:
+            path = url.toLocalFile()
+            if path.lower().endswith(PICTURES):
+                image = QImage(path)
+                if not image.isNull():
+                    found.append(image)
+        return found
+
+    def canInsertFromMimeData(self, source) -> bool:
+        return bool(self._pictures(source)) or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:
+        # Um print colado com Ctrl+V vira anexo. Sem isto o campo, que é só de texto, o descartava calado.
+        pictures = self._pictures(source)
+        if not pictures:
+            super().insertFromMimeData(source)
+            return
+        for image in pictures:
+            self.image_pasted.emit(image)
 
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
@@ -202,6 +395,20 @@ class ClickFrame(QFrame):
         down, self._down = self._down, False
         if down and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
             self.clicked.emit()
+        event.accept()
+
+
+class Composer(QFrame):
+    """Caixa da mensagem: um clique em qualquer ponto dela leva o cursor ao campo de texto."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.field: QWidget | None = None
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def mousePressEvent(self, event) -> None:
+        if self.field is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.field.setFocus()
         event.accept()
 
 
@@ -259,7 +466,6 @@ class HoverTips(QObject):
         self.window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         outer = QHBoxLayout(self.window)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         frame = QFrame()
         frame.setObjectName("tip")
         outer.addWidget(frame)
@@ -311,9 +517,14 @@ class HoverTips(QObject):
             keys = widget.property("tip_keys") or ""
             self.keys.setText(keys)
             self.keys.setVisible(bool(keys))
-            self.window.layout().activate()
-            self.window.adjustSize()
-            size = self.window.sizeHint()
+            # O layout de fora só sabe do texto novo depois que o de dentro é refeito. Lido antes disso,
+            # o tamanho era o da dica anterior e a dica aparecia deslocada para o lado.
+            self._row.invalidate()
+            self._row.activate()
+            outer = self.window.layout()
+            outer.invalidate()
+            size = outer.sizeHint()
+            self.window.setFixedSize(size)
             top = widget.mapToGlobal(QPoint(widget.width() // 2, 0))
             gap = round(7 * self.k)
             area = (QGuiApplication.screenAt(top) or QGuiApplication.primaryScreen()).availableGeometry()
@@ -366,6 +577,7 @@ class Popover(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.k = scale
         self.rows: list[ClickFrame] = []
+        self.back: ClickFrame | None = None
         self.field: QLineEdit | None = None
         self._list: tuple[QScrollArea, QWidget, int] | None = None
         self.closed = lambda: None
@@ -384,10 +596,29 @@ class Popover(QWidget):
         return round(value * self.k)
 
     def title(self, text: str) -> None:
-        label = QLabel(text.upper())
+        label = QLabel(text)
         label.setObjectName("poptitle")
         label.setContentsMargins(self.S(8), self.S(6), self.S(8), self.S(3))
         self.box.addWidget(label)
+
+    def header(self, text: str, back) -> None:
+        """Topo de uma lista aberta a partir de outra: o clique volta para a anterior."""
+        S = self.S
+        head = ClickFrame()
+        head.setObjectName("poprow")
+        line = QHBoxLayout(head)
+        line.setContentsMargins(S(5), S(6), S(8), S(6))
+        line.setSpacing(S(5))
+        arrow = QLabel()
+        arrow.setPixmap(ui.pixmap("back", ui.MUTED, S(14)))
+        arrow.setFixedSize(S(14), S(14))
+        label = QLabel(text)
+        label.setObjectName("pophead")
+        line.addWidget(arrow)
+        line.addWidget(label, 1)
+        head.clicked.connect(lambda: (self.close(), back()))
+        self.back = head
+        self.box.addWidget(head)
 
     def separator(self) -> None:
         line = QFrame()
@@ -452,16 +683,19 @@ class Popover(QWidget):
 
     def row(self, text: str, slot, icon: str | None = None, keys: str = "", sub: str = "",
             checked: bool | None = None, enabled: bool = True, keep_open: bool | None = None,
-            selected: bool | None = None) -> ClickFrame:
+            selected: bool | None = None, value: str = "", opens: bool = False, find: str = "") -> ClickFrame:
         """Uma linha. Com ``checked`` vira chave: ``slot`` recebe o novo valor e o menu continua aberto.
 
-        Com ``selected`` é uma opção entre várias: a escolhida ganha a marca à direita.
+        Com ``selected`` é uma opção entre várias: a escolhida ganha a marca à direita. ``value`` é a
+        escolha em vigor, mostrada à direita; ``opens`` põe a seta de quem abre outra lista. ``find``
+        são palavras a mais para a busca, que não aparecem na linha.
         """
         S = self.S
         row = ClickFrame()
         row.setObjectName("poprow")
         row.text = text
-        row.search = f"{text} {sub}".lower()
+        row.value = value
+        row.search = f"{text} {sub} {find}".lower()
         row.checked = checked
         row.selected = selected
         row.setProperty("off", "false" if enabled else "true")
@@ -491,6 +725,16 @@ class Popover(QWidget):
             cap.setObjectName("keycap")
             line.addSpacing(S(10))
             line.addWidget(cap, 0, Qt.AlignmentFlag.AlignVCenter)
+        if value:
+            chosen = QLabel(value)
+            chosen.setObjectName("popvalue")
+            line.addSpacing(S(14))
+            line.addWidget(chosen, 0, Qt.AlignmentFlag.AlignVCenter)
+        if opens:
+            arrow = QLabel()
+            arrow.setPixmap(ui.pixmap("forward", ui.FAINT, S(13)))
+            arrow.setFixedSize(S(13), S(13))
+            line.addWidget(arrow, 0, Qt.AlignmentFlag.AlignVCenter)
         row.switch = None
         if checked is not None:
             row.switch = Switch(checked, self.k, enabled)
@@ -586,6 +830,248 @@ class Popover(QWidget):
         self._place(point.x() - size.width(), point.y() - size.height(), size)
 
 
+class GestureRow(QFrame):
+    """Uma opção do menu de gestos: o número que a escolhe, o nome e o valor atual."""
+
+    clicked = Signal()
+
+    def __init__(self, number: int, label: str, value: str, enabled: bool, scale: float) -> None:
+        super().__init__()
+        S = lambda v: round(v * scale)  # noqa: E731
+        self.enabled = enabled
+        self._progress: float | None = None  # None: não é a opção que a mão pede agora
+        self._radius = S(8)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(S(7), S(6), S(9), S(6))
+        row.setSpacing(S(9))
+        badge = QLabel(str(number))
+        badge.setObjectName("gmbadge")
+        badge.setProperty("off", "false" if enabled else "true")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setFixedSize(S(22), S(22))
+        row.addWidget(badge)
+        text = QLabel(label if len(label) <= 34 else label[:33] + "…")
+        text.setObjectName("poptext")
+        text.setProperty("off", "false" if enabled else "true")
+        row.addWidget(text, 1)
+        self.value = QLabel(value if len(value) <= 22 else value[:21] + "…")
+        self.value.setObjectName("popvalue")
+        self.value.setVisible(bool(value))
+        row.addWidget(self.value)
+
+    def set_progress(self, progress: float | None) -> None:
+        if progress != self._progress:
+            self._progress = progress
+            self.update()
+
+    def paintEvent(self, _event) -> None:  # a linha enche enquanto o gesto é segurado
+        if self._progress is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), self._radius, self._radius)
+        painter.setClipPath(path)
+        painter.fillRect(self.rect(), QColor(ui.HOVER))
+        fill = QColor(ui.ACCENT)
+        fill.setAlpha(110)
+        painter.fillRect(QRect(0, 0, round(self.width() * self._progress), self.height()), fill)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        if self.enabled and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+
+class GestureMenu(QWidget):
+    """O menu de gestos: até quatro opções numeradas, escolhidas pelo número de dedos.
+
+    A janela não pega o foco: não fecha quando o usuário clica em outro lugar e não tira o teclado
+    do programa que ele está usando. As linhas também aceitam o clique do mouse.
+    """
+
+    picked = Signal(object)  # o número da opção, ou "back"
+
+    def __init__(self, owner: QWidget, scale: float) -> None:
+        super().__init__(owner, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.k = scale
+        self.rows: dict[int, GestureRow] = {}
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame = QFrame()
+        frame.setObjectName("popover")
+        frame.setFixedWidth(self.S(292))
+        outer.addWidget(frame)
+        self.box = QVBoxLayout(frame)
+        self.box.setContentsMargins(self.S(7), self.S(8), self.S(7), self.S(8))
+        self.box.setSpacing(self.S(2))
+        head = QHBoxLayout()
+        head.setContentsMargins(self.S(7), 0, self.S(9), self.S(4))
+        self.heading = QLabel()
+        self.heading.setObjectName("pophead")
+        head.addWidget(self.heading, 1)
+        self.part = QLabel()
+        self.part.setObjectName("gmnote")
+        head.addWidget(self.part)
+        self.box.addLayout(head)
+        self.column = QVBoxLayout()
+        self.column.setSpacing(self.S(2))
+        self.box.addLayout(self.column)
+        self.foot = QLabel()
+        self.foot.setObjectName("gmnote")
+        self.foot.setContentsMargins(self.S(7), self.S(5), self.S(7), 0)
+        self.box.addWidget(self.foot)
+
+    def S(self, value: float) -> int:
+        return round(value * self.k)
+
+    def set_page(self, title: str, part: str, rows: list[tuple[int, str, str, bool]], back: str) -> None:
+        """Mostra uma página: ``rows`` são (número, nome, valor, pode escolher); ``back`` diz o que o
+        polegar para baixo faz ("volta" ou "fecha")."""
+        self.heading.setText(title)
+        self.part.setText(part)
+        while self.column.count():
+            _discard(self.column.takeAt(0).widget())
+        self.rows = {}
+        for number, label, value, enabled in rows:
+            row = GestureRow(number, label, value, enabled, self.k)
+            row.clicked.connect(lambda number=number: self.picked.emit(number))
+            self.column.addWidget(row)
+            self.rows[number] = row
+        self.foot.setText(f"Dedos escolhem. Polegar para baixo {back}.")
+        self.highlight(None, 0.0)
+        self.adjustSize()
+
+    def highlight(self, candidate, progress: float) -> None:
+        """Mostra o que a mão está pedindo agora (um número ou "back") e quanto já foi segurado."""
+        for number, row in self.rows.items():
+            row.set_progress(progress if number == candidate and row.enabled else None)
+        current = "true" if candidate == "back" else "false"
+        if self.foot.property("current") != current:
+            self.foot.setProperty("current", current)
+            self.foot.style().unpolish(self.foot)
+            self.foot.style().polish(self.foot)
+
+    def labels(self) -> list[str]:
+        return [row.findChild(QLabel, "poptext").text() for _number, row in sorted(self.rows.items())]
+
+    def place(self, anchor: QRect, area: QRect) -> None:
+        """Fica ao lado da janela do mascote: à esquerda, ou à direita se não couber, sem sair da tela."""
+        self.adjustSize()
+        size, gap = self.sizeHint(), self.S(8)
+        x = anchor.left() - size.width() - gap
+        if x < area.left():
+            x = anchor.right() + gap
+        x = max(area.left(), min(x, area.right() - size.width()))
+        y = max(area.top(), min(anchor.bottom() - size.height(), area.bottom() - size.height()))
+        self.move(x, y)
+
+
+class SlashMenu(QFrame):
+    """Skills e comandos que combinam com o "/" digitado. Fica sobre a conversa, logo acima do campo,
+    e não tira o foco dele: as setas, o Enter e o Esc chegam aqui pelo próprio campo."""
+
+    picked = Signal(str)
+    VISIBLE = 6
+
+    def __init__(self, parent: QWidget, scale: float) -> None:
+        super().__init__(parent)
+        self.k = scale
+        self.setObjectName("popover")
+        self.names: list[str] = []
+        self.rows: list[ClickFrame] = []
+        self.index = 0
+        pad = round(5 * scale)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(pad, pad, pad, pad)
+        self.area = QScrollArea()
+        self.area.setObjectName("poplist")
+        self.area.setWidgetResizable(True)
+        self.area.setFrameShape(QFrame.Shape.NoFrame)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.area.verticalScrollBar().setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.area.viewport().setAutoFillBackground(False)
+        holder = QWidget()
+        holder.setObjectName("poplistbody")
+        self.column = QVBoxLayout(holder)
+        self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(round(1 * scale))
+        self.column.addStretch(1)
+        self.area.setWidget(holder)
+        outer.addWidget(self.area)
+        self.hide()
+
+    def set_items(self, items: list[tuple[str, str]]) -> None:
+        """``items`` são pares (nome, descrição), na ordem em que aparecem."""
+        names = [name for name, _description in items]
+        if names == self.names:
+            return
+        S = lambda value: round(value * self.k)  # noqa: E731
+        while self.column.count() > 1:
+            _discard(self.column.takeAt(0).widget())
+        self.names, self.rows = names, []
+        for position, (name, description) in enumerate(items):
+            row = ClickFrame()
+            row.setObjectName("slashrow")
+            line = QHBoxLayout(row)
+            line.setContentsMargins(S(8), S(6), S(8), S(6))
+            line.setSpacing(S(10))
+            label = QLabel(f"/{name}")
+            label.setObjectName("poptext")
+            detail = ElideLabel(description)
+            detail.setObjectName("popsub")
+            line.addWidget(label)
+            line.addWidget(detail, 1)
+            row.clicked.connect(lambda name=name: self.picked.emit(name))
+            row.installEventFilter(self)
+            self.column.insertWidget(position, row)
+            self.rows.append(row)
+        self.index = -1
+        self.select(0)
+
+    def fit_height(self) -> int:
+        """A altura que mostra até ``VISIBLE`` linhas inteiras."""
+        if not self.rows:
+            return 0
+        self.area.widget().ensurePolished()  # as letras só têm o tamanho do tema depois disto
+        shown = min(self.VISIBLE, len(self.rows))
+        inside = shown * self.rows[0].sizeHint().height() + (shown - 1) * self.column.spacing()
+        self.area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded if len(self.rows) > shown else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        margins = self.layout().contentsMargins()
+        return inside + margins.top() + margins.bottom()
+
+    def current(self) -> str:
+        return self.names[self.index] if 0 <= self.index < len(self.names) else ""
+
+    def select(self, index: int) -> None:
+        if not self.rows:
+            return
+        index %= len(self.rows)
+        if index == self.index:
+            return
+        for position in (self.index, index):
+            if 0 <= position < len(self.rows):
+                self.rows[position].setProperty("current", "true" if position == index else "false")
+                _repolish(self.rows[position])
+        self.index = index
+        self.area.ensureWidgetVisible(self.rows[index], 0, 0)
+
+    def step(self, delta: int) -> None:
+        self.select(self.index + delta)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.HoverMove and watched in self.rows:
+            self.select(self.rows.index(watched))  # o mouse só escolhe quando se mexe, não quando a lista rola
+        return False
+
+
 class ResizeGrip(QWidget):
     """Canto superior esquerdo do painel: arrastar muda o tamanho."""
 
@@ -634,6 +1120,7 @@ class ClaudeText(QLabel):
             Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.LinksAccessibleByMouse
         )
         self.setOpenExternalLinks(True)
+        self.setCursor(Qt.CursorShape.IBeamCursor)  # o QLabel não troca o cursor sozinho sobre texto selecionável
         self._width = width
         self.raw = ""
         self.set_text(text)
@@ -642,6 +1129,10 @@ class ClaudeText(QLabel):
         self.raw = text
         self.setText(text or "…")
         _fit(self, self._width)
+
+    def set_width(self, width: int) -> None:
+        self._width = width
+        _fit(self, width)
 
 
 class ToolGroup(QWidget):
@@ -667,6 +1158,7 @@ class ToolGroup(QWidget):
         self.body.setWordWrap(True)
         self.body.setTextFormat(Qt.TextFormat.PlainText)
         self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body.setCursor(Qt.CursorShape.IBeamCursor)
         self.body.hide()
         box.addWidget(self.head)
         box.addWidget(self.body)
@@ -680,6 +1172,11 @@ class ToolGroup(QWidget):
 
     def add(self, text: str) -> None:
         self.items.append(text)
+        self._update()
+
+    def set_width(self, width: int) -> None:
+        self._width = width
+        self.head.setFixedWidth(width)
         self._update()
 
     def _flip(self) -> None:
@@ -724,12 +1221,13 @@ class ChatView(QScrollArea):
         self.column.addWidget(self.thinking)
         self.column.addStretch(1)
         self.setWidget(self.body)
+        self._refits: list = []  # um por item: recebe a largura nova quando o painel muda de tamanho
         self._stick = True
         bar = self.verticalScrollBar()
         bar.valueChanged.connect(lambda value: setattr(self, "_stick", value >= bar.maximum() - 4))
         bar.rangeChanged.connect(lambda _low, high: self._stick and bar.setValue(high))
 
-    def _add(self, widget: QWidget, side: str = "left") -> None:
+    def _add(self, widget: QWidget, side: str = "left", refit=None) -> None:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         if side == "right":
@@ -738,23 +1236,43 @@ class ChatView(QScrollArea):
         if side == "left":
             row.addStretch(1)
         self.column.insertLayout(self.column.count() - 2, row)
+        if refit is not None:
+            self._refits.append(refit)
         self._stick = True
 
+    def set_content_width(self, width: int) -> None:
+        """O painel mudou de largura: cada item se ajusta, sem remontar a conversa."""
+        if width == self.content_width:
+            return
+        self.content_width = width
+        for refit in self._refits:
+            refit(width)
+
     def add_user(self, text: str, attachments: list[str], image: QImage | None) -> None:
-        limit = int(self.content_width * 0.84)
+        share = 0.84  # o balão do usuário ocupa no máximo esta parte da largura
         if image is not None and not image.isNull():
             picture = QLabel()
-            pixmap = QPixmap.fromImage(image).scaledToWidth(
-                min(limit, image.width()), Qt.TransformationMode.SmoothTransformation)
-            picture.setPixmap(pixmap)
-            picture.setFixedSize(pixmap.size())
-            self._add(picture, "right")
+            source = QPixmap.fromImage(image)
+
+            def fit_picture(width: int) -> None:
+                pixmap = source.scaledToWidth(
+                    min(int(width * share), source.width()), Qt.TransformationMode.SmoothTransformation)
+                picture.setPixmap(pixmap)
+                picture.setFixedSize(pixmap.size())
+
+            fit_picture(self.content_width)
+            self._add(picture, "right", fit_picture)
         for label in attachments:
             chip = QLabel()
             chip.setObjectName("note")
             chip.ensurePolished()
-            chip.setText(chip.fontMetrics().elidedText(f"📎 {label}", Qt.TextElideMode.ElideRight, limit))
-            self._add(chip, "right")
+
+            def fit_chip(width: int, chip=chip, label=label) -> None:
+                chip.setText(chip.fontMetrics().elidedText(
+                    f"📎 {label}", Qt.TextElideMode.ElideRight, int(width * share)))
+
+            fit_chip(self.content_width)
+            self._add(chip, "right", fit_chip)
         if text:
             bubble = QFrame()
             bubble.setObjectName("user")
@@ -766,20 +1284,26 @@ class ChatView(QScrollArea):
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            natural = label.fontMetrics().boundingRect(
-                0, 0, limit - 2 * pad, 10000, int(Qt.TextFlag.TextWordWrap), text).width()
-            _fit(label, max(12, min(limit - 2 * pad, natural + 6)))
+            label.setCursor(Qt.CursorShape.IBeamCursor)
+
+            def fit_bubble(width: int) -> None:
+                room = int(width * share) - 2 * pad
+                natural = label.fontMetrics().boundingRect(
+                    0, 0, room, 10000, int(Qt.TextFlag.TextWordWrap), text).width()
+                _fit(label, max(12, min(room, natural + 6)))
+
+            fit_bubble(self.content_width)
             box.addWidget(label)
-            self._add(bubble, "right")
+            self._add(bubble, "right", fit_bubble)
 
     def add_claude(self, text: str) -> ClaudeText:
         widget = ClaudeText(text, self.content_width, round(13 * self.k))
-        self._add(widget)
+        self._add(widget, refit=widget.set_width)
         return widget
 
     def add_tools(self, items: list[str]) -> ToolGroup:
         widget = ToolGroup(items, self.content_width, self.k)
-        self._add(widget)
+        self._add(widget, refit=widget.set_width)
         return widget
 
     def add_note(self, text: str, rich: bool = False) -> None:
@@ -789,16 +1313,17 @@ class ChatView(QScrollArea):
         label.setWordWrap(True)
         label.linkActivated.connect(self.link_clicked.emit)
         _fit(label, self.content_width)
-        self._add(label)
+        self._add(label, refit=lambda width: _fit(label, width))
 
-    def add_widget(self, widget: QWidget) -> None:
-        self._add(widget)
+    def add_widget(self, widget: QWidget, refit=None) -> None:
+        self._add(widget, refit=refit)
 
     def set_thinking(self, text: str | None) -> None:
         self.thinking.setText(text or "")
         self.thinking.setVisible(bool(text))
 
     def clear(self) -> None:
+        self._refits = []
         while self.column.count() > 2:
             row = self.column.takeAt(0).layout()
             _clear_layout(row)
@@ -848,9 +1373,29 @@ class Companion(QWidget):
         self._happy_until = 0.0
         self._last_event = 0
         self._command_t = 0.0
+        self._capturing = False  # captura de tela pelo gesto em andamento
+        self._marker: HandMarker | None = None  # marcação da tela comandada pelas mãos
+        self._hand_frame = -1  # último quadro da câmera já entregue à marcação
+        self._mark_dictation = False  # o microfone está ditando o comentário de uma marcação
+        self._step_limited = False  # a IA parou no limite de passos e espera um "continue"
+        self._gmenu: GestureMenu | None = None  # menu de gestos aberto
+        self._finger = FingerMenu()
+        self._menu_path: list[list] = []  # páginas abertas, da raiz à atual: [nome, parte]
+        self._menu_slots: dict = {}  # número mostrado -> opção
+        self._menu_seen: float | None = None  # última vez em que a mão pediu alguma opção
+        self._hand_timer = QTimer(self)
+        self._hand_timer.setInterval(33)
+        self._hand_timer.timeout.connect(self._hand_tick)
         self._last_prompt: str | None = None
-        self._foreign_hwnd = 0
+        self._foreign_hwnd = 0  # a última janela em primeiro plano que não é do mascote
+        self._spoken = False  # o texto no campo veio do microfone
+        self._where: dict = {}  # monitor em que o mascote está, para a IA se situar
+        self._where_rect: tuple | None = None
+        self._where_t = 0.0
         self._grip_start: tuple[int, int] | None = None
+        self._reflow_due = False
+        self._slash_closed = False  # o usuário fechou a lista do "/" com Esc: ela só volta num "/" novo
+        self._typing = False  # o cursor está no campo de texto
         self._quitting = False
 
         self.setWindowTitle(f"Claude Gesture - {NAME}")
@@ -863,8 +1408,11 @@ class Companion(QWidget):
         self._frozen: QSize | None = None  # tamanho fixo da janela enquanto o painel é redimensionado
         self._syncing = False
         self._hold = False
+        self._mascot_spot: QPoint | None = None  # do canto de baixo, à direita, da janela até o mascote
         self.tips = HoverTips(self)
-        QVBoxLayout(self)
+        # Sem isto o Qt cresce a janela sozinho (para baixo e para a direita) quando o conteúdo não cabe,
+        # antes de ela ir para o lugar certo: por um instante ela some. Só _sync_geometry muda o tamanho.
+        QVBoxLayout(self).setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self._build()
 
         self.ui_request.connect(self._on_ui_request)
@@ -936,7 +1484,7 @@ class Companion(QWidget):
         min_w, min_h, max_w, max_h = self._limits()
         self.panel_w = max(min_w, min(max_w, S(s.mascot_panel_width)))
         self.panel_h = max(min_h, min(max_h, S(s.mascot_panel_height)))
-        inner = self.panel_w - 2 * S(14)
+        inner = self._measure()
 
         root = self.layout()
         root.setContentsMargins(S(16), S(14), S(16), S(6))
@@ -946,11 +1494,6 @@ class Companion(QWidget):
         self.panel = QFrame()
         self.panel.setObjectName("panel")
         self.panel.setFixedSize(self.panel_w, self.panel_h)
-        shadow = QGraphicsDropShadowEffect(self.panel)
-        shadow.setBlurRadius(30)
-        shadow.setOffset(0, 5)
-        shadow.setColor(QColor(0, 0, 0, 130))
-        self.panel.setGraphicsEffect(shadow)
         box = QVBoxLayout(self.panel)
         box.setContentsMargins(S(14), S(10), S(14), S(12))
         box.setSpacing(S(8))
@@ -966,9 +1509,9 @@ class Companion(QWidget):
         titles = QVBoxLayout()
         titles.setContentsMargins(S(4), 0, 0, 0)
         titles.setSpacing(0)
-        self.title = QLabel(NAME)
+        self.title = ElideLabel(NAME)
         self.title.setObjectName("title")
-        self.status = QLabel("")
+        self.status = ElideLabel("")
         self.status.setObjectName("status")
         titles.addWidget(self.title)
         titles.addWidget(self.status)
@@ -981,11 +1524,9 @@ class Companion(QWidget):
                                            keys=_key(s.hotkey_mascot)))
         header.addWidget(self._icon_button("close", "Fechar o mascote", self.quit))
         box.addWidget(self.header)
-        self._title_width = inner - 5 * S(30) - S(8)
 
         self.camera_view = QLabel()
         self.camera_view.setObjectName("camera")
-        self.camera_size = (inner, min(S(180), inner * 9 // 16))
         self.camera_view.setFixedSize(*self.camera_size)
         self.camera_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.camera_view.hide()
@@ -1023,8 +1564,8 @@ class Companion(QWidget):
         self.approval.hide()
         chat_box.addWidget(self.approval)
 
-        # ---- compositor: anexos, texto e, embaixo, anexar à esquerda, microfone e enviar à direita
-        self.composer = QFrame()
+        # ---- compositor: anexos, texto e, embaixo, o + à esquerda; modelo, microfone e enviar à direita
+        self.composer = Composer()
         self.composer.setObjectName("composer")
         composer_box = QVBoxLayout(self.composer)
         composer_box.setContentsMargins(S(8), S(9), S(8), S(8))
@@ -1037,10 +1578,15 @@ class Companion(QWidget):
         self.attach_row.hide()
         composer_box.addWidget(self.attach_row)
         self.input = InputEdit(S(13))
+        self._typing = False
+        self.input.intercept = self._slash_key
         self.input.submitted.connect(self._send)
+        self.input.image_pasted.connect(self.attach_image)
         self.input.escaped.connect(lambda: self._set_panel(False))
         self.input.textChanged.connect(self._update_send)
+        self.input.textChanged.connect(self._update_slash)
         self.input.focus_changed.connect(self._composer_focus)
+        self.composer.field = self.input
         field = QHBoxLayout()
         field.setContentsMargins(S(5), 0, 0, 0)
         field.addWidget(self.input)
@@ -1048,30 +1594,29 @@ class Companion(QWidget):
         tools = QHBoxLayout()
         tools.setSpacing(S(6))
         round_size = 2 * S(15)  # o dobro do raio do estilo: fica redondo em qualquer escala
-        self.btn_attach = self._icon_button("plus", "Anexar", self._show_attach_menu, 16)
+        self.btn_attach = self._icon_button("plus", "Anexar e usar skills", self._show_attach_menu, 16)
         self.btn_attach.setObjectName("plus")
         self.btn_attach.setFixedSize(round_size, round_size)
         tools.addWidget(self.btn_attach)
-        self.btn_skills = self._icon_button("spark", "Skills e comandos", self._show_skills_menu, 16)
-        self.btn_skills.setObjectName("skills")
-        self.btn_skills.setFixedSize(round_size, round_size)
-        tools.addWidget(self.btn_skills)
-        self.btn_model = QToolButton()
-        self.btn_model.setObjectName("modelchip")
-        self.btn_model.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_model.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_model.clicked.connect(lambda _checked=False: self._show_model_menu())
-        self._chip_width = max(S(70), inner - 2 * S(8) - 4 * round_size - 5 * S(6) - S(6))
-        tools.addWidget(self.btn_model)
         self.level = QProgressBar()
         self.level.setRange(0, 100)
         self.level.setTextVisible(False)
         self.level.setFixedSize(S(80), S(4))
         self.level.hide()
         tools.addWidget(self.level)
-        self.mic_hint = QLabel("")
+        self.mic_hint = ElideLabel("")
         self.mic_hint.setObjectName("hint")
         tools.addWidget(self.mic_hint, 1)
+        self.btn_model = QToolButton()
+        self.btn_model.setObjectName("modelchip")
+        self.btn_model.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_model.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_model.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_model.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # a seta fica depois do nome
+        self.btn_model.setIcon(ui.icon("down", ui.FAINT, S(11)))
+        self.btn_model.setIconSize(QSize(S(11), S(11)))
+        self.btn_model.clicked.connect(lambda _checked=False: self._show_model_menu())
+        tools.addWidget(self.btn_model)
         self.btn_mic = self._icon_button("mic", "Falar", lambda: self.start_dictation(), 18,
                                          keys=_key(s.hotkey_mic))
         self.btn_mic.setObjectName("mic")
@@ -1125,8 +1670,9 @@ class Companion(QWidget):
         scroll.setWidget(holder)
         list_box.addWidget(scroll, 1)
         self.pages.addWidget(list_page)
-        self._list_width = inner - S(12)
 
+        self.slash = SlashMenu(self.panel, self.k)
+        self.slash.picked.connect(self._use_skill)
         self.grip = ResizeGrip(self.panel, S(18))
         self.grip.move(0, 0)
         self.tips.attach(self.grip, "Arraste para mudar o tamanho do painel")
@@ -1207,8 +1753,8 @@ class Companion(QWidget):
 
     def _info_html(self) -> str:
         s = self.settings
-        commands = {"mic": "liga o microfone", "chat": "abre o chat", "mascot": "mostra ou minimiza o mascote",
-                    "annotate": "marca a tela"}
+        commands = {"mic": "Liga o microfone.", "chat": "Abre o chat.", "mascot": "Mostra ou minimiza o mascote.",
+                    "annotate": "Abre a marcação da tela.", "capture": "Captura a tela e anexa ao chat."}
 
         def rows(pairs) -> str:
             return "".join(
@@ -1217,7 +1763,7 @@ class Companion(QWidget):
             )
 
         poses = [
-            (POSE_PT.get(pose, pose).capitalize(), commands.get(command, command))
+            (f"{POSE_PT.get(pose, pose).capitalize()}, segurando meio segundo", commands.get(command, command))
             for pose, command in s.mascot_gesture_commands.items()
         ]
         sections = [
@@ -1229,6 +1775,10 @@ class Companion(QWidget):
                 (_key(s.hotkey_annotate), "<b>Marca a tela</b>: arraste sobre o que interessa, comente e envie."),
                 (_key(s.hotkey_selection), "Anexa o <b>texto selecionado</b> em qualquer programa."),
                 ("Enter / Shift+Enter", "Envia a mensagem / quebra a linha."),
+                ("/", "Lista as <b>skills</b> e os comandos. As setas escolhem e o Enter confirma. "
+                      "A mesma lista abre no botão +."),
+                ("Ctrl+V", "Com um print ou uma imagem copiada, <b>anexa a imagem</b> à mensagem. "
+                           "Também dá para arrastar um arquivo de imagem para o campo."),
             ]),
             ("Janela", [
                 (_key(s.hotkey_mascot), "Mostra ou minimiza o mascote."),
@@ -1240,15 +1790,24 @@ class Companion(QWidget):
                 (_key(s.hotkey_toggle_gestures), "Liga ou desliga os gestos."),
                 (_key(s.hotkey_pause_claude), "Pausa ou libera o controle do Claude."),
             ]),
-            ("Gestos do mouse", [
-                ("Mão aberta", "Move o cursor com o indicador."),
-                ("Médio + polegar", "Clique esquerdo."),
-                ("Anelar + polegar", "Clique direito."),
-                ("Punho fechado", "Segura e arrasta. Abra a mão para soltar."),
-                ("Pinça (indicador + polegar)", "Rola: aproxime ou afaste a mão da câmera."),
-                ("Polegar para o lado, mão fechada", "Troca o botão do punho (esquerdo / meio)."),
-            ]),
-            ("Gestos de comando (segure meio segundo)", poses or [("—", "Nenhum configurado.")]),
+            ("Gestos do copiloto", [
+                ("Moldura com as duas mãos", "Faça um L com cada mão, como quem enquadra uma foto, e segure "
+                                             "meio segundo. Abre a <b>marcação da tela</b> em que o mascote "
+                                             "está."),
+                ("Moldura, com a marcação aberta", "A moldura vira um retângulo na tela. Mova as mãos para "
+                                                   "levá-lo, afaste-as para aumentá-lo e <b>segure parada</b> "
+                                                   "para fixar a marcação."),
+                ("Gesto do microfone, na marcação", "<b>Dita o comentário</b> da última marcação."),
+                ("Joinha, na marcação", "<b>Envia</b> as marcações ao chat. Sem nenhuma, envia a tela inteira."),
+                ("Polegar para baixo, na marcação", "<b>Desfaz</b> a última marcação. Sem nenhuma, fecha."),
+                ("Passar a mão aberta para um lado", "Leva o mascote para a <b>tela desse lado</b>. Com uma "
+                                                     "tela só, ele vai para o canto desse lado."),
+                ("Mão aberta parada", "Segure a mão aberta, sem mexer, por quase um segundo. Abre o <b>menu de "
+                                      "gestos</b>: parar ou pausar a IA, nova conversa, modelo, permissões, "
+                                      "conversas, skills e ajustes."),
+                ("Dedos, com o menu aberto", "Mostre <b>1, 2, 3 ou 4 dedos</b> para escolher a opção com esse "
+                                             "número. <b>Polegar para baixo</b> volta ou fecha."),
+            ] + poses),
             ("Responder ao Claude com a mão", [
                 ("Joinha", "Sim / permitir."),
                 ("Polegar para baixo", "Não / negar."),
@@ -1259,10 +1818,13 @@ class Companion(QWidget):
                                   "e processos, pesquisar na web."),
                 ("Com a sua aprovação", "Comandos que alteram algo, editar arquivos, clicar, digitar, usar a "
                                         "área de transferência e a webcam, abrir e encerrar programas."),
+                ("Modo automático", "No botão do modelo, em <b>Permissões</b>. A IA age sem perguntar a cada "
+                                    "passo. O que é arriscado é barrado ou ainda pede a sua confirmação. "
+                                    f"{_key(s.hotkey_pause_claude)} pausa na hora."),
             ]),
         ]
         body = "".join(
-            f"<p style='margin:12px 0 4px 0; color:{ui.MUTED}'><b>{title.upper()}</b></p><table>{rows(pairs)}</table>"
+            f"<p style='margin:12px 0 4px 0; color:{ui.MUTED}'><b>{title}</b></p><table>{rows(pairs)}</table>"
             for title, pairs in sections
         )
         return (
@@ -1278,24 +1840,115 @@ class Companion(QWidget):
         self._anchor = QPoint(area.right() - 2, area.bottom() - 4)
         self._sync_geometry()
 
+    def _measure(self) -> int:
+        """As medidas que dependem da largura do painel. Devolve a largura útil, sem as margens."""
+        S = self.S
+        inner = self.panel_w - 2 * S(14)
+        self.camera_size = (inner, min(S(180), inner * 9 // 16))
+        self._chip_width = max(S(70), inner - S(160))  # o que sobra depois do +, do microfone e do enviar
+        return inner
+
+    def _reflow(self) -> None:
+        """O painel mudou de tamanho: textos, câmera e botões se ajustam sem remontar nada."""
+        self._reflow_due = False
+        inner = self._measure()
+        self.camera_view.setFixedSize(*self.camera_size)
+        self.view.set_content_width(inner - self.S(20))
+        self._on_catalog()
+        self.panel.layout().activate()
+        self._place_slash()
+        self.update()  # a sombra acompanha o painel
+
+    def paintEvent(self, _event) -> None:
+        """A sombra do painel, desenhada direto na janela. Um efeito gráfico no painel faria cada realce
+        de botão e cada letra digitada redesenharem o painel inteiro."""
+        if not self.panel.isVisible():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        rect = QRectF(self.panel.geometry()).translated(0, self.S(4))
+        radius, spread = self.S(18), max(4, self.S(13))
+        for step in range(spread, 0, -1):  # camadas finas, da mais larga à mais justa: a soma dá o esfumado
+            painter.setBrush(QColor(0, 0, 0, round(2 + 9 * (1 - step / spread) ** 2)))
+            painter.drawRoundedRect(rect.adjusted(-step, -step, step, step), radius + step, radius + step)
+
     def _sync_geometry(self) -> None:
         """Ajusta a janela ao conteúdo num passo só (posição e tamanho juntos), com o canto inferior
         direito parado: tudo o que cresce, cresce para cima e para a esquerda, e o mascote não se mexe."""
-        if self._hold or self._anchor is None:
+        if self._hold or self._anchor is None or self._syncing:
             return
         layout = self.layout()
         layout.activate()
-        size = self._frozen or layout.sizeHint()
+        content = layout.sizeHint()
+        size = self._frozen or content
         rect = QRect(self._anchor.x() - size.width(), self._anchor.y() - size.height(), size.width(), size.height())
-        if rect == self.geometry():
+        old = self.geometry()
+        if rect == old:
+            self._note_mascot_spot()
             return
+        visible = self.isVisible()
+        hwnd = int(self.winId()) if visible else 0
         self._syncing = True
+        cloaked = False
         try:
+            # O Windows move a janela na hora, ainda com o desenho antigo, e o novo chega depois: sem
+            # cuidado, por um quadro o mascote aparece fora do lugar ou some. Com o canto parado, a janela
+            # vai para a geometria nova já com a imagem certa, numa chamada só. Se isso não der (o canto
+            # mudou, ou o Windows recusou), ela fica escondida até o desenho novo chegar.
+            if visible and rect.bottomRight() == old.bottomRight() and self._swap(hwnd, old, rect, content):
+                pass
+            elif visible:
+                try:
+                    ctypes.windll.dwmapi.DwmFlush()
+                except (AttributeError, OSError):
+                    pass
+                _cloak(hwnd, True)
+                cloaked = True
             self.setGeometry(rect)
+            if visible:
+                self.repaint()  # desenha já no tamanho novo
         finally:
             self._syncing = False
-        if self.isVisible():
-            self.repaint()  # desenha já no tamanho novo, sem um quadro com o conteúdo antigo fora do lugar
+            if cloaked:
+                _cloak(hwnd, False)
+        self._note_mascot_spot()
+
+    def _note_mascot_spot(self) -> None:
+        """Guarda onde o mascote fica em relação ao canto parado, enquanto o conteúdo está bem arrumado."""
+        hint = self.layout().sizeHint()
+        if hint.width() <= self.width() and hint.height() <= self.height():
+            corner = self.mascot.mapTo(self, QPoint(0, 0))
+            self._mascot_spot = QPoint(self.width() - corner.x(), self.height() - corner.y())
+
+    def _swap(self, hwnd: int, old: QRect, rect: QRect, content: QSize) -> bool:
+        """Leva a janela de ``old`` a ``rect`` (mesmo canto de baixo, à direita) sem quadro errado no meio.
+
+        Se o conteúdo novo cabe na janela atual, ele já está arrumado nela, encostado no canto: a imagem
+        nova é esse desenho, recortado ou com folga transparente. Se não cabe (o painel acabou de abrir),
+        a imagem de passagem é só o mascote no lugar dele; o resto chega no desenho seguinte.
+        """
+        native = _window_rect(hwnd)
+        if native is None:
+            return False
+        ratio = self.devicePixelRatioF()
+        width, height = max(1, round(rect.width() * ratio)), max(1, round(rect.height() * ratio))
+        if content.width() <= old.width() and content.height() <= old.height():
+            shot = self.grab().toImage()
+            left, top = width - shot.width(), height - shot.height()
+        elif self._mascot_spot is not None:
+            shot = self.mascot.grab().toImage()
+            left = width - round(self._mascot_spot.x() * ratio)
+            top = height - round(self._mascot_spot.y() * ratio)
+        else:
+            return False
+        shot.setDevicePixelRatio(1.0)
+        frame = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+        frame.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(frame)
+        painter.drawImage(left, top, shot)
+        painter.end()
+        return _present(hwnd, frame, native[2] - width, native[3] - height)
 
     def event(self, event) -> bool:
         result = super().event(event)
@@ -1335,20 +1988,26 @@ class Companion(QWidget):
             # só o painel muda dentro dela. Assim o mascote não sai do lugar nem treme.
             hint = self.layout().sizeHint()
             self._frozen = QSize(hint.width() - self.panel_w + max_w, hint.height() - self.panel_h + max_h)
-            effect = self.panel.graphicsEffect()
-            if effect is not None:
-                effect.setEnabled(False)  # a sombra é cara de redesenhar a cada movimento
             self._sync_geometry()
-        self.panel_w = max(min_w, min(max_w, self._grip_start[0] - dx))
-        self.panel_h = max(min_h, min(max_h, self._grip_start[1] - dy))
+        size = (max(min_w, min(max_w, self._grip_start[0] - dx)), max(min_h, min(max_h, self._grip_start[1] - dy)))
+        if size == (self.panel_w, self.panel_h):
+            return
+        self.panel_w, self.panel_h = size
         self.panel.setFixedSize(self.panel_w, self.panel_h)
+        if not self._reflow_due:  # vários movimentos do mouse entre dois quadros viram um ajuste só
+            self._reflow_due = True
+            QTimer.singleShot(0, self._reflow)
 
     def _on_grip_done(self) -> None:
+        if self._grip_start is None:
+            return
         self._grip_start = None
         self.settings.mascot_panel_width = round(self.panel_w / self.k)
         self.settings.mascot_panel_height = round(self.panel_h / self.k)
         self._save_ui()
-        QTimer.singleShot(0, self._rebuild)  # os textos se ajustam à nova largura e a janela volta a servir
+        self._reflow()
+        self._frozen = None  # a janela volta a ter o tamanho do conteúdo, de uma vez
+        self._sync_geometry()
 
     def set_scale(self, scale: float) -> None:
         scale = max(0.8, min(1.6, round(scale, 2)))
@@ -1396,10 +2055,10 @@ class Companion(QWidget):
         menu.title("Gestos")
         menu.row("Gestos pela webcam", lambda _value: self._toggle_gestures(), "hand",
                  _key(s.hotkey_toggle_gestures), checked=running, keep_open=False)
-        menu.row("Gestos movem o mouse", lambda value: self.engine.set_control(value), "cursor",
-                 checked=self.engine.control_enabled, enabled=running)
         menu.row("Mostrar a câmera", lambda value: setattr(self.engine, "show_preview", bool(value)), "camera",
                  checked=self.engine.show_preview, enabled=running)
+        menu.row("Menu pela mão aberta", self._set_gesture_menu, "menu", checked=s.mascot_gesture_menu,
+                 enabled=running)
         menu.separator()
         menu.title("Chat")
         menu.row("Ler as respostas em voz alta", self._set_voice, "volume", checked=self.voice_on)
@@ -1444,81 +2103,145 @@ class Companion(QWidget):
 
     def _attach_menu(self) -> Popover:
         s = self.settings
-        menu = Popover(self, self.k, self.S(250))
-        menu.row("Marcar a tela", self.start_annotation, "mark", _key(s.hotkey_annotate),
-                 "Arraste sobre o que interessa e comente")
-        menu.row("Usar o texto selecionado", self.use_selection, "text", _key(s.hotkey_selection),
-                 "Do programa que você estava usando")
+        menu = Popover(self, self.k, self.S(236))
+        menu.row("Marcar a tela", self.start_annotation, "mark", _key(s.hotkey_annotate))
+        menu.row("Usar o texto selecionado", self.use_selection, "text", _key(s.hotkey_selection))
+        menu.separator()
+        menu.row("Skills", self._show_skills_menu, "spark", opens=True)
         return menu
 
     def _show_attach_menu(self) -> None:
         self._open_popover(self._attach_menu(), self.btn_attach, above=True)
 
     # ------------------------------------------------- IA, modelo e skills ----
+    def _effort_now(self) -> str:
+        """O nível de inteligência em vigor: o escolhido ou, sem escolha, o padrão do modelo."""
+        chat = self.chat
+        model = chat.current_model()
+        if not chat.effort and model is not None and model.default_effort in model.efforts:
+            return model.default_effort
+        return chat.effort
+
     def _on_catalog(self) -> None:
         """Mudou o provedor, a lista de modelos ou a escolha: atualiza o botão do compositor."""
         chat = self.chat
         model = chat.current_model()
         name = (model.short or model.label) if model else chat.label
-        effort = chat.effort
-        if not effort and model is not None and model.default_effort in model.efforts:
-            effort = model.default_effort
+        effort = self._effort_now()
         parts = ([] if chat.provider == "claude" and model else [chat.label]) + ([name] if model else [])
         if effort and model is not None and model.efforts:
             parts.append(EFFORTS.get(effort, effort))
+        if chat.auto:
+            parts.append("Auto")  # quem olha o campo de texto vê que a IA está agindo sem perguntar
         full = " · ".join(parts)
+        if self.btn_model.property("auto") != ("true" if chat.auto else "false"):
+            self.btn_model.setProperty("auto", "true" if chat.auto else "false")
+            _repolish(self.btn_model)
         self.btn_model.ensurePolished()
         self.btn_model.setText(self.btn_model.fontMetrics().elidedText(
-            full, Qt.TextElideMode.ElideRight, self._chip_width - self.S(16)))
+            full, Qt.TextElideMode.ElideRight, self._chip_width - self.S(30)))
         detail = f"{chat.label}: {model.label}" if model else chat.label
-        self.tips.attach(self.btn_model, f"{detail}  ·  clique para trocar a IA, o modelo e a inteligência")
+        if chat.auto:
+            detail += ", no modo automático"
+        self.tips.attach(self.btn_model,
+                         f"{detail}. Clique para trocar o modelo, a inteligência, as permissões ou a IA")
         self._update_placeholder()
 
-    def _model_menu(self) -> Popover:
+    def _model_menu(self, page: str = "models") -> Popover:
+        """O menu do modelo, uma lista curta por vez: modelos (com a inteligência, as permissões e a IA
+        no fim), ``more`` (versões antigas), ``effort`` (níveis de inteligência), ``permission`` (perguntar
+        antes ou modo automático) e ``provider`` (as IAs)."""
         chat = self.chat
-        menu = Popover(self, self.k, self.S(300))
         catalog = chat.catalog()
-        menu.title("IA")
-        for status in chat.provider_list():
-            current = status.id == chat.provider
-            sub = status.reason or (catalog.account if current else "")
-            menu.row(status.label, lambda provider=status.id: self._pick_provider(provider), sub=sub,
-                     enabled=status.available or current, selected=current)
-        menu.separator()
-        menu.title("Modelo")
         chosen = chat.current_model()
-        if catalog.models:
-            menu.begin_list(self.S(210))
-            for model in sorted(catalog.models, key=lambda m: m.extra):  # versões antigas no fim
-                menu.row(model.label, lambda model_id=model.id: self.chat.set_model(model_id),
-                         sub=model.description, selected=chosen is not None and model.id == chosen.id)
+        menu = Popover(self, self.k, self.S(216))
+        menu.page = page
+        home = self._show_model_menu
+
+        def model_row(model) -> None:
+            row = menu.row(model.label, lambda model_id=model.id: self.chat.set_model(model_id),
+                           selected=chosen is not None and model.id == chosen.id, find=model.description)
+            if model.description:
+                self.tips.attach(row, model.description)
+
+        if page == "more":
+            menu.header("Mais modelos", home)
+            menu.begin_list(self.S(230))
+            for model in catalog.models:
+                if model.extra:
+                    model_row(model)
             menu.end_list()
+            return menu
+        if page == "effort":
+            menu.header("Inteligência", home)
+            efforts = chat.efforts()
+            current = self._effort_now()
+            levels = list(efforts)
+            if not (chosen is not None and chosen.default_effort in efforts):
+                levels.insert(0, "")  # sem padrão do modelo, a IA escolhe sozinha
+            for level in levels:
+                menu.row(EFFORTS.get(level, level), lambda level=level: self.chat.set_effort(level),
+                         selected=level == current)
+            return menu
+        if page == "permission":
+            menu.header("Permissões", home)
+            checker = ("A verificação de segurança do Claude aprova ou barra cada ação"
+                       if chat.provider == "claude" else "Só confirma o que é difícil de desfazer")
+            menu.row("Perguntar antes", lambda: self._pick_auto(False), selected=not chat.auto,
+                     sub="Comandos, edições e cliques pedem aprovação")
+            menu.row("Automático", lambda: self._pick_auto(True), selected=chat.auto, sub=checker)
+            return menu
+        if page == "provider":
+            menu.header("IA", home)
+            for status in chat.provider_list():
+                current = status.id == chat.provider
+                menu.row(status.label, lambda provider=status.id: self._pick_provider(provider),
+                         sub=status.reason or (catalog.account if current else ""),
+                         enabled=status.available or current, selected=current)
+            menu.separator()
+            menu.row("Procurar de novo", self.chat.refresh, "refresh")
+            return menu
+
+        main = [model for model in catalog.models if not model.extra]
+        older = [model for model in catalog.models if model.extra]
+        if catalog.models:
+            menu.begin_list(self.S(230))
+            for model in main or older:
+                model_row(model)
+            menu.end_list()
+            if main and older:
+                menu.row("Mais modelos", lambda: self._show_model_menu("more"), opens=True,
+                         value=chosen.label if chosen is not None and chosen.extra else "")
         else:
             status = next((s for s in chat.provider_list() if s.id == chat.provider), None)
             waiting = status.reason if status is not None and not status.available else "Procurando os modelos…"
             menu.row(waiting or "Nenhum modelo encontrado", lambda: None, enabled=False)
-        efforts = chat.efforts()
-        if efforts:
-            current = chat.effort
-            if not current and chosen is not None and chosen.default_effort in efforts:
-                current = chosen.default_effort
-            options = [(EFFORTS.get(level, level), level) for level in efforts]
-            if not (chosen is not None and chosen.default_effort in efforts):
-                options.insert(0, (EFFORTS[""], ""))
-            menu.separator()
-            menu.segments("Inteligência", options, current, self.chat.set_effort)
         menu.separator()
-        menu.row("Procurar de novo", self.chat.refresh, "refresh", sub="IAs instaladas e modelos disponíveis")
+        if chat.efforts():
+            effort = self._effort_now()
+            menu.row("Inteligência", lambda: self._show_model_menu("effort"), opens=True,
+                     value=EFFORTS.get(effort, effort))
+        menu.row("Permissões", lambda: self._show_model_menu("permission"), opens=True,
+                 value="Automático" if chat.auto else "Perguntar")
+        menu.row("IA", lambda: self._show_model_menu("provider"), opens=True, value=chat.label)
         return menu
 
-    def _show_model_menu(self) -> None:
-        self._open_popover(self._model_menu(), self.btn_model, above=True)
+    def _show_model_menu(self, page: str = "models") -> None:
+        self._open_popover(self._model_menu(page), self.btn_model, above=True, align_right=True)
+
+    def _pick_auto(self, auto: bool) -> None:
+        """Liga ou desliga o modo automático: a IA age sem pedir aprovação a cada passo."""
+        if auto == self.chat.auto:
+            return
+        self.chat.set_auto(auto)
+        self._tell(f"Modo automático: ajo sem perguntar. {_key(self.settings.hotkey_pause_claude)} pausa na hora."
+                   if auto else "Volto a perguntar antes de agir.")
 
     def _pick_provider(self, provider: str) -> None:
         if provider == self.chat.provider:
             return
         if self.chat.busy:
-            self._hint("Espere a resposta terminar para trocar a IA.")
+            self._tell("Espere a resposta terminar para trocar a IA.")
             return
         if self.chat_data["messages"]:  # a memória da conversa fica na IA que a criou: a outra começa do zero
             self._leave_chat()
@@ -1527,28 +2250,76 @@ class Companion(QWidget):
             self._render_chat()
             self._show_page(PAGE_CHAT)
         if self.chat.set_provider(provider):
-            self._hint(f"Agora quem responde é o {self.chat.label}.")
+            self._tell(f"Agora quem responde é o {self.chat.label}.")
 
     def _skills_menu(self) -> Popover:
-        menu = Popover(self, self.k, self.S(300))
+        menu = Popover(self, self.k, self.S(280))
+        menu.header("Skills", self._show_attach_menu)
         skills = self.chat.skills()
         if not skills:
-            menu.row("Nenhuma skill encontrada", lambda: None, "spark", enabled=False,
+            menu.row("Nenhuma skill encontrada", lambda: None, enabled=False,
                      sub="Ligue “Usar skills” em Ajustes" if not self.settings.chat_skills else
                      f"O {self.chat.label} não tem skills instaladas")
             return menu
         if len(skills) > 8:
             menu.filter_field("Procurar skill ou comando")
-        menu.begin_list(self.S(300))
+        menu.begin_list(self.S(264))
         for skill in sorted(skills, key=lambda item: (item.kind != "command", item.name.lower())):
             description = " ".join(skill.description.split())
             menu.row(f"/{skill.name}", lambda name=skill.name: self._use_skill(name),
-                     sub=description if len(description) <= 64 else description[:63] + "…")
+                     sub=description if len(description) <= 46 else description[:45] + "…", find=description)
         menu.end_list()
         return menu
 
     def _show_skills_menu(self) -> None:
-        self._open_popover(self._skills_menu(), self.btn_skills, above=True)
+        self._open_popover(self._skills_menu(), self.btn_attach, above=True)
+
+    # ------------------------------------------------- skills pelo "/" ----
+    def _update_slash(self) -> None:
+        """Mostra, acima do campo, as skills e os comandos que combinam com o "/" que está sendo digitado."""
+        match = re.fullmatch(r"/([\w.:-]*)", self.input.toPlainText())
+        if match is None:
+            self._slash_closed = False
+            self.slash.hide()
+            return
+        if self._slash_closed or not self._typing or self.pages.currentIndex() != PAGE_CHAT:
+            self.slash.hide()
+            return
+        word = match.group(1).lower()
+        found = [skill for skill in self.chat.skills() if word in skill.name.lower()]
+        found.sort(key=lambda skill: (not skill.name.lower().startswith(word), skill.kind != "command",
+                                      skill.name.lower()))
+        if not found:
+            self.slash.hide()
+            return
+        self.slash.set_items([(skill.name, " ".join(skill.description.split())) for skill in found[:40]])
+        self._place_slash()
+        self.slash.show()
+        self.slash.raise_()
+
+    def _place_slash(self) -> None:
+        if self.slash.isHidden() and not self.slash.names:
+            return
+        corner = self.composer.mapTo(self.panel, QPoint(0, 0))
+        height = min(self.slash.fit_height(), max(self.S(40), corner.y() - self.S(50)))
+        self.slash.setGeometry(corner.x(), corner.y() - self.S(6) - height, self.composer.width(), height)
+
+    def _slash_key(self, event) -> bool:
+        """Com a lista do "/" aberta, as setas andam por ela, Enter ou Tab escolhem e Esc fecha."""
+        if not self.slash.isVisible():
+            return False
+        key = event.key()
+        if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self.slash.step(1 if key == Qt.Key.Key_Down else -1)
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+            self._use_skill(self.slash.current())
+            return True
+        if key == Qt.Key.Key_Escape:
+            self._slash_closed = True
+            self.slash.hide()
+            return True
+        return False
 
     def _use_skill(self, name: str) -> None:
         """Põe a skill no começo da mensagem; o usuário completa o pedido e envia."""
@@ -1588,6 +2359,7 @@ class Companion(QWidget):
         if page == PAGE_LIST:
             self._render_list()
         self.pages.setCurrentIndex(page)
+        self._update_slash()
         self.btn_list.setProperty("active", "true" if page == PAGE_LIST else "false")
         _repolish(self.btn_list)
         self.tips.attach(self.btn_list, "Voltar para a conversa" if page == PAGE_LIST else "Conversas guardadas")
@@ -1597,7 +2369,9 @@ class Companion(QWidget):
         self._show_page(PAGE_INFO)
 
     def _open_link(self, url: str) -> None:
-        if url.startswith("ms-settings:"):
+        if url == CONTINUE_LINK:
+            self._continue_task()
+        elif url.startswith("ms-settings:"):
             os.startfile(url)
 
     # ------------------------------------------------------------ conversas ----
@@ -1627,7 +2401,6 @@ class Companion(QWidget):
 
     def _show_empty(self) -> None:
         S = self.S
-        width = self.view.content_width - S(12)
         holder = QWidget()
         box = QVBoxLayout(holder)
         box.setContentsMargins(S(6), S(22), S(6), 0)
@@ -1639,9 +2412,9 @@ class Companion(QWidget):
                      "com a sua aprovação.")
         tip.setObjectName("note")
         tip.setWordWrap(True)
-        _fit(tip, width)
         box.addWidget(tip)
         box.addSpacing(S(8))
+        buttons = []
         for text, slot in (
             ("O que tem na minha tela agora?", lambda: self._suggest("O que tem na minha tela agora?")),
             ("Marcar algo na tela e comentar", self.start_annotation),
@@ -1651,11 +2424,18 @@ class Companion(QWidget):
             button.setObjectName("suggest")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setFixedWidth(width)
             button.clicked.connect(lambda _checked=False, slot=slot: slot())
             box.addWidget(button)
+            buttons.append(button)
+
+        def refit(content: int) -> None:
+            _fit(tip, content - S(12))
+            for button in buttons:
+                button.setFixedWidth(content - S(12))
+
+        refit(self.view.content_width)
         self._empty = holder
-        self.view.add_widget(holder)
+        self.view.add_widget(holder, refit)
 
     def _suggest(self, text: str) -> None:
         self.input.setPlainText(text)
@@ -1702,14 +2482,13 @@ class Companion(QWidget):
             empty = QLabel("Nenhuma conversa guardada ainda. O que você conversar aqui aparece nesta lista.")
             empty.setObjectName("note")
             empty.setWordWrap(True)
-            _fit(empty, self._list_width)
             self.list_column.insertWidget(0, empty)
         group = None
         for entry in chats:
             current = entry["id"] == self.chat_data["id"]
             name = day_group(entry["updated"])
             if name != group:  # conversas agrupadas por dia: Hoje, Ontem, Anteriores
-                label = QLabel(name.upper())
+                label = QLabel(name)
                 label.setObjectName("section")
                 label.setContentsMargins(S(10), 0 if group is None else S(8), 0, S(2))
                 self.list_column.insertWidget(self.list_column.count() - 1, label)
@@ -1718,18 +2497,14 @@ class Companion(QWidget):
             item.setObjectName("chatitem")
             item.setProperty("current", "true" if current else "false")
             item.setProperty("chat_id", entry["id"])
-            item.setFixedWidth(self._list_width)
             row = QHBoxLayout(item)
             row.setContentsMargins(S(10), S(7), S(6), S(7))
             row.setSpacing(S(6))
             texts = QVBoxLayout()
             texts.setSpacing(1)
-            title = QLabel()
+            title = ElideLabel()
             title.setObjectName("itemtitle")
-            title.ensurePolished()
-            title.setText(title.fontMetrics().elidedText(
-                entry["title"], Qt.TextElideMode.ElideRight, self._list_width - S(92)))
-            title.setToolTip(entry["title"])
+            title.set_full(entry["title"], tip=True)
             count = entry.get("count", 0)
             meta = QHBoxLayout()
             meta.setSpacing(S(6))
@@ -1775,6 +2550,7 @@ class Companion(QWidget):
             pass
 
     def _leave_chat(self) -> None:
+        self._step_limited = False
         if self.chat.busy:
             self.chat.interrupt()
         self.speaker.stop()
@@ -1831,10 +2607,19 @@ class Companion(QWidget):
         else:
             self._send()
 
+    def _continue_task(self) -> None:
+        """Manda a IA seguir de onde parou (depois da pausa no limite de passos)."""
+        if self.chat.busy:
+            return
+        if not self.input.toPlainText().strip():
+            self.input.setPlainText(CONTINUE_TEXT)
+        self._send()  # se já havia um rascunho no campo, ele vai no lugar do "continue"
+
     def _send(self) -> None:
         text = self.input.toPlainText().strip()
         if self.chat.busy or (not text and not self._attachments):
             return
+        self._step_limited = False
         parts = [item["text"] for item in self._attachments]
         images = [image for item in self._attachments for image in item["images"]]
         message = {"role": "user", "text": text, "attachments": [item["label"] for item in self._attachments]}
@@ -1852,7 +2637,43 @@ class Companion(QWidget):
         self.speaker.stop()
         self._push(message)
         self._save()
-        self.chat.send("\n\n".join(parts), images)
+        spoken, self._spoken = self._spoken, False
+        self.chat.send("\n\n".join(parts), images, self._context(spoken))
+
+    # ------------------------------------------- contexto para a IA ----
+    def _locate(self) -> None:
+        """Descobre em que monitor o mascote está. Refaz a conta só quando a janela muda de lugar."""
+        rect = _window_rect(int(self.winId()))
+        now = time.monotonic()
+        if rect is None or (rect == self._where_rect and now - self._where_t < 5.0):
+            return
+        self._where_rect, self._where_t = rect, now
+        try:
+            monitors = screen_mod.list_monitors()
+        except Exception:  # sem acesso à tela (sessão bloqueada, área de trabalho remota fechada)
+            return
+        # O mascote fica no canto de baixo, à direita, da janela: é ele que diz a tela, não o painel.
+        ratio = self.devicePixelRatioF()
+        center = self.mascot.mapTo(self, self.mascot.rect().center())
+        x = rect[2] - round((self.width() - center.x()) * ratio)
+        y = rect[3] - round((self.height() - center.y()) * ratio)
+        found = _monitor_at(x, y, monitors)
+        self._where = {} if found is None else {
+            "monitor": found["index"], "monitors": sum(1 for monitor in monitors if not monitor["all"]),
+            "size": (found["width"], found["height"]), "primary": found["primary"]}
+
+    def where(self) -> dict:
+        """Monitor em que o mascote está, na numeração de `screenshot`. Vazio se não deu para saber."""
+        return dict(self._where)
+
+    def _context(self, spoken: bool = False) -> str:
+        """O que a IA precisa saber a cada mensagem: a tela em que está, a janela em uso e o modo."""
+        self._locate()
+        title = ""
+        if self._foreign_hwnd and ctypes.windll.user32.IsWindow(self._foreign_hwnd):
+            title = system._title(self._foreign_hwnd)
+        return mascot_context({**self._where, "window": title, "auto": self.chat.auto, "spoken": spoken,
+                               "gestures": self.engine.running, "voice": self.voice_on})
 
     def _on_busy(self, busy: bool) -> None:
         self.btn_send.set_icon("stop" if busy else "send", DARK, DARK)
@@ -1866,8 +2687,10 @@ class Companion(QWidget):
         self.btn_send.setEnabled(self.chat.busy or ready)
 
     def _composer_focus(self, focused: bool) -> None:
+        self._typing = focused
         self.composer.setProperty("focused", "true" if focused else "false")
         _repolish(self.composer)
+        self._update_slash()
 
     def _flush_stream(self) -> None:
         if self._stream_dirty and self._stream is not None and self._stream_msg is not None:
@@ -1929,7 +2752,19 @@ class Companion(QWidget):
     def _on_turn_finished(self, error: bool, detail: str) -> None:
         self._flush_stream()
         self._stream = self._stream_msg = None
-        if error:
+        if error and detail == STEP_LIMIT:  # não é falha: a IA parou para o usuário conferir o andamento
+            self._step_limited = True
+            steps = self.settings.chat_max_steps
+            self._note(
+                f"Parei depois de {steps} passos, para você conferir o andamento. Nada se perdeu. "
+                f"<a href='{CONTINUE_LINK}' style='color:{ui.ACCENT_HOVER}'>Continuar de onde parei</a>",
+                rich=True,
+            )
+            if not self.panel.isVisible():
+                self._say("Parei para você conferir o andamento. Diga “continue” para eu seguir.", 15)
+            if self.voice_on:
+                self._speak("Parei para você conferir o andamento. Diga continue para eu seguir.")
+        elif error:
             self._note(f"O chat falhou: {detail or 'erro desconhecido'}")
             if not self.panel.isVisible():
                 self._say("O chat falhou. Abra o painel para ver o motivo.")
@@ -1963,23 +2798,369 @@ class Companion(QWidget):
         self._attachments.append({"label": label, "text": text, "images": images or [], "preview": preview})
         self._refresh_attachments()
 
-    # ---------------------------------------------------- marcar a tela ----
-    def start_annotation(self) -> None:
-        if self._overlay is not None:
+    def attach_image(self, image: QImage) -> None:
+        """Anexa uma imagem colada ou solta no campo de texto (um print, uma foto de erro)."""
+        if image.isNull():
             return
-        target = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        self.hide()  # o mascote não entra na captura
-        QTimer.singleShot(160, lambda: self._open_overlay(target))
+        data, preview = plain_capture(image, self.settings.screenshot_max_edge)
+        text = f"Imagem colada pelo usuário ({image.width()}x{image.height()}). A imagem está anexada."
+        self.attach("Imagem colada", text, [data], preview)
 
-    def _open_overlay(self, target) -> None:
-        overlay = AnnotationOverlay(target)
+    # ---------------------------------------------------- marcar a tela ----
+    def start_annotation(self, hands: bool = False) -> None:
+        """Abre a marcação da tela. Com ``hands`` (gesto da moldura) ela abre na tela do mascote e é
+        comandada pelas mãos; sem, abre na tela do cursor."""
+        if self._overlay is not None or self._capturing:
+            return
+        self.close_gesture_menu()
+        if hands:
+            target = self.screen() or QGuiApplication.primaryScreen()
+        else:
+            target = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        self._capturing = True
+        self.hide()  # o mascote não entra na captura
+        QTimer.singleShot(160, lambda: self._open_overlay(target, hands))
+
+    def _open_overlay(self, target, hands: bool = False) -> None:
+        self._capturing = False
+        mic_poses = [pose for pose, command in self.settings.mascot_gesture_commands.items() if command == "mic"]
+        gesture = POSE_PT.get(mic_poses[0], mic_poses[0]) if hands and mic_poses else ""
+        overlay = AnnotationOverlay(target, hands=hands, mic_gesture=gesture)
         overlay.finished.connect(self._on_annotation)
+        overlay.dictate.connect(self._dictate_mark)
+        overlay.dictation_stop.connect(self._stop_mark_dictation)
         self._overlay = overlay
         overlay.show()
         overlay.raise_()
         _force_foreground(int(overlay.winId()))
         overlay.activateWindow()
         overlay.setFocus()
+        if hands:
+            self._marker = HandMarker(mic_poses)
+            self._marker.reset(time.monotonic() + 0.8)  # a moldura que abriu não vira a primeira marcação
+            self._hand_frame = -1
+            self._hand_timer.start()
+            beep("ok")
+
+    # ---------------------------------------------------- menu de gestos ----
+    def _tell(self, text: str) -> None:
+        """Um aviso curto onde o usuário está olhando: no painel, se aberto; senão, no balão."""
+        if self.panel.isVisible():
+            self._hint(text)
+        else:
+            self._say(text, 5)
+
+    def _menu_items(self, page: str) -> tuple[str, list[dict]]:
+        """Título e opções de uma página do menu de gestos. Cada opção tem ``label`` e pode ter ``value``
+        (o estado atual), ``run`` (o que fazer), ``go`` (a página que abre), ``stay`` (o menu continua
+        aberto depois de ``run``) e ``enabled``."""
+        chat, s = self.chat, self.settings
+
+        def on_off(value) -> str:
+            return "Ligado" if value else "Desligado"
+
+        def mark(selected: bool) -> str:
+            return "Atual" if selected else ""
+
+        if page == "ai":
+            chosen = chat.current_model()
+            items = [{"label": "Modelo", "go": "models", "value": chosen.label if chosen is not None else ""}]
+            if chat.efforts():
+                effort = self._effort_now()
+                items.append({"label": "Inteligência", "go": "effort", "value": EFFORTS.get(effort, effort)})
+            items.append({"label": "Permissões", "go": "permission",
+                          "value": "Automático" if chat.auto else "Perguntar"})
+            items.append({"label": "IA", "go": "provider", "value": chat.label})
+            return "Modelo e permissões", items
+        if page == "models":
+            chosen = chat.current_model()
+            models = sorted(chat.catalog().models, key=lambda model: bool(model.extra))  # os antigos por último
+            items = [{"label": model.label, "value": mark(chosen is not None and model.id == chosen.id),
+                      "run": lambda model=model: (chat.set_model(model.id), self._tell(f"Modelo: {model.label}."))}
+                     for model in models]
+            return "Modelo", items or [{"label": "Procurando os modelos…", "enabled": False}]
+        if page == "effort":
+            chosen = chat.current_model()
+            efforts = chat.efforts()
+            levels = list(efforts)
+            if not (chosen is not None and chosen.default_effort in efforts):
+                levels.insert(0, "")  # sem padrão do modelo, a IA escolhe sozinha
+            current = self._effort_now()
+            return "Inteligência", [
+                {"label": EFFORTS.get(level, level), "value": mark(level == current),
+                 "run": lambda level=level: (chat.set_effort(level),
+                                             self._tell(f"Inteligência: {EFFORTS.get(level, level)}."))}
+                for level in levels]
+        if page == "permission":
+            return "Permissões", [
+                {"label": "Perguntar antes", "value": mark(not chat.auto), "run": lambda: self._pick_auto(False)},
+                {"label": "Automático", "value": mark(chat.auto), "run": lambda: self._pick_auto(True)},
+            ]
+        if page == "provider":
+            return "IA", [
+                {"label": status.label, "value": mark(status.id == chat.provider),
+                 "enabled": status.available or status.id == chat.provider,
+                 "run": lambda provider=status.id: self._pick_provider(provider)}
+                for status in chat.provider_list()]
+        if page == "chats":
+            items = [{"label": entry.get("title") or "Conversa sem título", "value": when(entry["updated"]),
+                      "run": lambda chat_id=entry["id"]: (self._set_panel(True), self._open_chat(chat_id))}
+                     for entry in self.store.list(GESTURE_LIST)]
+            return "Conversas", items or [{"label": "Nenhuma conversa guardada", "enabled": False}]
+        if page == "skills":
+            skills = sorted(chat.skills(), key=lambda item: (item.kind != "command", item.name.lower()))
+            items = [{"label": f"/{skill.name}", "run": lambda name=skill.name: self._menu_skill(name)}
+                     for skill in skills[:GESTURE_LIST]]
+            return "Skills", items or [{"label": "Nenhuma skill encontrada", "enabled": False}]
+        if page == "scale":
+            current = min(SCALES, key=lambda value: abs(value - s.mascot_scale))
+            return "Tamanho da interface", [
+                {"label": f"{round(value * 100)}%", "value": mark(value == current),
+                 "run": lambda value=value: self.set_scale(value)} for value in SCALES]
+        if page == "settings":
+            items = [
+                {"label": "Ler as respostas em voz alta", "value": on_off(self.voice_on), "stay": True,
+                 "run": lambda: self._set_voice(not self.voice_on)},
+                {"label": "Mostrar a câmera", "value": on_off(self.engine.show_preview), "stay": True,
+                 "run": lambda: setattr(self.engine, "show_preview", not self.engine.show_preview)},
+                {"label": "Tamanho da interface", "go": "scale", "value": f"{round(s.mascot_scale * 100)}%"},
+                {"label": "Usar skills", "value": on_off(s.chat_skills), "stay": True,
+                 "run": lambda: self._set_chat_option("chat_skills", not s.chat_skills)},
+            ]
+            if chat.provider == "claude":
+                items.append({"label": "MCPs da conta do Claude", "value": on_off(s.chat_user_mcps), "stay": True,
+                              "run": lambda: self._set_chat_option("chat_user_mcps", not s.chat_user_mcps)})
+            startup = shortcuts.exists("startup")
+            items += [
+                {"label": "Abrir com o Windows", "value": on_off(startup), "stay": True,
+                 "run": lambda: self._set_autostart(not startup)},
+                {"label": "Comandos e atalhos", "run": self.show_commands},
+                {"label": "Desligar os gestos", "run": self._toggle_gestures},
+                {"label": "Fechar o mascote", "run": self.quit},
+            ]
+            return "Ajustes", items
+        if chat.busy:
+            stop = {"label": "Parar a resposta", "run": lambda: (chat.interrupt(), self._tell("Parei a resposta."))}
+        elif self._step_limited:  # a IA parou no limite de passos: a primeira opção a põe para seguir
+            stop = {"label": "Continuar a tarefa", "run": self._continue_task}
+        else:
+            stop = {"label": "Liberar a IA" if self.state.paused else "Pausar a IA", "run": self._toggle_pause}
+        chosen = chat.current_model()
+        shown = self.panel.isVisible()
+        return "Menu de gestos", [
+            stop,
+            {"label": "Nova conversa", "run": self._menu_new_chat},
+            {"label": "Modelo e permissões", "go": "ai", "value": chosen.label if chosen is not None else chat.label},
+            {"label": "Conversas", "go": "chats"},
+            {"label": "Skills", "go": "skills"},
+            {"label": "Minimizar o painel" if shown else "Abrir o painel", "run": lambda: self._set_panel(not shown)},
+            {"label": "Ajustes", "go": "settings"},
+        ]
+
+    def _menu_new_chat(self) -> None:
+        self._set_panel(True)
+        self._new_chat()
+        self._tell("Conversa nova. Faça o gesto do microfone para falar.")
+
+    def _menu_skill(self, name: str) -> None:
+        self._set_panel(True)
+        self._show_page(PAGE_CHAT)
+        self._use_skill(name)
+        self._tell("Faça o gesto do microfone para dizer o pedido.")
+
+    def open_gesture_menu(self, page: str = "root") -> None:
+        """Abre o menu de gestos (mão aberta parada). O número de dedos escolhe a opção."""
+        if self._overlay is not None or self._capturing:
+            return
+        if not self.isVisible():
+            self.show()
+        self._menu_path = [[page, 0]]
+        self._finger.reset(blocked=4)  # a mão aberta que chamou o menu não escolhe a opção 4
+        self._show_menu_page()
+        self._hand_frame = -1
+        self._hand_timer.start()
+        beep("ok")
+
+    def close_gesture_menu(self) -> None:
+        menu, self._gmenu = self._gmenu, None
+        self._menu_path, self._menu_slots = [], {}
+        if menu is not None:
+            menu.close()
+            menu.deleteLater()
+        if self._overlay is None:
+            self._hand_timer.stop()
+
+    def _show_menu_page(self) -> None:
+        """Mostra a página do topo de ``_menu_path``. Mais de quatro opções viram partes de três, e o 4
+        passa para a parte seguinte."""
+        page, part = self._menu_path[-1]
+        title, items = self._menu_items(page)
+        parts = 1
+        if len(items) > 4:
+            parts = -(-len(items) // 3)
+            part %= parts
+            self._menu_path[-1][1] = part
+            slots = dict(enumerate(items[part * 3:part * 3 + 3], start=1))
+            slots[4] = {"label": "Mais opções", "more": True}
+        else:
+            slots = dict(enumerate(items, start=1))
+        self._menu_slots = slots
+        if self._gmenu is None or self._gmenu.k != self.k:
+            if self._gmenu is not None:
+                self._gmenu.close()
+                self._gmenu.deleteLater()
+            self._gmenu = GestureMenu(self, self.k)
+            self._gmenu.picked.connect(self._menu_pick)
+        rows = [(number, item["label"], item.get("value", ""), item.get("enabled", True))
+                for number, item in sorted(slots.items())]
+        self._gmenu.set_page(title, f"{part + 1} de {parts}" if parts > 1 else "", rows,
+                             "volta" if len(self._menu_path) > 1 else "fecha")
+        area = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        self._gmenu.place(self.frameGeometry(), area)
+        self._gmenu.show()
+        self._gmenu.raise_()
+        self._menu_seen = None  # o tempo sem escolha conta a partir do próximo quadro
+
+    def _menu_pick(self, choice) -> None:
+        """Uma escolha do menu: o número de uma opção, ou "back"."""
+        if not self._menu_path:
+            return
+        if choice == "back":
+            self._menu_path.pop()
+            if self._menu_path:
+                self._show_menu_page()
+            else:
+                self.close_gesture_menu()
+            return
+        item = self._menu_slots.get(choice)
+        if item is None or not item.get("enabled", True):
+            beep("warn")
+            return
+        beep("ok")
+        if item.get("more"):
+            self._menu_path[-1][1] += 1
+            self._show_menu_page()
+        elif item.get("go"):
+            self._menu_path.append([item["go"], 0])
+            self._show_menu_page()
+        elif item.get("stay"):
+            item["run"]()
+            self._show_menu_page()
+        else:
+            self.close_gesture_menu()
+            item["run"]()
+
+    def _menu_step(self, pose: str | None, now: float) -> None:
+        """Entrega a pose de um quadro ao menu: os dedos escolhem e o polegar para baixo volta."""
+        if self._gmenu is None:
+            return
+        candidate, progress, chosen = self._finger.update(pose, now)
+        if candidate is not None or self._menu_seen is None:
+            self._menu_seen = now
+        self._gmenu.highlight(candidate, progress)
+        if chosen is not None:
+            self._menu_pick(chosen)
+        elif now - self._menu_seen > GESTURE_MENU_IDLE:
+            self.close_gesture_menu()  # ninguém escolheu nada: o menu não fica esquecido na tela
+
+    def _set_gesture_menu(self, enabled: bool) -> None:
+        self.settings.mascot_gesture_menu = bool(enabled)
+        try:
+            save_settings({"mascot_gesture_menu": bool(enabled)})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
+        if not enabled:
+            self.close_gesture_menu()
+
+    # --------------------------------------- marcar a tela pelas mãos ----
+    def _hand_tick(self) -> None:
+        if not self.engine.running:
+            self.close_gesture_menu()
+            return
+        box, scale, pose, frame = self.engine.live()
+        if frame == self._hand_frame:  # um passo por quadro da câmera
+            return
+        self._hand_frame = frame
+        if self._overlay is not None and self._marker is not None:
+            self._hand_step(box, scale, pose, time.monotonic())
+        elif self._gmenu is not None:
+            self._menu_step(pose, time.monotonic())
+
+    def _hand_step(self, box, scale: float, pose: str | None, now: float) -> None:
+        """Entrega um quadro das mãos à marcação: a moldura escolhe a região e as poses comandam."""
+        overlay, marker = self._overlay, self._marker
+        if overlay is None or marker is None:
+            return
+        step = marker.update(box, scale, pose, now)
+        if step.fixed:
+            if overlay.hand_fix(step.region):
+                beep("ok")
+        else:
+            overlay.hand_region(step.region, step.progress)
+        if step.command == "mic":
+            target = overlay.dictation_target()
+            if target is not None:
+                self._dictate_mark(target)
+            else:
+                overlay.flash("Marque uma região antes de ditar o comentário.")
+        elif step.command == "send":
+            if not self._mark_dictation:
+                overlay.accept()
+        elif step.command == "undo":
+            if self._mark_dictation:
+                self._stop_mark_dictation(False)  # desistiu do comentário que estava ditando
+            else:
+                overlay.hand_undo()
+
+    def _dictate_mark(self, index: int) -> None:
+        """Dita o comentário de uma marcação (gesto do microfone ou botão Ditar comentário)."""
+        overlay = self._overlay
+        if overlay is None or self.recorder.active or not 0 <= index < len(overlay.marks):
+            return  # o gesto só liga o microfone: visto de novo no meio da fala, não a corta
+        self.speaker.stop()
+        self._talk_until = 0.0
+        self._mark_dictation = True
+        overlay.set_mic("listening", index)
+        beep("ok")
+        self.recorder.start()
+
+    def _stop_mark_dictation(self, keep: bool) -> None:
+        if self._mark_dictation and self.recorder.active:
+            if keep:
+                self.recorder.finish()
+            else:
+                self.recorder.cancel()
+
+    def _on_mark_mic(self, event: tuple) -> None:
+        """Avisos do microfone enquanto ele dita o comentário de uma marcação."""
+        kind, overlay = event[0], self._overlay
+        if kind == "level":
+            return
+        if kind in ("speech", "transcribing"):
+            if overlay is not None:
+                overlay.set_mic(kind)
+            return
+        self._mark_dictation = False  # "text", "empty" ou "error": a gravação acabou
+        if overlay is None:
+            return
+        overlay.set_mic("idle")
+        if kind == "text":
+            if overlay.add_comment(str(event[1])):
+                beep("ok")
+        elif kind == "error" or event[1] != "cancelado":
+            overlay.flash(str(event[1]))
+
+    def _attach_capture(self, image: QImage, origin: tuple[int, int]) -> None:
+        """Anexa ao chat a tela inteira, sem marcações."""
+        monitor = self._monitor_index(origin)
+        where = f", monitor {monitor}" if monitor else ""
+        text = (f"Captura da tela ({image.width()}x{image.height()}{where}), feita agora pelo gesto da moldura. "
+                "A imagem está anexada.")
+        data, preview = plain_capture(image, self.settings.screenshot_max_edge)
+        self.attach("Captura da tela", text, [data], preview)
+        self._happy_until = time.monotonic() + 1.5
+        self.open_chat(focus=False)
+        beep("ok")
 
     def _monitor_index(self, origin: tuple[int, int]) -> int | None:
         try:
@@ -1992,14 +3173,70 @@ class Companion(QWidget):
 
     def _on_annotation(self, result) -> None:
         self._overlay = None
+        self._marker = None
+        self._hand_timer.stop()
+        if self._mark_dictation:
+            self.recorder.cancel()  # o aviso de cancelado ainda chega e desliga ``_mark_dictation``
         self.show()
         if result is None:
+            return
+        if not result["marks"]:  # joinha sem nenhuma marcação: a tela inteira
+            self._attach_capture(result["image"], result["origin"])
             return
         message = build_message(result, self._monitor_index(result["origin"]), self.settings.screenshot_max_edge)
         self.attach(message["label"], message["text"], message["images"], message["preview"])
         self.open_chat()
         if all(mark["comment"] for mark in result["marks"]) and not self.chat.busy:
             self._send()  # tudo comentado: não há mais o que perguntar
+
+    # ----------------------------------------------- gestos do copiloto ----
+    def capture_screen(self) -> None:
+        """Captura a tela em que o mascote está e anexa ao chat (comando "capture" de uma pose)."""
+        if self._overlay is not None or self._capturing:
+            return
+        target = self.screen() or QGuiApplication.primaryScreen()
+        self._capturing = True
+        self.hide()  # o mascote não entra na captura
+        QTimer.singleShot(160, lambda: self._finish_capture(target))
+
+    def _finish_capture(self, target) -> None:
+        try:
+            image = target.grabWindow(0).toImage()
+        finally:
+            self._capturing = False
+            self.show()
+        if image.isNull():
+            self._say("Não consegui capturar a tela.")
+            return
+        geometry = target.geometry()
+        self._attach_capture(image, (geometry.x(), geometry.y()))
+
+    def move_to_screen(self, direction: str) -> None:
+        """Leva o mascote para a tela do lado pedido (gesto de passar a mão). Com uma tela só, para o canto."""
+        if self._anchor is None or self._frozen is not None:
+            return
+        screens = sorted(QGuiApplication.screens(), key=lambda item: item.geometry().x())
+        current = self.screen() or QGuiApplication.primaryScreen()
+        here = current.availableGeometry()
+        step = -1 if direction == "left" else 1
+        if len(screens) > 1 and current in screens:
+            there = screens[(screens.index(current) + step) % len(screens)].availableGeometry()
+            # Mesmo lugar na tela nova: a distância até o canto de baixo, à direita, é mantida.
+            x = there.right() - max(2, here.right() - self._anchor.x())
+            y = there.bottom() - max(4, here.bottom() - self._anchor.y())
+        else:
+            there = here
+            x = there.left() + self.width() + 2 if direction == "left" else there.right() - 2
+            y = self._anchor.y()
+        size = self.size()
+        x = max(there.left() + min(size.width(), there.width()), min(x, there.right()))
+        y = max(there.top() + min(size.height(), there.height()), min(y, there.bottom()))
+        if QPoint(x, y) == self._anchor:
+            return
+        self.tips.hide()
+        self._anchor = QPoint(x, y)
+        self._sync_geometry()
+        self._happy_until = time.monotonic() + 1.0
 
     def use_selection(self) -> None:
         """Copia o texto selecionado no programa em foco e anexa ao chat."""
@@ -2052,16 +3289,14 @@ class Companion(QWidget):
 
     def _hint(self, text: str, seconds: float = 6.0) -> None:
         """Aviso curto dentro do compositor, que some sozinho."""
-        self.mic_hint.setText(self.mic_hint.fontMetrics().elidedText(
-            text, Qt.TextElideMode.ElideRight, max(80, self.panel_w - self.S(150))))
-        self.mic_hint.setToolTip(text)
-        shown = self.mic_hint.text()
-        QTimer.singleShot(int(seconds * 1000), lambda: self._clear_hint(shown))
+        self.mic_hint.set_full(text, tip=True)
+        self.btn_model.hide()  # o aviso ocupa o lugar do nome do modelo enquanto está na tela
+        QTimer.singleShot(int(seconds * 1000), lambda: self._clear_hint(text))
 
     def _clear_hint(self, shown: str) -> None:
         try:
-            if self.mic_hint.text() == shown:
-                self.mic_hint.setText("")
+            if self.mic_hint.full() == shown:
+                self.mic_hint.set_full("", tip=True)
         except RuntimeError:  # a interface foi remontada nesse meio tempo
             pass
 
@@ -2077,6 +3312,9 @@ class Companion(QWidget):
         if self.engine.running:
             hint = (f"<br><span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>Ou responda com a mão: "
                     "joinha permite, polegar para baixo nega.</span>")
+        if self.chat.auto:  # no modo automático, só chega aqui o que não pôde seguir sozinho
+            hint = (f"<br><span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>Modo automático: esta ação é "
+                    "difícil de desfazer ou não pôde ser verificada.</span>") + hint
         shown = summary if len(summary) <= 260 else summary[:259] + "…"
         self.approval_text.setText(
             f"<span style='color:{ui.MUTED}'>O Claude quer:</span><br><b>{html.escape(shown)}</b>{hint}")
@@ -2158,6 +3396,9 @@ class Companion(QWidget):
         self.recorder.start()
 
     def _on_mic_event(self, event: tuple) -> None:
+        if self._mark_dictation:
+            self._on_mark_mic(event)
+            return
         kind = event[0]
         if kind == "level":
             self.level.setValue(int(event[1] * 100))
@@ -2169,6 +3410,7 @@ class Companion(QWidget):
             self._set_mic_state("idle")
             current = self.input.toPlainText().strip()
             self.input.setPlainText(f"{current} {event[1]}".strip())
+            self._spoken = True
             if self.settings.stt_autosend and not self.chat.busy:
                 self._send()
         elif kind == "empty":
@@ -2245,6 +3487,8 @@ class Companion(QWidget):
             self.start_dictation()
         elif name == "annotate":
             self.start_annotation()
+        elif name == "capture":
+            self.capture_screen()
         elif name == "selection":
             self.use_selection()
         elif name == "pause":
@@ -2275,6 +3519,9 @@ class Companion(QWidget):
         self.frame_ready.emit(QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy())
 
     def _show_frame(self, image) -> None:
+        if self._overlay is not None and self._overlay.hands:
+            self._overlay.show_camera(image)  # o painel está escondido: a câmera aparece na marcação
+            return
         if image is None or not self.panel.isVisible():
             return
         cw, ch = self.camera_size
@@ -2305,6 +3552,8 @@ class Companion(QWidget):
         if target == "ui":
             if method == "ping":
                 return True
+            if method == "where":
+                return self.where()
             if method in ("show", "hide", "quit"):
                 self.ui_request.emit(method, args[0] if args else None)
                 return True
@@ -2326,16 +3575,15 @@ class Companion(QWidget):
             text = f"Gestos com erro: {st['error']}"
         else:
             text = "Gestos desligados"
-        for label, full in ((self.status, text), (self.title, self.chat_data.get("title") or NAME)):
-            label.ensurePolished()
-            label.setText(label.fontMetrics().elidedText(full, Qt.TextElideMode.ElideRight, max(60, self._title_width)))
-            label.setToolTip(full)
+        self.status.set_full(text, tip=True)
+        self.title.set_full(self.chat_data.get("title") or NAME, tip=True)
 
         foreground = ctypes.windll.user32.GetForegroundWindow()
-        if foreground and foreground != int(self.winId()):
+        if foreground and foreground != int(self.winId()) and not _own_window(foreground):
             self._foreign_hwnd = foreground
+        self._locate()
 
-        self.btn_model.setVisible(self._mic_state == "idle" and not self.mic_hint.text())
+        self.btn_model.setVisible(self._mic_state == "idle" and not self.mic_hint.full())
         self.mascot.set_hand(st["fingers"] if running else None)
         self.mascot.set_light("red" if paused else (st["color"] if running else "gray"))
         now = time.monotonic()
@@ -2363,10 +3611,24 @@ class Companion(QWidget):
                 if not self.panel.isVisible():
                     self._say(prompt, 20)
 
+        if self._gmenu is not None and (self._approvals or st["ask_prompt"] or not running):
+            self.close_gesture_menu()  # a pergunta fica com a mão; sem gestos, não há como escolher
+
         if running:
             for event in self.engine.events_since(self._last_event):
                 self._last_event = event["id"]
-                if event["type"] == "pose" and not self._approvals and not st["ask_prompt"]:
+                if event["type"] == "frame":
+                    self.start_annotation(hands=True)
+                elif self._overlay is not None or self._capturing:
+                    continue  # com a marcação aberta, as mãos comandam a marcação
+                elif self._gmenu is not None:
+                    continue  # com o menu aberto, a mão escolhe as opções dele
+                elif event["type"] == "palm":
+                    if self.settings.mascot_gesture_menu and not self._approvals and not st["ask_prompt"]:
+                        self.open_gesture_menu()
+                elif event["type"] == "swipe":
+                    self.move_to_screen(event.get("direction", "right"))
+                elif event["type"] == "pose" and not self._approvals and not st["ask_prompt"]:
                     command = self.settings.mascot_gesture_commands.get(event.get("pose"))
                     if command == "mic" and self.recorder.active:
                         continue  # o gesto só liga o microfone; visto de novo no meio da fala, não a corta
@@ -2408,6 +3670,8 @@ class Companion(QWidget):
         self._quitting = True
         self._poll.stop()
         self._stream_timer.stop()
+        self.close_gesture_menu()
+        self._hand_timer.stop()
         self._save()
         self.tips.hide()
         self.hide()

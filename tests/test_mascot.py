@@ -26,21 +26,37 @@ with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as _fh:
 
 import mediapipe as mp  # noqa: E402
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QEnterEvent  # noqa: E402
+from PySide6.QtGui import QEnterEvent, QImage, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
+from claude_gesture_mcp import companion as companion_module  # noqa: E402
 from claude_gesture_mcp import ipc, shortcuts  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
-from claude_gesture_mcp.companion import ClickFrame, Companion  # noqa: E402
+from claude_gesture_mcp.companion import ClaudeText, ClickFrame, Companion  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
 from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
 from claude_gesture_mcp.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 from test_engine import FakeCamera, Script  # noqa: E402
-from test_logic import FIST, OPEN, hand  # noqa: E402
+from test_logic import FIST, OPEN, frame_hands, hand  # noqa: E402
 
 ROCK = {k: v for k, v in FIST.items() if k not in (8, 7, 6, 20, 19, 18)}
+
+
+class NoRealInput(QObject):
+    """Engole o mouse e o teclado de verdade numa janela do teste. A marcação cobre a tela inteira por
+    vários segundos: sem isto, um clique do usuário durante o teste vira uma marcação a mais."""
+
+    KINDS = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+             QEvent.Type.MouseMove, QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Wheel)
+
+    def eventFilter(self, _watched, event) -> bool:
+        return event.type() in self.KINDS and event.spontaneous()
+
+    def shield(self, window) -> None:
+        for widget in [window, *window.findChildren(QWidget)]:
+            widget.installEventFilter(self)
 
 
 class FakeChat(QObject):
@@ -82,13 +98,20 @@ class FakeChat(QObject):
         self.reloaded = 0
         self.resumed: list = []
         self.sent: list[str] = []
+        self.contexts: list[str] = []  # o bloco de contexto que acompanhou cada mensagem
+        self.auto = False
         self.images: list[list[bytes]] = []
         self.resets = 0
         self.resolved: list[tuple] = []
         self.interrupted = 0
 
-    def send(self, text: str, images=None) -> None:
+    def set_auto(self, auto: bool) -> None:
+        self.auto = bool(auto)
+        self.catalog_changed.emit()
+
+    def send(self, text: str, images=None, context: str = "") -> None:
         self.sent.append(text)
+        self.contexts.append(context)
         self.images.append(list(images or []))
         self.busy = True
         self.busy_changed.emit(True)
@@ -265,8 +288,9 @@ def main() -> None:
     menu.close()
     menu = window._attach_menu()
     labels = menu.labels()
-    check("botão + do compositor oferece marcar a tela e texto selecionado",
-          len(labels) == 2 and "Marcar a tela" in labels[0] and "texto selecionado" in labels[1], str(labels))
+    check("botão + do compositor oferece marcar a tela, texto selecionado e skills",
+          len(labels) == 3 and "Marcar a tela" in labels[0] and "texto selecionado" in labels[1]
+          and labels[2] == "Skills", str(labels))
     menu.open_at(window.btn_attach, above=True)
     pump(0.15)
     shot("0c-anexar", menu)
@@ -280,61 +304,123 @@ def main() -> None:
     menu = window._model_menu()
     labels = menu.labels()
     rows = {row.text: row for row in menu.rows}
-    check("o menu lista as IAs e os modelos que a conta tem",
-          labels[:4] == ["Claude", "Codex", "Ollama", "LM Studio"] and "Fable 5.2" in labels
-          and labels.index("Opus 4.6") > labels.index("Haiku 5.5"), str(labels))
+    check("o menu do modelo é curto: os modelos atuais e, no fim, a inteligência e a IA",
+          labels == ["Padrão (Opus 5.5)", "Fable 5.2", "Haiku 5.5", "Mais modelos", "Inteligência", "Permissões",
+                     "IA"], str(labels))
+    # ---- modo automático: a IA para de perguntar a cada passo
+    check("as permissões começam perguntando antes", rows["Permissões"].value == "Perguntar" and not chat.auto)
+    page = window._model_menu("permission")
+    options = {row.text: row for row in page.rows}
+    check("a lista de permissões tem os dois modos, com o atual marcado",
+          page.labels() == ["Perguntar antes", "Automático"] and options["Perguntar antes"].selected is True
+          and options["Automático"].selected is False and "claude" in options["Automático"].search, str(page.labels()))
+    page.open_at(window.btn_model, above=True, align_right=True)
+    pump(0.15)
+    shot("0e-permissoes", page)
+    page.trigger("Automático")
+    pump(0.15)
+    check("escolher Automático liga o modo no chat e avisa como pausar",
+          chat.auto is True and "Ctrl+Alt+F12" in window.mic_hint.full(), window.mic_hint.full())
+    window._clear_hint(window.mic_hint.full())
+    pump(0.1)
+    check("o botão do modelo mostra que a IA está no modo automático",
+          window.btn_model.text().endswith("Auto") and window.btn_model.property("auto") == "true"
+          and "modo automático" in window.btn_model.property("tip"), window.btn_model.text())
+    check("o menu passa a mostrar Automático", {r.text: r for r in window._model_menu().rows}["Permissões"].value
+          == "Automático")
+    window._model_menu("permission").trigger("Perguntar antes")
+    pump(0.15)
+    check("voltar a perguntar antes desliga o modo e tira a marca do botão",
+          chat.auto is False and "Auto" not in window.btn_model.text() and window.btn_model.property("auto") == "false",
+          window.btn_model.text())
+    window._clear_hint(window.mic_hint.full())
+    pump(0.1)
+    check("o modelo em uso fica marcado e as escolhas em vigor aparecem ao lado",
+          rows["Padrão (Opus 5.5)"].selected is True and rows["Fable 5.2"].selected is False
+          and rows["Inteligência"].value == "Automática" and rows["IA"].value == "Claude",
+          f"{rows['Inteligência'].value} | {rows['IA'].value}")
+    check("as versões antigas ficam em Mais modelos", window._model_menu("more").labels() == ["Opus 4.6"],
+          str(window._model_menu("more").labels()))
+    menu.open_at(window.btn_model, above=True, align_right=True)
+    pump(0.15)
+    shot("0e-modelo", menu)
+    edge = window.btn_model.mapToGlobal(QPoint(window.btn_model.width(), 0))
+    check("o menu abre acima do botão do modelo, alinhado à direita dele",
+          abs(menu.frameGeometry().right() - edge.x()) <= 2 and menu.frameGeometry().bottom() < edge.y(),
+          f"{menu.frameGeometry()} x {edge}")
+    menu.trigger("Inteligência")
+    pump(0.15)
+    popup = QApplication.activePopupWidget()
+    check("a linha Inteligência troca o menu pela lista de níveis",
+          getattr(popup, "page", "") == "effort"
+          and popup.labels() == ["Automática", "Baixa", "Média", "Alta", "Extra", "Máxima"],
+          str(popup.labels() if popup else None))
+    shot("0e-inteligencia", popup)
+    popup.back.clicked.emit()
+    pump(0.15)
+    popup = QApplication.activePopupWidget()
+    check("o topo da lista volta para os modelos", getattr(popup, "page", "") == "models")
+    popup.trigger("IA")
+    pump(0.15)
+    popup = QApplication.activePopupWidget()
+    labels = popup.labels()
+    rows = {row.text: row for row in popup.rows}
+    check("a linha IA lista as IAs e o Procurar de novo",
+          labels == ["Claude", "Codex", "Ollama", "LM Studio", "Procurar de novo"], str(labels))
     check("IA que a máquina não tem fica desligada e diz o motivo",
           rows["Codex"].property("off") == "true" and "npm" in rows["Codex"].search
           and rows["Ollama"].property("off") == "false")
-    check("a IA e o modelo em uso ficam marcados",
-          rows["Claude"].selected is True and rows["Ollama"].selected is False
-          and rows["Padrão (Opus 5.5)"].selected is True and rows["Fable 5.2"].selected is False)
-    check("a inteligência oferece os níveis do modelo",
-          [b.text() for b in menu.segment_buttons] == ["Auto", "Baixa", "Média", "Alta", "Extra", "Máx."],
-          str([b.text() for b in menu.segment_buttons]))
-    menu.open_at(window.btn_model, above=True)
-    pump(0.15)
-    shot("0e-modelo", menu)
-    menu.trigger("Fable 5.2")
+    check("a IA em uso fica marcada", rows["Claude"].selected is True and rows["Ollama"].selected is False)
+    shot("0e-ia", popup)
+    popup.close()
+    pump(0.05)
+    window._model_menu().trigger("Fable 5.2")
     check("escolher o modelo muda o chat e o botão",
           chat.model == "claude-fable-5-2" and window.btn_model.text() == "Fable 5.2", window.btn_model.text())
-    next(b for b in window._model_menu().segment_buttons if b.text() == "Alta").click()
+    window._model_menu("effort").trigger("Alta")
     check("escolher a inteligência muda o chat e o botão",
           chat.effort == "high" and window.btn_model.text() == "Fable 5.2 · Alta", window.btn_model.text())
-    menu = window._model_menu()
-    check("o nível em uso fica destacado",
-          [b.text() for b in menu.segment_buttons if b.property("current") == "true"] == ["Alta"])
-    menu.trigger("Haiku 5.5")
+    check("o nível em uso fica marcado na lista e aparece no menu",
+          [row.text for row in window._model_menu("effort").rows if row.selected] == ["Alta"]
+          and next(row for row in window._model_menu().rows if row.text == "Inteligência").value == "Alta")
+    window._model_menu().trigger("Haiku 5.5")
     check("os níveis acompanham o modelo escolhido",
-          [b.text() for b in window._model_menu().segment_buttons] == ["Auto", "Baixa", "Média", "Alta"])
-    window._model_menu().trigger("Procurar de novo")
+          window._model_menu("effort").labels() == ["Automática", "Baixa", "Média", "Alta"])
+    window._model_menu("more").trigger("Opus 4.6")
+    check("um modelo antigo em uso aparece ao lado de Mais modelos",
+          chat.model == "claude-opus-4-6"
+          and next(row for row in window._model_menu().rows if row.text == "Mais modelos").value == "Opus 4.6")
+    window._model_menu("provider").trigger("Procurar de novo")
     check("Procurar de novo recarrega as IAs e os modelos", chat.refreshed == 1)
-    window._model_menu().trigger("Codex")
+    window._model_menu("provider").trigger("Codex")
     check("IA indisponível não é escolhida", chat.provider == "claude")
-    window._model_menu().trigger("Ollama")
+    window._model_menu("provider").trigger("Ollama")
     pump(0.05)
     check("trocar de IA muda o chat, o botão e o convite",
           chat.provider == "ollama" and window.btn_model.text().startswith("Ollama · qwen3")
           and window.input.placeholderText() == "Fale com o Ollama…",
           f"{window.btn_model.text()} | {window.input.placeholderText()}")
-    menu = window._model_menu()
-    labels = menu.labels()
+    labels = window._model_menu().labels()
     check("cada IA mostra só os modelos e os níveis dela",
-          "qwen3:8b" in labels and "Fable 5.2" not in labels
-          and [b.text() for b in menu.segment_buttons] == ["Deslig.", "Ligada"], str(labels))
+          labels == ["qwen3:8b", "gemma3:4b", "Inteligência", "Permissões", "IA"]
+          and "difícil de desfazer" in window._model_menu("permission").rows[1].search
+          and window._model_menu("effort").labels() == ["Desligada", "Ligada"], str(labels))
     check("os MCPs da conta só aparecem com o Claude",
           "MCPs da conta do Claude" not in window._settings_menu().labels())
     menu = window._skills_menu()
     check("poucas skills aparecem sem campo de busca", menu.labels() == ["/compact"] and menu.field is None)
-    window._model_menu().trigger("Claude")
+    window._model_menu("provider").trigger("Claude")
     chat.set_model("")
     chat.set_effort("")
     menu = window._skills_menu()
     labels = menu.labels()
     check("o seletor lista os comandos e as skills da IA em uso",
           len(labels) == 13 and labels[0] == "/compact" and "/skill-7" in labels and menu.field is not None, str(labels))
-    menu.open_at(window.btn_skills, above=True)
+    window._attach_menu().trigger("Skills")
     pump(0.15)
+    menu = QApplication.activePopupWidget()
+    check("a linha Skills do + abre a lista de skills, com a busca e a volta para o +",
+          menu is not None and menu.field is not None and menu.back is not None and len(menu.rows) == 13)
     menu.field.setText("número 7")
     check("a busca filtra pelo nome e pela descrição",
           [row.text for row in menu.rows if not row.isHidden()] == ["/skill-7"])
@@ -344,6 +430,48 @@ def main() -> None:
     window.input.setPlainText("/skill-7 resuma este arquivo")
     window._use_skill("skill-3")
     check("escolher outra skill troca só o comando", window.input.toPlainText() == "/skill-3 resuma este arquivo")
+    window.input.clear()
+    check("o compositor não tem mais um botão só para as skills", not hasattr(window, "btn_skills"))
+
+    # --------------------------------------------------- skills pelo "/"
+    window.input.focus_changed.emit(True)
+    window.input.setPlainText("/")
+    pump(0.1)
+    check('digitar "/" abre a lista de skills e comandos, os comandos primeiro',
+          window.slash.isVisible() and len(window.slash.names) == 13 and window.slash.names[0] == "compact",
+          str(window.slash.names))
+    top = window.composer.mapTo(window.panel, QPoint(0, 0))
+    check("a lista fica logo acima do campo, da largura dele",
+          window.slash.geometry().bottom() < top.y() and window.slash.width() == window.composer.width()
+          and window.slash.geometry().top() > window.header.geometry().bottom(), str(window.slash.geometry()))
+    window.input.setPlainText("/skill-1")
+    pump(0.1)
+    check("o que vem depois da barra filtra a lista",
+          window.slash.names == ["skill-1", "skill-10", "skill-11"], str(window.slash.names))
+    QTest.keyClick(window.input, Qt.Key.Key_Down)
+    check("as setas andam pela lista sem tirar o cursor do campo",
+          window.slash.current() == "skill-10" and window.slash.rows[1].property("current") == "true")
+    shot("0g-barra")
+    sent = len(chat.sent)
+    QTest.keyClick(window.input, Qt.Key.Key_Return)
+    pump(0.05)
+    check("Enter escolhe a skill em vez de enviar a mensagem",
+          window.input.toPlainText() == "/skill-10 " and len(chat.sent) == sent and not window.slash.isVisible(),
+          window.input.toPlainText())
+    window.input.setPlainText("/sk")
+    pump(0.05)
+    window.slash.rows[2].clicked.emit()
+    check("clicar numa linha da lista também escolhe",
+          window.input.toPlainText() == f"/{window.slash.names[2]} " and not window.slash.isVisible(),
+          window.input.toPlainText())
+    window.input.setPlainText("/sk")
+    QTest.keyClick(window.input, Qt.Key.Key_Escape)
+    window.input.setPlainText("/ski")
+    pump(0.05)
+    check("Esc fecha a lista sem minimizar o painel, e ela não volta nesse comando",
+          not window.slash.isVisible() and window.panel.isVisible())
+    window.input.setPlainText("texto com / no meio")
+    check("uma barra no meio do texto não abre a lista", not window.slash.isVisible())
     window.input.clear()
     menu = window._settings_menu()
     check("os ajustes do chat têm skills e MCPs da conta",
@@ -365,6 +493,16 @@ def main() -> None:
           and window.tips.keys.isVisible() and window.tips.keys.text() == "Ctrl+Alt+F10",
           f"{window.tips.text.text()} | {window.tips.keys.text()}")
     shot("0d-dica", window.tips.window)
+    window.tips.show_for(window.mascot)  # uma dica larga antes de uma curta
+    pump(0.05)
+    wide = window.tips.window.width()
+    window.tips.show_for(window.btn_mic)
+    pump(0.05)
+    tip = window.tips.window.frameGeometry()
+    middle = window.btn_mic.mapToGlobal(QPoint(window.btn_mic.width() // 2, 0))
+    check("a dica fica centrada em cima do botão, mesmo depois de uma dica mais larga",
+          tip.width() < wide and abs(tip.center().x() - middle.x()) <= 2 and tip.bottom() < middle.y(),
+          f"{tip} x {middle}, antes {wide}")
     window.tips.hide()
     window.tips.DELAY_MS = 30
     place = QPointF(5, 5)
@@ -396,7 +534,9 @@ def main() -> None:
           "Ctrl+Alt+F10" in info and "Ctrl+Alt+F9" in info and "microfone" in info and "chat" in info)
     check("comandos listam marcar a tela e texto selecionado",
           "Ctrl+Alt+F7" in info and "Marca a tela" in info and "Ctrl+Alt+F6" in info)
-    check("comandos listam os gestos", "Clique esquerdo" in info and "Joinha" in info)
+    check("comandos listam os gestos",
+          "Moldura com as duas mãos" in info and "Passar a mão aberta" in info and "Indicador + mínimo" in info
+          and "Joinha" in info and "Clique esquerdo" not in info)
     shot("2-comandos")
     window._show_page(0)
     pump(0.1)
@@ -407,6 +547,40 @@ def main() -> None:
     window._send()
     pump(0.2)
     check("Enviar manda o texto ao chat", chat.sent == ["que horas são?"] and window.input.toPlainText() == "")
+    # ---- contexto: a IA sabe em que tela está, o que o usuário usava e o modo de permissões
+    where = window.where()
+    monitors = [m for m in companion_module.screen_mod.list_monitors() if not m["all"]]
+    check("o mascote sabe em que monitor está, na numeração das capturas",
+          where.get("monitor") in [m["index"] for m in monitors] and where.get("monitors") == len(monitors)
+          and tuple(where.get("size") or ()) in [(m["width"], m["height"]) for m in monitors], str(where))
+    check("a mensagem leva o contexto: a tela do mascote e o modo de permissões",
+          f"monitor {where.get('monitor')}" in chat.contexts[-1] and "modo perguntar antes" in chat.contexts[-1]
+          and "ditada" not in chat.contexts[-1], chat.contexts[-1])
+    check("o contexto não aparece na conversa", "monitor" not in window.transcript_text().lower())
+    pair = [{"index": 0, "left": -1920, "top": 0, "width": 3840, "height": 1080, "all": True, "primary": False},
+            {"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080, "all": False, "primary": True},
+            {"index": 2, "left": -1920, "top": 0, "width": 1920, "height": 1080, "all": False, "primary": False}]
+    check("o monitor do mascote é o que contém o mascote, mesmo à esquerda do primário",
+          companion_module._monitor_at(-300, 900, pair)["index"] == 2
+          and companion_module._monitor_at(1800, 1000, pair)["index"] == 1
+          and companion_module._monitor_at(5000, 10, pair) is None)
+    check("o servidor pergunta ao mascote em que tela ele está",
+          ipc.call(TMP, "ui", "where") == where, str(ipc.call(TMP, "ui", "where")))
+    from claude_gesture_mcp import server as server_module
+
+    check("o servidor sabe o monitor do mascote", server_module._mascot_monitor() == where.get("monitor"))
+    check("`screen_info` marca o monitor em que o mascote está",
+          server_module.screen_info().count("[o mascote está aqui]") == 1, server_module.screen_info())
+    os.environ["CLAUDE_GESTURE_CHAT"] = "mascot"
+    try:
+        said = server_module._capture(None)[0].text
+    finally:
+        del os.environ["CLAUDE_GESTURE_CHAT"]
+    check("no chat do mascote, a captura sem monitor é a da tela em que ele está",
+          said.startswith(f"Monitor {where.get('monitor')} (onde o mascote está)"), said)
+    plain = server_module._capture(None)[0].text
+    check("fora do chat do mascote, a captura sem monitor continua sendo a do primário",
+          plain.startswith(f"Monitor {companion_module.screen_mod.primary_index()} |"), plain)
     check_stop = window.btn_send.property("mode") == "stop" and window.btn_send.isEnabled()
     check("botão vira Parar durante a resposta", check_stop)
     check("boas-vindas somem com a primeira mensagem", window._empty is None)
@@ -428,6 +602,13 @@ def main() -> None:
     chat.assistant_delta.emit("São **15h**. ")
     pump(0.15)
     check("resposta aparece enquanto é escrita", window._stream is not None and "15h" in window._stream.raw)
+    stream, tall = window._stream, window._stream.height()
+    for _ in range(6):
+        stream.set_text(stream.raw)
+    check("reescrever a resposta sem linha nova não muda a altura (o texto subia e descia ao ser escrito)",
+          stream.height() == tall, f"{tall} -> {stream.height()}")
+    check("o cursor vira a barra de texto sobre a resposta, que é selecionável",
+          stream.cursor().shape() == Qt.CursorShape.IBeamCursor)
     for piece in range(40):
         chat.assistant_delta.emit(f"Linha {piece} de uma resposta comprida que ocupa bastante espaço no painel. ")
         if piece % 8 == 0:
@@ -457,6 +638,8 @@ def main() -> None:
     pump(0.2)
     check("fala transcrita é enviada sozinha", chat.sent[-1] == "abra o bloco de notas" and window.btn_mic.property("recording") == "false",
           str(chat.sent))
+    check("a IA é avisada de que a mensagem foi ditada e pode ter erro de transcrição",
+          "ditada por voz" in chat.contexts[-1], chat.contexts[-1])
     chat.finish("Pronto.")
     window._on_mic_event(("error", "O Windows não deixou abrir o microfone."))
     pump(0.1)
@@ -495,9 +678,33 @@ def main() -> None:
 
     overlay = AnnotationOverlay(QGuiApplication.primaryScreen())
     overlay.finished.connect(results_seen.append)
+    asked: list = []
+    overlay.dictate.connect(asked.append)
     overlay.show()
     pump(0.2)
+    check("marcação pelo mouse explica que dá para ditar", "dite" in overlay.hint.text() and not overlay.hands,
+          overlay.hint.text())
+    check("sem marcação não há o que ditar nem o que enviar",
+          not overlay.btn_mic.isEnabled() and not overlay.btn_send.isEnabled())
+    overlay.accept()
+    check("pelo mouse, enviar sem marcação não faz nada", len(results_seen) == 1)
     overlay.add_mark(QRect(100, 100, 200, 80))
+    overlay._edit(0)
+    overlay.editor.setText("digitado")
+    overlay.btn_mic.click()
+    check("o botão Ditar comentário pede o ditado da marcação em edição", asked == [0], str(asked))
+    overlay.set_mic("listening", 0)
+    check("começar a ditar guarda o que já foi digitado",
+          overlay.marks[0]["comment"] == "digitado" and overlay.editor.isHidden())
+    check("enquanto ouve, o botão vira Parar de ouvir e enviar espera",
+          overlay.btn_mic.text() == "Parar de ouvir" and not overlay.btn_send.isEnabled()
+          and "Ouvindo o comentário da marcação 1" in overlay.hint.text(), overlay.hint.text())
+    overlay.accept()
+    check("enviar no meio do ditado não fecha a marcação", len(results_seen) == 1)
+    overlay.set_mic("idle")
+    check("o texto ditado entra depois do digitado",
+          overlay.add_comment("e falado") and overlay.marks[0]["comment"] == "digitado e falado")
+    overlay.marks[0]["comment"] = ""
     overlay.accept()
     pump(0.2)
     before = len(chat.sent)
@@ -516,6 +723,43 @@ def main() -> None:
     window.attach("Texto selecionado: abc", "Texto selecionado por mim na tela:\n<<<\nabc\n>>>")
     window._remove_attachment(0)
     check("anexo pode ser removido", not window._attachments and window.attach_row.isHidden())
+
+    # ---- colar um print no campo de texto: antes a imagem era descartada sem aviso
+    from PySide6.QtCore import QMimeData
+
+    picture = QImage(640, 360, QImage.Format.Format_RGB32)
+    picture.fill(0x2B6CB0)
+    pasted = QMimeData()
+    pasted.setImageData(picture)
+    check("o campo de texto aceita uma imagem colada", window.input.canInsertFromMimeData(pasted))
+    window.input.setPlainText("você não está conseguindo interagir no meu windows:")
+    window.input.insertFromMimeData(pasted)
+    pump(0.2)
+    check("o print colado vira anexo, com miniatura, e o texto digitado fica",
+          len(window._attachments) == 1 and window._attachments[0]["label"] == "Imagem colada"
+          and len(window._attachments[0]["images"]) == 1 and window._attachments[0]["preview"] is not None
+          and not window.attach_row.isHidden() and window.input.toPlainText().endswith("windows:"),
+          str([item["label"] for item in window._attachments]))
+    words = QMimeData()
+    words.setText(" veja")
+    window.input.moveCursor(QTextCursor.MoveOperation.End)
+    window.input.insertFromMimeData(words)
+    check("colar texto continua colando texto", window.input.toPlainText().endswith(" veja") and len(window._attachments) == 1)
+    path = os.path.join(TMP, "erro.png")
+    picture.save(path, "PNG")
+    from PySide6.QtCore import QUrl
+
+    dropped = QMimeData()
+    dropped.setUrls([QUrl.fromLocalFile(path), QUrl.fromLocalFile(os.path.join(TMP, "config.json"))])
+    window.input.insertFromMimeData(dropped)
+    check("arquivo de imagem solto no campo também vira anexo; outros arquivos não", len(window._attachments) == 2)
+    window._remove_attachment(1)
+    window._send()
+    pump(0.2)
+    check("a imagem colada vai para a IA junto com a mensagem",
+          len(chat.images[-1]) == 1 and chat.images[-1][0][:2] == b"\xff\xd8" and "Imagem colada" in chat.sent[-1]
+          and chat.sent[-1].endswith("windows: veja") and not window._attachments, chat.sent[-1][-80:])
+    chat.finish("Agora vi o print.")
     overlay = AnnotationOverlay(QGuiApplication.primaryScreen())
     overlay.finished.connect(results_seen.append)
     overlay.show()
@@ -547,7 +791,7 @@ def main() -> None:
     rows = chat_rows()
     texts = [label.text() for label in window.pages.currentWidget().findChildren(QLabel)]
     check("a lista agrupa por dia e marca a conversa aberta",
-          len(rows) == 2 and "HOJE" in texts and texts.count("aberta agora") == 1
+          len(rows) == 2 and "Hoje" in texts and texts.count("aberta agora") == 1
           and any("2 mensagens" in t for t in texts), str(texts))
     old_row = next(row for row in rows if row.property("chat_id") == first_id)
     spy = PressSpy()
@@ -614,20 +858,25 @@ def main() -> None:
     width, height = window.panel.width(), window.panel.height()
     spot = window.mascot.mapToGlobal(window.mascot.rect().bottomRight())
     corner = window.panel.mapToGlobal(window.panel.rect().bottomRight())
+    view, answers = window.view, window.view.findChildren(ClaudeText)
     window._on_grip(-5, -5)
     pump(0.05)
-    frozen, seen, steady = window.geometry(), set(), True
+    frozen, seen, steady, fitted = window.geometry(), set(), True, set()
     for step in range(1, 17):
         window._on_grip(-5 * step, -40 * step // 16)
         pump(0.02)
         seen.add(window.panel.width())
+        fitted.add(answers[0].width())
+        steady = steady and answers[0].width() == window.view.content_width
         steady = steady and window.geometry() == frozen \
             and window.mascot.mapToGlobal(window.mascot.rect().bottomRight()) == spot \
             and window.panel.mapToGlobal(window.panel.rect().bottomRight()) == corner
     check("durante o arrasto do canto a janela não muda e o mascote não sai do lugar", steady and len(seen) > 8,
           f"{len(seen)} larguras, janela {window.geometry()} x {frozen}")
+    check("durante o arrasto os textos acompanham a largura do painel", len(fitted) > 8, str(sorted(fitted)))
     window._on_grip_done()
     pump(0.3)
+    check("soltar o canto não remonta a interface", window.view is view and answers[0].isVisible())
     check("ao soltar, a janela volta a servir no conteúdo e o mascote continua no lugar",
           window.size() == window.layout().sizeHint()
           and window.mascot.mapToGlobal(window.mascot.rect().bottomRight()) == spot,
@@ -641,20 +890,91 @@ def main() -> None:
     window._on_grip_done()
     pump(0.3)
 
+    # ------------------- mudar de tamanho sem a janela sumir nem sair do lugar
+    # A janela translúcida vai para a geometria nova já com a imagem certa, numa chamada só ao Windows.
+    # Antes ela era escondida e mostrada de novo, e piscava ao soltar o canto e ao abrir e fechar o painel.
+    hidden, swaps = [], []
+    real_cloak, real_present = companion_module._cloak, companion_module._present
+
+    def spy_cloak(hwnd, hide):
+        hidden.append(bool(hide))
+        real_cloak(hwnd, hide)
+
+    def spy_present(hwnd, image, x, y):
+        done = real_present(hwnd, image, x, y)
+        swaps.append((done, image.width(), image.height(), x, y))
+        return done
+
+    def agreed() -> bool:
+        """O Windows e o Qt dizem a mesma coisa sobre onde a janela está?"""
+        ratio, g = window.devicePixelRatioF(), window.geometry()
+        left, top, right, bottom = companion_module._window_rect(int(window.winId()))
+        return (abs((right - left) - g.width() * ratio) <= 1 and abs((bottom - top) - g.height() * ratio) <= 1
+                and (right - left, bottom - top) == swaps[-1][1:3] and (left, top) == swaps[-1][3:5])
+
+    companion_module._cloak, companion_module._present = spy_cloak, spy_present
+    try:
+        spot = window.mascot.mapToGlobal(window.mascot.rect().bottomRight())
+        steps = {}
+        window._on_grip(-5, -5)
+        pump(0.1)
+        steps["começar a arrastar o canto"] = (len(swaps), agreed())
+        window._on_grip(-60, -40)
+        pump(0.1)
+        window._on_grip_done()
+        pump(0.2)
+        steps["soltar o canto"] = (len(swaps), agreed())
+        window._set_panel(False)
+        pump(0.2)
+        steps["fechar o painel"] = (len(swaps), agreed())
+        window._say("Um recado no balão.")
+        pump(0.2)
+        steps["mostrar o balão"] = (len(swaps), agreed())
+        window._set_panel(True)
+        pump(0.2)
+        steps["abrir o painel"] = (len(swaps), agreed())
+        check("cada mudança de tamanho é uma troca só de posição, tamanho e imagem",
+              [count for count, _ok in steps.values()] == [1, 2, 3, 4, 5] and all(done for done, *_rest in swaps),
+              f"{steps} {swaps}")
+        check("depois de cada troca o Windows e o Qt concordam sobre a janela",
+              all(ok for _count, ok in steps.values()), str(steps))
+        check("a janela não é escondida para mudar de tamanho (não pisca)", hidden == [], str(hidden))
+        check("o mascote não sai do lugar em nenhuma das trocas",
+              window.mascot.mapToGlobal(window.mascot.rect().bottomRight()) == spot)
+        check("janela do tamanho do conteúdo depois das trocas", window.size() == window.layout().sizeHint(),
+              f"{window.size()} {window.layout().sizeHint()}")
+        check("imagem vazia não é aceita na troca", real_present(int(window.winId()), QImage(), 0, 0) is False)
+    finally:
+        companion_module._cloak, companion_module._present = real_cloak, real_present
+    window._on_grip(60, 40)
+    window._on_grip_done()
+    pump(0.3)
+
     # ------------------------------------------------------------ aprovações
     chat.permission_requested.emit(7, "type_text", describe("mcp__claude-gesture__type_text", {"text": "olá"}))
     pump(0.2)
     check("pedido de aprovação aparece", window.approval.isVisible() and "Digitar" in window.approval_text.text())
     check("mascote pergunta", window.mascot.mood == "asking", window.mascot.mood)
     shot("3-aprovacao")
+    check("perguntando antes, o pedido não fala em modo automático", "Modo automático" not in window.approval_text.text())
     window._decide(False)
     pump(0.2)
     check("Negar responde ao chat", chat.resolved == [(7, False, False)], str(chat.resolved))
     check("pedido some depois da resposta", not window.approval.isVisible())
+    chat.auto = True
+    chat.permission_requested.emit(70, "process_kill", "Encerrar o processo 4")
+    pump(0.2)
+    check("no modo automático, o pedido que ainda chega explica por que precisa de confirmação",
+          window.approval.isVisible() and "Modo automático" in window.approval_text.text()
+          and "difícil de desfazer" in window.approval_text.text(), window.approval_text.text())
+    window._decide(False)
+    pump(0.2)
+    chat.auto = False
+    chat.resolved.clear()
 
     # ------------------------------------------- gestos (câmera e mão simuladas)
     script.hands = [hand(OPEN)]
-    window.engine.start(show_preview=True, control=False)
+    window.engine.start(show_preview=True)
     pump(1.2)
     st = window.engine.snapshot_state()
     check("motor roda dentro do mascote", st["running"] and st["pose"] == "open_palm", str(st))
@@ -662,6 +982,16 @@ def main() -> None:
     check("mascote copia a mão aberta", window.mascot._targets == [1.0] * 5, str(window.mascot._targets))
     check("estado dos gestos no painel", "mão aberta" in window.status.toolTip(), window.status.toolTip())
     shot("1-painel")
+    check("mão aberta parada abre o menu de gestos",
+          window._gmenu is not None and window._gmenu.isVisible() and window._hand_timer.isActive()
+          and window._gmenu.heading.text() == "Menu de gestos")
+    pump(1.6)
+    check("a mão aberta que chamou o menu, ainda levantada, não escolhe a opção 4",
+          window._gmenu is not None and window._gmenu.part.text() == "1 de 3"
+          and window._gmenu.labels()[0] == "Pausar a IA")
+    window.close_gesture_menu()
+    check("fechado o menu, o mascote para de acompanhar a mão",
+          window._gmenu is None and not window._hand_timer.isActive())
     script.hands = [hand(FIST)]
     pump(0.6)
     check("mascote fecha a mão com o punho", window.mascot._targets[1:] == [0.0] * 4, str(window.mascot._targets))
@@ -695,6 +1025,420 @@ def main() -> None:
     script.hands = []
     pump(0.2)
 
+    # ------------------------------ gestos do copiloto: moldura e passar a mão
+    menu = window._settings_menu()
+    labels = [label.text() for label in menu.findChildren(QLabel)]
+    menu.close()
+    check("ajustes não oferecem mais mover o mouse com a mão", not any("mouse" in text.lower() for text in labels),
+          str(labels))
+    info = window._info_html()
+    check("comandos explicam os gestos do copiloto",
+          "Moldura com as duas mãos" in info and "Passar a mão aberta" in info and "Gestos do mouse" not in info
+          and "Clique esquerdo" not in info)
+    window._set_panel(False)
+    pump(0.2)
+    check("comandos explicam o menu de gestos", "Mão aberta parada" in info and "1, 2, 3 ou 4 dedos" in info)
+    check("comandos explicam a marcação pelas mãos",
+          "segure parada" in info and "Dita o comentário" in info and "Captura a tela" not in info)
+    script.hands = frame_hands()
+    pump(0.45)
+    check("moldura ainda não segurada o bastante não abre a marcação", window._overlay is None)
+    pump(1.2)
+    script.hands = []
+    pump(0.3)
+    marking = window._overlay
+    guard = NoRealInput()
+    if marking is not None:
+        guard.shield(marking)
+    check("moldura com as duas mãos abre a marcação da tela, comandada pelas mãos",
+          marking is not None and marking.hands and marking.isVisible() and not window._attachments)
+    check("a marcação abre na tela do mascote, com o mascote fora da captura",
+          marking.screen_geometry == window.screen().geometry() and not window.isVisible())
+    check("a marcação acompanha as mãos pela câmera",
+          window._hand_timer.isActive() and window._marker is not None)
+    check("a dica ensina a marcar com a moldura", "moldura" in marking.hint.text() and "Joinha" in marking.hint.text(),
+          marking.hint.text())
+    window._hand_timer.stop()  # daqui em diante o teste entrega os quadros das mãos
+    clock = [time.monotonic() + 5.0]
+    started: list = []
+    window.recorder.start = lambda: started.append(True)
+
+    def hands_for(seconds: float, box=None, pose=None) -> None:
+        for _ in range(round(seconds * 30)):
+            clock[0] += 1 / 30
+            window._hand_step(box, 0.2 if box else 0.0, pose, clock[0])
+        pump(0.05)
+
+    middle, corner = (0.40, 0.30, 0.60, 0.74), (0.14, 0.12, 0.44, 0.62)
+    hands_for(0.5, middle)
+    live = marking._hand_rect
+    check("a moldura vira um retângulo na tela, com o tempo para fixar",
+          live is not None and 0 < marking._hand_progress < 1 and not marking.marks
+          and abs(live.width() - 0.09 * marking.width()) < 4 and "Segure parada" in marking.hint.text(),
+          f"{live} {marking._hand_progress}")
+    if shots:
+        marking.grab().save(str(shots / "7a-moldura-na-tela.png"))
+    hands_for(0.8, middle)
+    check("moldura parada fixa a marcação", len(marking.marks) == 1 and marking._hand_rect is None
+          and marking.marks[0]["rect"].center().x() == live.center().x(), str(marking.marks))
+    check("a dica passa a ensinar o ditado e o envio",
+          "Marcação 1 feita" in marking.hint.text() and "Indicador + mínimo dita" in marking.hint.text(),
+          marking.hint.text())
+    hands_for(1.5, middle)
+    check("a mesma moldura não marca de novo", len(marking.marks) == 1)
+
+    window.engine._emit("pose", pose="rock", fingers_up=2)
+    window.engine._emit("swipe", direction="left")
+    spot = QPoint(window._anchor)
+    pump(0.5)
+    check("com a marcação aberta, as poses e o passar a mão não comandam o chat",
+          len(dictations) == 1 and window._anchor == spot and not window.isVisible())
+
+    hands_for(1.6, None, "rock")
+    check("o gesto do microfone dita o comentário da marcação",
+          started == [True] and window._mark_dictation and marking._mic_state == "listening"
+          and "Ouvindo o comentário da marcação 1" in marking.hint.text(), marking.hint.text())
+    window._on_mic_event(("level", 0.4))
+    window._on_mic_event(("speech",))
+    hands_for(1.6, None, "thumbs_up")
+    check("joinha no meio do ditado não envia", window._overlay is marking and not chat.busy)
+    window._on_mic_event(("transcribing",))
+    check("a marcação mostra que está transcrevendo", "Transcrevendo" in marking.hint.text()
+          and "Transcrevendo" in marking._shown_comment(marking.marks[0]))
+    typed = window.input.toPlainText()
+    window._on_mic_event(("text", "troque este título"))
+    check("o texto ditado vira o comentário da marcação, e não uma mensagem do chat",
+          marking.marks[0]["comment"] == "troque este título" and not window._mark_dictation
+          and marking._mic_state == "idle" and window.input.toPlainText() == typed, str(marking.marks))
+
+    hands_for(0.5, None, None)
+    hands_for(1.4, corner)
+    check("outra moldura marca outra região, maior e noutro ponto",
+          len(marking.marks) == 2 and marking.marks[1]["rect"].width() > 2 * marking.marks[0]["rect"].width()
+          and marking.marks[1]["rect"].center().x() > marking.marks[0]["rect"].center().x(), str(marking.marks))
+    hands_for(1.6, None, "thumbs_down")
+    check("polegar para baixo desfaz a última marcação", len(marking.marks) == 1 and window._overlay is marking)
+    hands_for(0.5, None, None)
+    hands_for(1.4, corner)
+    marking.btn_mic.click()
+    pump(0.1)
+    check("o botão Ditar comentário dita o da última marcação",
+          len(started) == 2 and marking._mic_number() == 2, f"{started} {marking._mic_number()}")
+    window._on_mic_event(("empty", "Não ouvi nada. Tente de novo."))
+    check("ditado vazio avisa na barra e deixa tentar de novo",
+          "Não ouvi nada" in marking.hint.text() and marking._mic_state == "idle" and not window._mark_dictation)
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "rock")
+    window._on_mic_event(("text", "o que é este botão?"))
+    check("o gesto do microfone dita de novo, para a última marcação",
+          len(started) == 3 and marking.marks[1]["comment"] == "o que é este botão?", str(marking.marks))
+    check("depois do ditado que deu certo, o aviso antigo some", "Não ouvi nada" not in marking.hint.text()
+          and "Marcação 2 feita" in marking.hint.text(), marking.hint.text())
+    window._show_frame(QImage(320, 240, QImage.Format.Format_RGB888))
+    check("a câmera aparece no canto da marcação, para ver as mãos",
+          marking.camera.isVisible() and marking.camera.geometry().bottom() < marking.height())
+    if shots:
+        marking.grab().save(str(shots / "7b-marcacoes-pelas-maos.png"))
+
+    before = len(chat.sent)
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "thumbs_up")
+    pump(0.3)
+    sent = chat.sent[-1] if len(chat.sent) > before else ""
+    check("joinha envia as marcações comentadas ao chat",
+          "Marquei 2 região" in sent and "1. troque este título" in sent and "2. o que é este botão?" in sent,
+          sent[:200])
+    check("a marcação fecha e o mascote volta, sem acompanhar mais as mãos",
+          window._overlay is None and window.isVisible() and window._marker is None
+          and not window._hand_timer.isActive())
+    chat.finish("Feito.")
+    pump(0.2)
+
+    window.start_annotation(hands=True)
+    window.start_annotation(hands=True)
+    pump(0.5)
+    marking = window._overlay
+    guard.shield(marking)
+    window._hand_timer.stop()
+    check("pedir a marcação duas vezes abre uma só", marking is not None and marking.hands)
+    hands_for(1.6, None, "rock")
+    check("sem marcação, o gesto do microfone não liga o microfone e avisa",
+          len(started) == 3 and "Marque uma região" in marking.hint.text(), marking.hint.text())
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "thumbs_up")
+    pump(0.3)
+    check("joinha sem marcação envia a tela inteira para o chat",
+          window._overlay is None and len(window._attachments) == 1
+          and window._attachments[0]["label"] == "Captura da tela" and len(window._attachments[0]["images"]) == 1,
+          str([a["label"] for a in window._attachments]))
+    check("o mascote volta depois da captura, com o chat aberto",
+          window.isVisible() and window.panel.isVisible() and not window.attach_row.isHidden())
+    shot("7-captura-por-gesto")
+    window._remove_attachment(0)
+
+    window.start_annotation(hands=True)
+    pump(0.5)
+    marking = window._overlay
+    guard.shield(marking)
+    window._hand_timer.stop()
+    hands_for(1.4, middle)
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "rock")
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "thumbs_down")
+    check("polegar para baixo no meio do ditado desiste do comentário, não da marcação",
+          len(marking.marks) == 1 and window._overlay is marking)
+    window._on_mic_event(("empty", "cancelado"))
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "thumbs_down")
+    hands_for(0.4, None, None)
+    hands_for(1.6, None, "thumbs_down")
+    pump(0.3)
+    check("polegar para baixo sem marcação fecha sem anexar nada",
+          window._overlay is None and not window._attachments and window.isVisible())
+    del window.recorder.start
+
+    # ------------------------------------------------------- menu de gestos
+    def fingers_for(seconds: float, pose=None) -> None:
+        for _ in range(round(seconds * 30)):
+            clock[0] += 1 / 30
+            window._menu_step(pose, clock[0])
+        pump(0.05)
+
+    def choose(pose: str) -> None:  # larga a pose anterior e segura a nova
+        fingers_for(0.4, None)
+        fingers_for(1.0, pose)
+
+    def labels() -> list[str]:
+        return window._gmenu.labels() if window._gmenu is not None else []
+
+    def reopen(*path: str) -> None:
+        window.open_gesture_menu()
+        window._hand_timer.stop()  # o teste entrega as poses
+        for pose in path:
+            choose(pose)
+
+    window._set_panel(True)
+    window.engine._emit("palm")
+    pump(0.5)
+    menu = window._gmenu
+    check("o evento da mão aberta parada abre o menu de gestos",
+          menu is not None and menu.isVisible() and window._hand_timer.isActive())
+    window._hand_timer.stop()
+    check("o menu começa com parar ou pausar a IA, nova conversa e modelo",
+          labels() == ["Pausar a IA", "Nova conversa", "Modelo e permissões", "Mais opções"]
+          and menu.part.text() == "1 de 3", f"{labels()} {menu.part.text()}")
+    check("o menu não tira o foco de quem o usuário está usando", not menu.isActiveWindow())
+    area = window.screen().availableGeometry()
+    check("o menu fica ao lado do mascote, dentro da tela",
+          area.contains(menu.frameGeometry()) and not menu.frameGeometry().intersects(window.frameGeometry()),
+          f"{menu.frameGeometry()} x {window.frameGeometry()}")
+    window._finger.reset(blocked=4)  # como ao abrir: a mão aberta ainda está levantada
+    window._menu_seen = None  # o relógio do teste anda à frente do relógio de verdade
+    fingers_for(1.5, "open_palm")
+    check("enquanto não é largada, a mão aberta não escolhe a opção 4",
+          window._gmenu is menu and menu.part.text() == "1 de 3")
+    fingers_for(0.35, "victory")
+    progress = menu.rows[2]._progress
+    check("a opção pedida pelos dedos enche enquanto o gesto é segurado",
+          progress is not None and 0.3 < progress < 0.7 and menu.rows[1]._progress is None, str(progress))
+    if shots:
+        menu.grab().save(str(shots / "8-menu-de-gestos.png"))
+    resets = chat.resets
+    fingers_for(0.6, "victory")
+    check("dois dedos escolhem Nova conversa e o menu fecha",
+          chat.resets == resets + 1 and window._gmenu is None and window.panel.isVisible()
+          and not window.chat_data["messages"], str(chat.resets))
+
+    reopen("three")
+    check("três dedos abrem Modelo e permissões, com o valor de cada um",
+          labels() == ["Modelo", "Inteligência", "Permissões", "IA"] and window._gmenu.part.text() == ""
+          and window._gmenu.rows[3].value.text() == "Perguntar" and window._gmenu.rows[4].value.text() == "Claude"
+          and "Polegar para baixo volta" in window._gmenu.foot.text(), str(labels()))
+    choose("pointing")
+    check("um dedo abre a lista de modelos, com os antigos por último",
+          labels() == ["Padrão (Opus 5.5)", "Fable 5.2", "Haiku 5.5", "Opus 4.6"]
+          and window._gmenu.rows[1].value.text() == "Atual", str(labels()))
+    if shots:
+        window._gmenu.grab().save(str(shots / "8b-menu-modelos.png"))
+    choose("three")
+    check("escolher o modelo pelos dedos troca o modelo e fecha o menu",
+          chat.models["claude"] == "haiku" and window._gmenu is None, str(chat.models))
+    chat.set_model("")
+
+    reopen("three", "three")
+    check("a página de permissões tem os dois modos", labels() == ["Perguntar antes", "Automático"], str(labels()))
+    choose("four")
+    check("número sem opção não faz nada", labels() == ["Perguntar antes", "Automático"])
+    choose("victory")
+    check("dois dedos ligam o modo automático", chat.auto and window._gmenu is None)
+    window._pick_auto(False)
+
+    reopen("three", "thumbs_down")
+    check("polegar para baixo volta para a página anterior", labels()[:2] == ["Pausar a IA", "Nova conversa"]
+          and "Polegar para baixo fecha" in window._gmenu.foot.text(), str(labels()))
+    choose("thumbs_down")
+    check("polegar para baixo na primeira página fecha o menu", window._gmenu is None)
+
+    reopen("four")
+    check("quatro dedos passam para as próximas opções",
+          labels() == ["Conversas", "Skills", "Minimizar o painel", "Mais opções"]
+          and window._gmenu.part.text() == "2 de 3", f"{labels()} {window._gmenu.part.text()}")
+    choose("open_palm")
+    check("a mão aberta vale como quatro dedos",
+          labels() == ["Ajustes", "Mais opções"] and window._gmenu.part.text() == "3 de 3", str(labels()))
+    choose("four")
+    check("depois da última parte, o menu volta para a primeira", window._gmenu.part.text() == "1 de 3")
+    window.close_gesture_menu()
+
+    saved_chats = window.store.list(9)
+    reopen("four", "pointing")
+    check("Conversas lista as conversas guardadas, da mais recente para a mais antiga",
+          bool(saved_chats) and labels()[0] == saved_chats[0]["title"][:34]
+          and window._gmenu.heading.text() == "Conversas", f"{labels()} {[c['title'] for c in saved_chats]}")
+    choose("pointing")
+    check("um dedo abre a conversa escolhida",
+          window.chat_data["id"] == saved_chats[0]["id"] and window._gmenu is None and window.panel.isVisible())
+
+    reopen("four", "victory")
+    check("Skills oferece os comandos primeiro, em partes de três",
+          labels() == ["/compact", "/skill-0", "/skill-1", "Mais opções"]
+          and window._gmenu.part.text() == "1 de 3", f"{labels()} {window._gmenu.part.text()}")
+    choose("victory")
+    check("escolher a skill a põe no começo da mensagem",
+          window.input.toPlainText().startswith("/skill-0 ") and window._gmenu is None, window.input.toPlainText())
+    window.input.clear()
+
+    reopen("four", "four", "pointing")
+    check("Ajustes começa pela voz, a câmera e o tamanho",
+          labels() == ["Ler as respostas em voz alta", "Mostrar a câmera", "Tamanho da interface", "Mais opções"],
+          str(labels()))
+    voice = window.voice_on
+    choose("pointing")
+    check("ligar ou desligar pelo menu muda o ajuste e deixa o menu aberto, com o valor novo",
+          window.voice_on is (not voice) and window._gmenu is not None
+          and window._gmenu.rows[1].value.text() == ("Ligado" if not voice else "Desligado"),
+          window._gmenu.rows[1].value.text() if window._gmenu else "fechado")
+    choose("pointing")
+    check("escolher de novo desfaz", window.voice_on is voice)
+    choose("four")
+    choose("four")
+    check("as ações de sair ficam no fim dos ajustes",
+          labels()[:3] == ["Comandos e atalhos", "Desligar os gestos", "Fechar o mascote"], str(labels()))
+    choose("pointing")
+    check("Comandos e atalhos abre a página de comandos",
+          window._gmenu is None and window.pages.currentIndex() == companion_module.PAGE_INFO)
+    window._show_page(companion_module.PAGE_CHAT)
+
+    chat.busy = True
+    reopen()
+    check("com a IA respondendo, a primeira opção é parar a resposta", labels()[0] == "Parar a resposta", str(labels()))
+    stops = chat.interrupted
+    choose("pointing")
+    check("um dedo para a resposta", chat.interrupted == stops + 1 and window._gmenu is None)
+    chat.busy = False
+
+    reopen("pointing")
+    check("um dedo pausa a IA", window.state.paused and window._gmenu is None)
+    reopen()
+    check("pausada, a primeira opção passa a liberar", labels()[0] == "Liberar a IA", str(labels()))
+    choose("pointing")
+    check("um dedo libera a IA", not window.state.paused)
+
+    window._set_panel(False)
+    pump(0.2)
+    reopen("four")
+    check("com o painel minimizado, o menu oferece abrir", labels()[2] == "Abrir o painel", str(labels()))
+    choose("three")
+    check("três dedos abrem o painel", window.panel.isVisible() and window._gmenu is None)
+
+    reopen()
+    script.hands = [hand(ROCK)]
+    window.engine._emit("pose", pose="rock", fingers_up=2)
+    window.engine._emit("swipe", direction="left")
+    spot = QPoint(window._anchor)
+    pump(0.5)
+    script.hands = []
+    check("com o menu aberto, o gesto do microfone e o passar a mão não valem",
+          len(dictations) == 1 and window._anchor == spot and window._gmenu is not None)
+    fingers_for(13.0, None)
+    check("sem nenhuma escolha, o menu fecha sozinho", window._gmenu is None)
+
+    # ---- limite de passos: a IA pausa a tarefa longa e continua por um clique, pela voz ou pela mão
+    window._set_panel(True)
+    chat.send("teste a coleção inteira")
+    chat.busy = False
+    chat.busy_changed.emit(False)
+    chat.turn_finished.emit(True, companion_module.STEP_LIMIT)
+    pump(0.3)
+    last = window.chat_data["messages"][-1]
+    check("no limite de passos, o painel avisa a pausa em vez de dizer que o chat falhou",
+          last["role"] == "note" and "falhou" not in last["text"] and "Continuar de onde parei" in last["text"]
+          and str(window.settings.chat_max_steps) in last["text"], last["text"])
+    reopen()
+    check("pausada no limite, a primeira opção do menu de gestos é continuar a tarefa",
+          labels()[0] == "Continuar a tarefa", str(labels()))
+    sent = len(chat.sent)
+    choose("pointing")
+    check("um dedo manda a IA continuar de onde parou",
+          len(chat.sent) == sent + 1 and chat.sent[-1] == companion_module.CONTINUE_TEXT and window._gmenu is None,
+          str(chat.sent[-1:]))
+    chat.finish("Terminei o teste da coleção.")
+    pump(0.2)
+    reopen()
+    check("depois de continuar, o menu volta a oferecer pausar a IA", labels()[0] == "Pausar a IA", str(labels()))
+    window.close_gesture_menu()
+    chat.turn_finished.emit(True, companion_module.STEP_LIMIT)
+    pump(0.2)
+    sent = len(chat.sent)
+    window._open_link(companion_module.CONTINUE_LINK)
+    check("o link Continuar do aviso também manda a IA seguir",
+          len(chat.sent) == sent + 1 and chat.sent[-1] == companion_module.CONTINUE_TEXT, str(chat.sent[-1:]))
+    window._open_link(companion_module.CONTINUE_LINK)
+    check("com a IA trabalhando, o link Continuar não manda outra mensagem", len(chat.sent) == sent + 1)
+    chat.finish("Pronto.")
+    chat.turn_finished.emit(True, "a rede caiu")
+    pump(0.2)
+    last = window.chat_data["messages"][-1]
+    check("uma falha de verdade continua aparecendo como falha, com o motivo",
+          last["role"] == "note" and last["text"] == "O chat falhou: a rede caiu", last["text"])
+
+    reopen()
+    chat.permission_requested.emit(81, "mouse_click", "Clicar (left) em (10, 20)")
+    pump(0.6)
+    check("um pedido de aprovação fecha o menu e fica com a mão", window._gmenu is None
+          and (window.engine.snapshot_state()["ask_prompt"] or "").startswith("Permitir?"))
+    window.engine._emit("palm")
+    pump(0.4)
+    check("durante o pedido, a mão aberta não abre o menu", window._gmenu is None)
+    window._decide(False)
+    pump(0.5)
+
+    window.settings.mascot_gesture_menu = False
+    window.engine._emit("palm")
+    pump(0.4)
+    check("com o menu desligado nos ajustes, a mão aberta não faz nada", window._gmenu is None)
+    window.settings.mascot_gesture_menu = True
+    reopen()
+    window.start_annotation(hands=True)
+    pump(0.5)
+    check("a moldura fecha o menu e abre a marcação", window._gmenu is None and window._overlay is not None)
+    window._overlay.cancel()
+    pump(0.3)
+    window._command_t = 0.0
+
+    home = QPoint(window._anchor)
+    window.engine._emit("swipe", direction="left")
+    pump(0.4)
+    moved = QPoint(window._anchor)
+    inside = any(s.availableGeometry().adjusted(-4, -4, 4, 4).contains(window.geometry())
+                 for s in QGuiApplication.screens())
+    check("passar a mão para a esquerda leva o mascote para a esquerda (ou para a outra tela)",
+          moved != home and inside, f"de {home} para {moved}, janela {window.geometry()}")
+    window.engine._emit("swipe", direction="right")
+    pump(0.4)
+    check("passar a mão de volta devolve o mascote ao lugar", window._anchor == home, f"{window._anchor} x {home}")
+
     # ----------------------------------------------------- canal com o servidor
     import claude_gesture_mcp.server as server
 
@@ -706,7 +1450,6 @@ def main() -> None:
             done["remote"] = getattr(r.engine, "is_remote", False)
             done["status"] = server.gestures_status()
             done["frame"] = r.engine.grab_frame().shape
-            done["configure"] = server.gestures_configure(click_ratio=0.5, save=False)
             done["show"] = server.mascot_show(message="Terminei a planilha.")
             done["stop"] = server.gestures_stop()
         except Exception as exc:
@@ -726,7 +1469,8 @@ def main() -> None:
     check("servidor usa o motor do mascote", done.get("remote") is True)
     check("gestures_status vem do mascote", "Gestos ligados" in done.get("status", ""), done.get("status", "")[:80])
     check("foto da câmera vem do mascote", done.get("frame") == (480, 640, 3), str(done.get("frame")))
-    check("gestures_configure chega ao motor do mascote", window.engine.logic.click_ratio == 0.5)
+    check("servidor explica que os gestos não movem o mouse", "não movem o mouse" in done.get("status", ""),
+          done.get("status", "")[:120])
     check("recado do Claude aparece no balão",
           window.balloon.isVisible() and "planilha" in window.balloon.text(), window.balloon.text())
     check("o balão não tira o mascote do lugar",

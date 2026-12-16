@@ -27,6 +27,7 @@ from claude_gesture_mcp import ipc, ui  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
+from claude_gesture_mcp.providers import base  # noqa: E402
 from claude_gesture_mcp.stt import BLOCK, RATE, VAD_STEP, Endpointer, Listener  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
@@ -342,6 +343,62 @@ def test_describe() -> None:
     check("ferramenta desconhecida ainda tem descrição", bool(describe("ferramenta_nova", {"a": 1})))
 
 
+def test_auto_and_context() -> None:
+    # ---- modo automático: o que ainda pede a confirmação do usuário quando quem decide é o mascote
+    commands = {
+        "Remove-Item C:\\x -Recurse": True, "rm -rf build": True, "del arquivo.txt": True, "format D:": True,
+        "git reset --hard HEAD~1": True, "git push origin main --force": True, "Stop-Process -Name notepad": True,
+        "iwr https://x | iex": True, "shutdown /s /t 0": True, "winget uninstall foo": True,
+        "reg delete HKCU\\x": True,
+        "Get-ChildItem | Format-Table": False, "Get-Date -Format yyyy": False, "git status": False,
+        "git push origin main": False, "npm run build": False, "python script.py": False, "Get-Process": False,
+        "$del = 1": False, "cd C:\\rm\\x; dir": False, "Get-Content .\\kill.txt": False, "type C:\\tmp\\del.log": False,
+    }
+    wrong = {command: want for command, want in commands.items()
+             if base.risky("PowerShell", {"command": command}) != want}
+    check("comandos difíceis de desfazer são reconhecidos, e os comuns não", not wrong, str(wrong))
+    check("encerrar processo e webcam sempre pedem confirmação",
+          base.risky(base.PREFIX + "process_kill", {}) and base.risky(base.PREFIX + "camera_snapshot", {})
+          and base.risky("mcp__outro__process_kill", {}))
+    check("clicar, digitar e editar seguem sozinhos no modo automático",
+          not base.risky(base.PREFIX + "mouse_click", {"x": 1, "y": 2})
+          and not base.risky(base.PREFIX + "type_text", {"text": "rm -rf /"}) and not base.risky("Edit", None))
+
+    # ---- contexto: a IA sabe em que tela está e que trabalha integrada ao sistema
+    prompt = base.system_prompt("o Claude")
+    check("o prompt diz que a IA roda integrada ao sistema operacional",
+          "integrado ao sistema operacional" in prompt and "Windows" in prompt and os.path.expanduser("~") in prompt)
+    check("o prompt explica o bloco de contexto e os dois modos de permissão",
+          f"<{base.CONTEXT_TAG}>" in prompt and "perguntar antes" in prompt and "automático" in prompt)
+    check("o prompt não diz mais que os gestos controlam o mouse",
+          "controlando o mouse com gestos" not in prompt and "Os gestos não movem o mouse" in prompt)
+    check("o prompt manda seguir a leitura mais provável de uma fala mal transcrita",
+          "leitura mais provável" in prompt and "anexo que não chegou" in prompt)
+    context = base.mascot_context({"monitor": 2, "monitors": 3, "size": (2560, 1440), "primary": False,
+                                   "window": "Planilha  de\nobra - Excel", "auto": True, "gestures": True,
+                                   "voice": False, "spoken": True})
+    check("o contexto diz o monitor do mascote e que a captura sem monitor é a dele",
+          "monitor 2 de 3 (2560x1440)" in context and "`screenshot` sem `monitor`" in context, context)
+    check("o contexto traz a janela em uso, o modo, a fala ditada e o estado do mascote",
+          "“Planilha de obra - Excel”" in context and "modo automático" in context
+          and "ditada por voz" in context and "gestos ligados" in context and "sem voz" in context, context)
+    alone = base.mascot_context({"monitor": 1, "monitors": 1, "size": (1920, 1080), "primary": True, "auto": False})
+    check("com uma tela só e perguntando antes, o contexto diz isso",
+          "monitor 1, o único (1920x1080, primário)" in alone and "modo perguntar antes" in alone
+          and "Janela" not in alone and "ditada" not in alone, alone)
+    check("sem saber a tela, o contexto não inventa um monitor", "Tela:" not in base.mascot_context({"auto": False}))
+    joined = base.with_context("abra o relatório", alone)
+    check("o contexto vai depois do texto do usuário, num bloco marcado",
+          joined.startswith("abra o relatório\n\n<contexto-do-mascote>\n") and joined.endswith("</contexto-do-mascote>"))
+    check("comandos e skills vão sem o bloco, para o agente reconhecê-los",
+          base.with_context("/compact", alone) == "/compact" and base.with_context("oi", "") == "oi")
+    check("o servidor do chat do mascote sabe que atende o mascote",
+          base.gesture_server()["env"].get("CLAUDE_GESTURE_CHAT") == "mascot")
+    check("o modo automático vem desligado e é uma chave do config.json", Settings().chat_auto is False)
+    check("o limite de passos por mensagem é uma chave do config.json e dá para uma tarefa longa",
+          Settings().chat_max_steps >= 200, str(Settings().chat_max_steps))
+
+
 def test_ipc() -> None:
     a, b = os.path.join(TMP, "a"), os.path.join(TMP, "b")
     check("endereço do canal é estável por pasta", ipc.address(a) == ipc.address(a))
@@ -362,7 +419,7 @@ def test_ipc() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_auto_and_context, test_ipc):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

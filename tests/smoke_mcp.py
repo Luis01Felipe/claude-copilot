@@ -122,7 +122,7 @@ async def run(args) -> None:
             init = await session.initialize()
             check("initialize", True, f"servidor {init.server_info.name} {init.server_info.version}")
             tools = (await session.list_tools()).tools
-            check("list_tools", len(tools) == 33, f"{len(tools)} ferramentas")
+            check("list_tools", len(tools) == 31, f"{len(tools)} ferramentas")
 
             res = await session.call_tool("screen_info", {})
             info = text_of(res)
@@ -236,10 +236,10 @@ async def run(args) -> None:
             check("gestures_wait exige gestos ligados", is_error(res))
 
             if args.camera:
-                res = await session.call_tool("gestures_start", {"control_mouse": False, "show_preview": True},
+                res = await session.call_tool("gestures_start", {"show_preview": True},
                                               read_timeout_seconds=60)
                 started = not is_error(res)
-                check("gestures_start (só observando)", started, text_of(res).replace("\n", " | ")[:140])
+                check("gestures_start", started, text_of(res).replace("\n", " | ")[:140])
                 if started:
                     await asyncio.sleep(3)
                     res = await session.call_tool("gestures_status", {})

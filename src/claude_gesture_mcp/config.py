@@ -27,37 +27,14 @@ class Settings:
     camera_width: int = 640
     camera_height: int = 480
 
-    # --- Gestos (valores herdados do hand-tracker-3d.js) ---
+    # --- Gestos (comandam só o mascote: moldura, passar a mão e poses seguradas) ---
     gesture_confidence: float = 0.7
-    gesture_smoothing: float = 4.0
     gesture_autostart: bool = False
     gesture_show_preview: bool = True
     gesture_preview_width: int = 360
-    # Monitor controlado pelos gestos: 0 = primário, N = índice de screen_info.
-    gesture_monitor: int = 0
-    # Margem do quadro da câmera ignorada no mapeamento. Com 0.0 o quadro inteiro
-    # vira a tela inteira (igual ao original), mas os cantos ficam difíceis de alcançar.
-    gesture_frame_margin: float = 0.12
-    # Botão segurado pelo punho fechado: modo padrão e modo alternativo (macro do polegar).
-    gesture_fist_button: str = "left"
-    gesture_fist_alt_button: str = "middle"
-    # Ganho da pinça para a roda do mouse. O original usava 40000 (zoom de visualizador 3D).
-    gesture_wheel_gain: float = 8000.0
-    # Zona morta da profundidade na rolagem (variação do tamanho da mão por quadro).
-    gesture_wheel_deadzone: float = 0.002
-    # Cursor parado enquanto a pinça rola.
-    gesture_pinch_freeze: bool = True
-    # Clique: distância polegar-dedo abaixo desta fração do limiar de pinça. Maior = clique mais fácil.
-    gesture_click_ratio: float = 0.4
-    # Clique: movimento máximo do pulso por quadro. Maior = aceita a mão menos parada.
-    gesture_wrist_stable: float = 0.008
-    # Quadros de espera entre dois cliques (25 = ~0,8 s).
-    gesture_click_cooldown: int = 25
-    # Quadros seguidos sem punho para soltar um arrasto (5 = ~0,17 s).
-    gesture_fist_release_frames: int = 5
 
-    # --- Convivência Claude x gestos ---
-    # Depois de uma ação do Claude, os gestos soltam o mouse por este tempo (segundos).
+    # --- Convivência Claude x usuário ---
+    # Depois de uma ação do Claude, ele é considerado "no controle" por este tempo (segundos).
     claude_priority_seconds: float = 1.5
 
     # --- Atalhos globais ---
@@ -93,6 +70,13 @@ class Settings:
     # Skills (pastas com SKILL.md). No Claude e no Codex, as que você já tem neles; nos modelos locais,
     # as de ~/.claude/skills, ~/.codex/skills, <projeto>/skills e das pastas de skill_dirs (separadas por ;).
     chat_skills: bool = True
+    # Modo automático: a IA age sem pedir aprovação a cada passo. No Claude, quem aprova ou barra cada
+    # ação é a verificação de segurança do Claude Code; nas outras IAs, o mascote ainda confirma o que
+    # é difícil de desfazer (apagar, desligar, encerrar processos, webcam).
+    chat_auto: bool = False
+    # Quantos passos (chamadas ao modelo) a IA dá numa mesma mensagem antes de parar para você conferir
+    # o andamento. Ao parar, "continue" segue de onde parou. 0 = sem limite.
+    chat_max_steps: int = 250
     skill_dirs: str = ""
     # Claude: carrega também os servidores MCP e conectores da sua conta do Claude Code. Dá mais
     # ferramentas, mas cada conversa começa com um contexto bem maior e gasta mais do plano.
@@ -123,8 +107,10 @@ class Settings:
     stt_max_seconds: float = 300.0
     # Envia a mensagem ditada sem esperar o Enter.
     stt_autosend: bool = True
-    # Pose segurada -> comando do mascote ("mic", "chat", "toggle"). {} desliga.
+    # Pose segurada -> comando do mascote ("mic", "chat", "mascot", "annotate", "capture"). {} desliga.
     mascot_gesture_commands: dict = field(default_factory=lambda: {"rock": "mic", "pinky": "chat"})
+    # Mão aberta parada abre o menu de gestos, em que o número de dedos escolhe a opção.
+    mascot_gesture_menu: bool = True
 
     # --- Voz ---
     tts_voice: str = ""  # trecho do nome da voz; vazio = primeira voz pt-BR

@@ -28,9 +28,9 @@ os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca 
 
 from claude_gesture_mcp import launch, providers, shortcuts  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings  # noqa: E402
-from claude_gesture_mcp.providers import codex, local, localtools, skills  # noqa: E402
+from claude_gesture_mcp.providers import base, codex, local, localtools, skills  # noqa: E402
 from claude_gesture_mcp.providers.base import Host, describe  # noqa: E402
-from claude_gesture_mcp.providers.claude import parse_catalog  # noqa: E402
+from claude_gesture_mcp.providers.claude import ClaudeBackend, parse_catalog  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 PYTHON = os.path.join(os.path.dirname(sys.executable), "python.exe")
@@ -45,6 +45,7 @@ class RecordingHost(Host):
         self.events: list[tuple] = []
         self.answers = answers or {}
         self.asked: list[tuple[str, str]] = []
+        self.calls: list[tuple] = []  # (ferramenta, argumentos, must_ask) de cada pedido
 
     def delta(self, text): self.events.append(("delta", text))
     def text(self, text): self.events.append(("text", text))
@@ -52,8 +53,9 @@ class RecordingHost(Host):
     def note(self, text): self.events.append(("note", text))
     def session(self, session_id): self.events.append(("session", session_id))
 
-    async def approve(self, tool: str, summary: str) -> bool:
+    async def approve(self, tool: str, summary: str, args: dict | None = None, must_ask: bool = False) -> bool:
         self.asked.append((tool, summary))
+        self.calls.append((tool, args, must_ask))
         return self.answers.get(tool, False)
 
     def of(self, kind: str) -> list:
@@ -185,8 +187,9 @@ def test_launch() -> None:
     check("atalho com o lançador certo aponta para o mesmo executável", str(shortcuts.launcher()) == exe)
 
     # Atalhos antigos (pythonw do ambiente, que abre um terminal) são refeitos; os de outra cópia ficam como estão.
-    real_folder = shortcuts.folder
+    real_folder, real_pinned = shortcuts.folder, shortcuts.pinned_folder
     shortcuts.folder = lambda place: Path(TMP) / "atalhos" / place  # nunca as pastas reais do Windows
+    shortcuts.pinned_folder = lambda: Path(TMP) / "fixados"
     try:
         old_target = os.path.join(sys.prefix, "Scripts", "pythonw.exe")
         for place, where in (("menu", str(shortcuts.PROJECT_ROOT)), ("desktop", TMP)):
@@ -203,8 +206,38 @@ def test_launch() -> None:
         check("o atalho de outra cópia do projeto não é tocado",
               os.path.normcase(other["target"]) == os.path.normcase(old_target), str(other))
         check("atalho já certo não é refeito de novo", shortcuts.repair() == [])
+
+        # O atalho fixado na barra de tarefas é uma cópia que o Windows guarda: fica com o lançador do dia
+        # em que foi fixado e abria um terminal antes do mascote.
+        taskbar = Path(TMP) / "fixados" / "TaskBar"
+        taskbar.mkdir(parents=True, exist_ok=True)
+        check("sem nada fixado, não há o que consertar", shortcuts.pinned() == [] and shortcuts.repair_pinned() == [])
+        links = {"meu": (taskbar / "Claude Copilot.lnk", "-m claude_gesture_mcp.companion", str(shortcuts.PROJECT_ROOT)),
+                 "minimizado": (taskbar / "Copilot minimizado.lnk", "-m claude_gesture_mcp.companion --minimized",
+                                str(shortcuts.PROJECT_ROOT)),
+                 "outro programa": (taskbar / "Outro.lnk", "-m http.server", str(shortcuts.PROJECT_ROOT)),
+                 "outra cópia": (taskbar / "Copilot de outra pasta.lnk", "-m claude_gesture_mcp.companion", TMP)}
+        for link, link_args, where in links.values():
+            shortcuts._powershell(shortcuts._CREATE, {
+                "CGM_LINK": str(link), "CGM_TARGET": old_target, "CGM_ARGS": link_args,
+                "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
+        found = sorted(Path(item["path"]).name for item in shortcuts.pinned())
+        check("só os atalhos fixados desta instalação são reconhecidos",
+              found == ["Claude Copilot.lnk", "Copilot minimizado.lnk"], str(found))
+        fixed = shortcuts.repair()
+        mine, small = shortcuts.read(links["meu"][0]), shortcuts.read(links["minimizado"][0])
+        check("o atalho fixado na barra de tarefas passa a abrir sem console",
+              fixed == ["pinned"] and os.path.normcase(mine["target"]) == os.path.normcase(exe)
+              and mine["args"] == shortcuts.arguments("menu"), f"{fixed} {mine}")
+        check("o atalho fixado que abria minimizado continua abrindo minimizado",
+              small["args"] == shortcuts.arguments("startup") and small["args"].endswith(shortcuts.MINIMIZED), str(small))
+        untouched = [shortcuts.read(links[name][0]) for name in ("outro programa", "outra cópia")]
+        check("atalhos fixados de outro programa e de outra cópia não são tocados",
+              all(os.path.normcase(item["target"]) == os.path.normcase(old_target) for item in untouched)
+              and untouched[0]["args"] == "-m http.server", str(untouched))
+        check("atalho fixado já certo não é refeito de novo", shortcuts.repair() == [])
     finally:
-        shortcuts.folder = real_folder
+        shortcuts.folder, shortcuts.pinned_folder = real_folder, real_pinned
 
 
 def test_claude_catalog() -> None:
@@ -240,6 +273,132 @@ def test_claude_catalog() -> None:
 
     basic = dict(premium, models=[m for m in premium["models"] if "fable" not in m["value"]])
     check("o plano sem Fable não lista o Fable", parse_catalog(basic).model("claude-fable-5-2") is None)
+    # Uma captura de tela em base64 passa de 1 MB, o limite padrão do SDK por mensagem: a conversa caía.
+    options = ClaudeBackend(settings_for(), Host())._options()
+    check("uma mensagem com captura de tela cabe no limite de leitura do Claude Code",
+          (options.max_buffer_size or 0) >= 16 * 1024 * 1024, str(options.max_buffer_size))
+
+    # ---- a resposta cai no meio da primeira mensagem: a conversa não pode se perder
+    from claude_agent_sdk import StreamEvent, SystemMessage
+
+    class BrokenClient:
+        """Diz qual é a conversa, começa a responder e cai, como numa mensagem grande demais."""
+
+        async def query(self, _prompt): ...
+
+        async def receive_response(self):
+            yield SystemMessage(subtype="init", data={"session_id": "conversa-1"})
+            yield StreamEvent(uuid="u", session_id="conversa-1", event={
+                "type": "content_block_delta", "delta": {"type": "text_delta", "text": "Vou olhar"}})
+            raise RuntimeError("JSON message exceeded maximum buffer size")
+
+        async def disconnect(self): ...
+
+    host = RecordingHost()
+    backend = ClaudeBackend(settings_for(), host)
+    backend._client, backend._connected = BrokenClient(), ("", "")
+    try:
+        asyncio.run(backend.turn("veja a tela", []))
+        failed = False
+    except RuntimeError:
+        failed = True
+    check("a falha no meio da resposta chega à interface", failed and host.of("delta") == ["Vou olhar"])
+    check("a conversa é guardada antes do fim da primeira resposta", host.of("session") == ["conversa-1"],
+          str(host.of("session")))
+    check("depois da falha, a próxima mensagem retoma a mesma conversa",
+          backend.resume == "conversa-1" and backend._client is None, str(backend.resume))
+
+    # ---- limite de passos: a tarefa longa pausa em vez de falhar, e continua na mesma conversa
+    from claude_agent_sdk import ResultMessage
+
+    check("o limite de passos do Claude vem do config.json",
+          ClaudeBackend(settings_for(chat_max_steps=180), Host())._options().max_turns == 180)
+    check("limite de passos 0 deixa o Claude sem limite",
+          ClaudeBackend(settings_for(chat_max_steps=0), Host())._options().max_turns is None)
+
+    class LimitClient:
+        """Trabalha até bater no limite de passos, como numa tarefa longa na tela."""
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def query(self, _prompt): ...
+
+        async def receive_response(self):
+            yield SystemMessage(subtype="init", data={"session_id": "conversa-longa"})
+            yield ResultMessage(subtype="error_max_turns", duration_ms=1, duration_api_ms=1, is_error=True,
+                                num_turns=250, session_id="conversa-longa",
+                                result="Reached maximum number of turns (250)")
+
+        async def disconnect(self):
+            self.closed = True
+
+    host = RecordingHost()
+    backend = ClaudeBackend(settings_for(), host)
+    client = backend._client = LimitClient()
+    backend._connected = ("", "")
+    result = asyncio.run(backend.turn("teste a coleção inteira", []))
+    check("bater no limite de passos é uma pausa, não a mensagem crua de erro",
+          result == (True, base.STEP_LIMIT), str(result))
+    check("depois da pausa, a próxima mensagem retoma a mesma conversa com a contagem zerada",
+          client.closed and backend._client is None and backend.resume == "conversa-longa", str(backend.resume))
+
+    class ErrorClient(LimitClient):
+        async def receive_response(self):
+            yield ResultMessage(subtype="error_during_execution", duration_ms=1, duration_api_ms=1, is_error=True,
+                                num_turns=3, session_id="conversa-longa", result="a rede caiu")
+
+    backend = ClaudeBackend(settings_for(), RecordingHost())
+    client = backend._client = ErrorClient()
+    backend._connected = ("", "")
+    result = asyncio.run(backend.turn("oi", []))
+    check("os outros erros continuam chegando como erro, com o motivo",
+          result == (True, "a rede caiu") and not client.closed, str(result))
+
+    # ---- modo automático: quem aprova ou barra é a verificação de segurança do Claude Code
+    backend = ClaudeBackend(settings_for(), Host())
+    check("sem o modo automático, o Claude Code pergunta antes", backend._options().permission_mode == "default")
+    backend.auto = True
+    options = backend._options()
+    check("o modo automático liga a verificação de segurança do Claude Code",
+          options.permission_mode == "auto" and options.ask_when_auto_mode_cannot_check is True,
+          f"{options.permission_mode} {options.ask_when_auto_mode_cannot_check}")
+
+    class ModeClient:
+        def __init__(self, fail: bool = False) -> None:
+            self.modes: list[str] = []
+            self.fail = fail
+
+        async def set_permission_mode(self, mode):
+            if self.fail:
+                raise RuntimeError("modo recusado")
+            self.modes.append(mode)
+
+        async def disconnect(self): ...
+
+    host = RecordingHost({"PowerShell": True})
+    backend = ClaudeBackend(settings_for(), host)
+    client = backend._client = ModeClient()
+    asyncio.run(backend.set_auto(True))
+    asyncio.run(backend.set_auto(False))
+    check("ligar e desligar o modo vale na conexão aberta, sem perder a conversa",
+          client.modes == ["auto", "default"] and backend._client is client, str(client.modes))
+    backend.session_id = "conversa-2"
+    backend._client = ModeClient(fail=True)
+    asyncio.run(backend.set_auto(True))
+    check("se a conexão recusa a troca, a próxima mensagem reabre no modo certo, na mesma conversa",
+          backend._client is None and backend.resume == "conversa-2" and backend._options().permission_mode == "auto")
+
+    backend._mode({"permissionMode": "auto"})
+    asyncio.run(backend._can_use_tool("PowerShell", {"command": "Get-Date"}, None))
+    check("com a verificação do Claude ligada, o que chega ao mascote é sempre perguntado ao usuário",
+          host.calls[-1] == ("PowerShell", {"command": "Get-Date"}, True) and not host.of("note"), str(host.calls))
+    backend._mode({"permissionMode": "default"})
+    backend._mode({"permissionMode": "default"})
+    asyncio.run(backend._can_use_tool("PowerShell", {"command": "Get-Date"}, None))
+    check("conta sem o modo automático do Claude: avisa uma vez e o mascote decide pelo que é arriscado",
+          host.calls[-1] == ("PowerShell", {"command": "Get-Date"}, False) and len(host.of("note")) == 1
+          and "não está disponível" in host.of("note")[0], f"{host.calls[-1]} {host.of('note')}")
 
 
 def test_codex_parsing() -> None:
@@ -333,6 +492,9 @@ async def _ollama(server: FakeServer) -> None:
     check("a imagem do usuário vai para o modelo que vê imagens", len(first["messages"][1].get("images") or []) == 1)
     check("leitura roda sem perguntar; o resto pede aprovação",
           [tool for tool, _ in host.asked] == ["mcp__claude-gesture__type_text", "PowerShell"], str(host.asked))
+    check("o pedido leva os argumentos, para o modo automático reconhecer o que é arriscado",
+          host.calls == [("mcp__claude-gesture__type_text", {"text": "oi"}, False),
+                         ("PowerShell", {"command": "Write-Output 7"}, False)], str(host.calls))
     second = server.requests[1]["body"]["messages"]
     results_ = [m["content"] for m in second if m["role"] == "tool"]
     check("resultados voltam ao modelo: tela, negação e saída do comando",
@@ -448,6 +610,26 @@ async def _ollama(server: FakeServer) -> None:
     check("erro do servidor chega ao usuário", error and "memory" in detail, detail)
     await backend.close()
 
+    # ---- limite de passos: o modelo local também pausa e continua
+    host = RecordingHost({"PowerShell": True})
+    backend = local.OllamaBackend(settings_for(ollama_host=server.url, chat_max_steps=3), host)
+    await backend.catalog()
+    backend.model, backend.effort = "qwen3:8b", "off"
+    looping = [ollama_call("PowerShell", {"command": "Write-Output 1"}), {"done": True, "prompt_eval_count": 100}]
+    server.requests.clear()
+    server.plays = [list(looping) for _ in range(6)]
+    result = await backend.turn("repita até eu mandar parar", [])
+    check("o modelo local para no limite de passos do config.json e avisa que é uma pausa",
+          result == (True, base.STEP_LIMIT) and len(server.requests) == 3, f"{result} {len(server.requests)}")
+    server.requests.clear()
+    server.plays = [ollama_say("Pronto, terminei.")]
+    result = await backend.turn("Continue de onde você parou.", [])
+    asked = server.requests[0]["body"]["messages"]
+    check("o continue segue a mesma conversa, com o que já foi feito",
+          result == (False, "") and sum(m["role"] == "tool" for m in asked) == 3
+          and host.of("text")[-1] == "Pronto, terminei.", f"{result} {[m['role'] for m in asked]}")
+    await backend.close()
+
 
 def test_ollama() -> None:
     server = FakeServer()
@@ -535,6 +717,18 @@ async def _codex() -> None:
           and turn["model"] == "gpt-5.2" and turn["effort"] == "high" and os.path.isfile(turn["input"][0]["path"]), str(turn)[:300])
     check("o pedido de aprovação do Codex chega ao usuário",
           host.asked == [("PowerShell", "Executar no PowerShell: Remove-Item teste.txt")], str(host.asked))
+    check("o comando do Codex vai inteiro no pedido, para o modo automático reconhecer o que é arriscado",
+          host.calls == [("PowerShell", {"command": "Remove-Item teste.txt"}, False)], str(host.calls))
+    for tool, unsure in (("mouse_click", False), ("process_kill", True)):
+        backend._items["mcp_9"] = {"type": "mcpToolCall", "id": "mcp_9", "server": "claude-gesture", "tool": tool,
+                                   "arguments": {}}
+        await backend._decide("mcpServer/elicitation/request", {"serverName": "claude-gesture", "message": "usar"})
+        check(f"ferramenta do Codex pelo servidor do projeto ({tool}): "
+              + ("o usuário confirma" if unsure else "segue no modo automático"),
+              host.calls[-1] == ("mcp__claude-gesture", None, unsure), str(host.calls[-1]))
+    await backend._decide("mcpServer/elicitation/request", {"serverName": "desconhecido", "message": "usar"})
+    check("pedido do Codex sem ferramenta identificada é sempre do usuário",
+          host.calls[-1] == ("mcp__desconhecido", None, True), str(host.calls[-1]))
     answer = next(entry["params"] for entry in sent if entry["method"] == "approval/response")
     check("a resposta volta no formato do Codex", answer == {"decision": "accept"}, str(answer))
     check("ações e resposta aparecem na conversa",
@@ -598,8 +792,8 @@ def test_chat_session() -> None:
     chat.assistant_text.connect(seen["text"].append)
     chat.turn_finished.connect(lambda error, detail: seen["done"].append((error, detail)))
     chat.catalog_changed.connect(lambda: seen["catalog"].append(1))
-    chat.permission_requested.connect(lambda request_id, tool, summary: (seen["ask"].append((tool, summary)),
-                                                                         chat.resolve(request_id, True, always=True)))
+    chat.permission_requested.connect(lambda request_id, tool, summary: (
+        seen["ask"].append((tool, summary)), chat.resolve(request_id, "Remove-Item" not in summary, always=True)))
 
     def pump(until, timeout: float = 30.0) -> bool:
         end = time.monotonic() + timeout
@@ -641,6 +835,38 @@ def test_chat_session() -> None:
               server.requests[0]["body"]["model"] == "gpt-oss:20b" and server.requests[0]["body"]["think"] == "low")
         check("“Sempre” vale para a mesma ferramenta até o fim da conversa",
               seen["ask"] == [("type_text", "Digitar: “a”")], str(seen["ask"]))
+
+        # ---- modo automático: só o que é difícil de desfazer chega ao usuário
+        chat.reset()  # conversa nova: o "Sempre" de antes não vale mais
+        check("o modo automático começa desligado", chat.auto is False and chat._backend.auto is False)
+        chat.set_auto(True)
+        saved = json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))
+        check("ligar o modo automático grava a escolha e avisa a interface",
+              chat.auto and saved["chat_auto"] is True and pump(lambda: chat._backend.auto), str(saved.get("chat_auto")))
+        for key in ("ask", "done", "text"):
+            seen[key].clear()
+        server.requests.clear()
+        server.plays = [[ollama_call("mcp__claude-gesture__type_text", {"text": "c"}),
+                         ollama_call("PowerShell", {"command": "Remove-Item cgm-nao-existe.tmp"}), {"done": True}],
+                        ollama_say("Digitei; apagar ficou com você.")]
+        chat.send("digite c e apague o temporário", context="Tela: você está no monitor 1, o único.")
+        check("o turno no modo automático termina", pump(lambda: bool(seen["done"])), str(seen["done"]))
+        check("no modo automático, digitar não pergunta e apagar ainda pede a confirmação",
+              seen["ask"] == [("PowerShell", "Executar no PowerShell: Remove-Item cgm-nao-existe.tmp")], str(seen["ask"]))
+        said = [m["content"] for m in server.requests[0]["body"]["messages"] if m["role"] == "user"][-1]
+        check("o contexto do mascote vai junto com a mensagem, depois do texto",
+              said.startswith("digite c e apague o temporário") and said.rstrip().endswith("</contexto-do-mascote>")
+              and "monitor 1, o único" in said, said[-160:])
+        check("o prompt do modelo local explica o modo integrado ao sistema",
+              "integrado ao sistema operacional" in server.requests[0]["body"]["messages"][0]["content"])
+        chat.set_auto(False)
+        check("desligar volta a perguntar antes", pump(lambda: not chat._backend.auto) and not chat.auto)
+        chat.set_auto(True)
+        chat.set_provider("lmstudio")
+        check("trocar de IA mantém o modo automático", chat._backend.auto is True and chat.provider == "lmstudio")
+        chat.reset(None, provider="ollama")
+        chat.set_auto(False)
+        pump(lambda: not chat._backend.auto)
 
         check("não troca para um provedor igual ao atual", chat.set_provider("ollama") is False)
         check("troca de provedor muda o chat e grava", chat.set_provider("lmstudio") is True and chat.provider == "lmstudio"

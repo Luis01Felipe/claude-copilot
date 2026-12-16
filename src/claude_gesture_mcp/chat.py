@@ -21,7 +21,7 @@ from . import providers
 from .config import Settings, save_settings
 from .providers import Catalog, ModelInfo, ProviderStatus, SkillInfo
 from .providers.base import (  # noqa: F401 - reexportados: o resto do projeto e os testes importam daqui
-    AUTO_ALLOW, EFFORT_LABELS, PREFIX, SYSTEM_PROMPT, describe,
+    AUTO_ALLOW, EFFORT_LABELS, PREFIX, SYSTEM_PROMPT, describe, risky, with_context,
 )
 from .providers.claude import BUILTIN_AUTO, BUILTIN_TOOLS  # noqa: F401
 
@@ -50,11 +50,12 @@ class ChatSession(QObject):
         self._statuses: list[ProviderStatus] = [
             ProviderStatus(name, providers.LABELS[name], name == self.provider) for name in providers.ORDER]
         self._always: set[str] = set()
-        self._pending: dict[int, tuple[asyncio.Future, str]] = {}
+        self._pending: dict[int, tuple[asyncio.Future, str, dict | None, bool]] = {}
         self._seq = 0
         self._busy = False
+        self.auto = bool(settings.chat_auto)  # modo automático: age sem pedir aprovação a cada passo
         self._backend = providers.create(self.provider, settings, self)
-        self._backend.model, self._backend.effort = self.model, self.effort
+        self._backend.model, self._backend.effort, self._backend.auto = self.model, self.effort, self.auto
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="mascot-chat", daemon=True)
         self._thread.start()
@@ -99,9 +100,13 @@ class ChatSession(QObject):
     def skills(self) -> list[SkillInfo]:
         return list(self.catalog().skills)
 
-    def send(self, text: str, images: list[bytes] | None = None) -> None:
-        """Envia a mensagem. ``images`` são PNGs ou JPEGs que acompanham o texto."""
-        asyncio.run_coroutine_threadsafe(self._turn(text, images or []), self._loop)
+    def send(self, text: str, images: list[bytes] | None = None, context: str = "") -> None:
+        """Envia a mensagem. ``images`` são PNGs ou JPEGs que acompanham o texto.
+
+        ``context`` é o bloco que o mascote acrescenta para a IA se situar (monitor, janela em uso,
+        modo de permissões). Não aparece na conversa.
+        """
+        asyncio.run_coroutine_threadsafe(self._turn(with_context(text, context), images or []), self._loop)
 
     def interrupt(self) -> None:
         asyncio.run_coroutine_threadsafe(self._interrupt(), self._loop)
@@ -138,6 +143,19 @@ class ChatSession(QObject):
         self._efforts[self.provider] = effort
         self._apply()
 
+    def set_auto(self, auto: bool) -> None:
+        """Liga ou desliga o modo automático. Vale na hora, inclusive no meio de uma resposta."""
+        auto = bool(auto)
+        if auto == self.auto:
+            return
+        self.auto = self.settings.chat_auto = auto
+        try:
+            save_settings({"chat_auto": auto})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o modo de permissões: {exc}", file=sys.stderr)
+        self.catalog_changed.emit()
+        asyncio.run_coroutine_threadsafe(self._set_auto(self._backend, auto), self._loop)
+
     def refresh(self) -> None:
         """Consulta de novo os provedores disponíveis e os modelos e skills do atual."""
         asyncio.run_coroutine_threadsafe(self._refresh(), self._loop)
@@ -162,7 +180,7 @@ class ChatSession(QObject):
         old = self._backend
         self.provider = provider
         self._backend = providers.create(provider, self.settings, self)
-        self._backend.model, self._backend.effort = self.model, self.effort
+        self._backend.model, self._backend.effort, self._backend.auto = self.model, self.effort, self.auto
         asyncio.run_coroutine_threadsafe(self._dispose(old), self._loop)
         self._persist()
         self.catalog_changed.emit()
@@ -197,13 +215,15 @@ class ChatSession(QObject):
     def session(self, session_id: str) -> None:
         self.session_changed.emit(session_id)
 
-    async def approve(self, tool: str, summary: str) -> bool:
+    async def approve(self, tool: str, summary: str, args: dict | None = None, must_ask: bool = False) -> bool:
         if tool in self._always:
             return True
+        if self.auto and not must_ask and not risky(tool, args):
+            return True  # modo automático: só o que é difícil de desfazer chega ao usuário
         self._seq += 1
         request_id = self._seq
         future = self._loop.create_future()
-        self._pending[request_id] = (future, tool)
+        self._pending[request_id] = (future, tool, args, must_ask)
         self.permission_requested.emit(request_id, tool.removeprefix(PREFIX), summary)
         try:
             return bool(await asyncio.wait_for(future, timeout=180))
@@ -261,6 +281,17 @@ class ChatSession(QObject):
         if changed:
             self._persist()
             self._backend.model, self._backend.effort = self.model, self.effort
+
+    async def _set_auto(self, backend, auto: bool) -> None:
+        if auto:  # quem estava esperando uma resposta e não é arriscado segue sozinho
+            for request_id, (_future, tool, args, must_ask) in list(self._pending.items()):
+                if not must_ask and not risky(tool, args):
+                    self._resolve(request_id, True, False)
+        try:
+            await backend.set_auto(auto)
+        except Exception as exc:
+            print(f"[mascote] troca do modo de permissões: {exc}", file=sys.stderr)
+            backend.auto = auto
 
     async def _apply_async(self, backend, model: str, effort: str) -> None:
         if self._busy:  # vale a partir da próxima mensagem
@@ -328,7 +359,7 @@ class ChatSession(QObject):
         entry = self._pending.pop(request_id, None)
         if entry is None:
             return
-        future, tool = entry
+        future, tool = entry[0], entry[1]
         if allow and always:
             self._always.add(tool)
         if not future.done():

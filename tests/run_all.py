@@ -22,11 +22,12 @@ TESTS = Path(__file__).resolve().parent
 SUITES = [
     ("unidades", "test_units.py", [], "base"),
     ("lógica dos gestos", "test_logic.py", [], "base"),
+    ("motor de gestos (câmera e mãos simuladas)", "test_engine.py", [], "base"),
     ("mascote (janela, chat e conversas simulados)", "test_mascot.py", [], "base"),
     ("provedores de IA (Claude, Codex, Ollama e LM Studio simulados)", "test_providers.py", [], "base"),
     ("pausa entre instâncias", "test_shared_state.py", [], "base"),
     ("ferramentas MCP sem entrada", "smoke_mcp.py", ["--no-input"], "base"),
-    ("motor de gestos com mouse real", "test_engine.py", [], "input"),
+
     ("ferramentas MCP com mouse e teclado", "smoke_mcp.py", [], "input"),
     ("ferramentas MCP com webcam", "smoke_mcp.py", ["--camera"], "camera"),
 ]

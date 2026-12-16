@@ -20,7 +20,7 @@ import time
 from ..config import Settings
 from .base import (
     NO_MEMORY, SERVER_NAME, Backend, Catalog, Host, ModelInfo, ProviderStatus, SkillInfo, describe,
-    gesture_server, system_prompt,
+    gesture_server, risky, system_prompt,
 )
 
 REQUEST_TIMEOUT = 60.0
@@ -362,7 +362,8 @@ class CodexBackend(Backend):
             command = params.get("command") or item.get("command") or ""
             if isinstance(command, list):
                 command = " ".join(map(str, command))
-            ok = await self.host.approve("PowerShell", describe("PowerShell", {"command": command}))
+            ok = await self.host.approve("PowerShell", describe("PowerShell", {"command": command}),
+                                         {"command": command})
             return {"decision": "accept" if ok else "decline"}
         if method == "item/fileChange/requestApproval":
             ok = await self.host.approve("Edit", summarize(item) or "Editar arquivos")
@@ -370,13 +371,23 @@ class CodexBackend(Backend):
         if method == "mcpServer/elicitation/request":
             server = str(params.get("serverName") or "MCP")
             text = " ".join(str(params.get("message") or f"Usar uma ferramenta de {server}").split())
-            ok = await self.host.approve(f"mcp__{server}", text[:200])
+            # O pedido não diz qual ferramenta é: ela vem da chamada em andamento. Sem saber qual é,
+            # ou se ela for difícil de desfazer, quem confirma é o usuário, mesmo no modo automático.
+            call = item if item.get("type") == "mcpToolCall" else next(
+                (entry for entry in reversed(list(self._items.values()))
+                 if entry.get("type") == "mcpToolCall" and entry.get("server") == server), None)
+            arguments = call.get("arguments") if call else None
+            unsure = call is None or risky(f"mcp__{server}__{call.get('tool')}",
+                                           arguments if isinstance(arguments, dict) else None)
+            ok = await self.host.approve(f"mcp__{server}", text[:200], must_ask=unsure)
             return {"action": "accept", "content": {}} if ok else {"action": "decline"}
         if method in ("execCommandApproval", "applyPatchApproval"):  # protocolo antigo
             command = params.get("command") or []
             summary = (describe("PowerShell", {"command": " ".join(map(str, command))})
                        if method == "execCommandApproval" else "Editar arquivos")
-            ok = await self.host.approve("PowerShell" if method == "execCommandApproval" else "Edit", summary)
+            ok = await self.host.approve("PowerShell" if method == "execCommandApproval" else "Edit", summary,
+                                         {"command": " ".join(map(str, command))}
+                                         if method == "execCommandApproval" else None)
             return {"decision": "approved" if ok else "denied"}
         return None
 
