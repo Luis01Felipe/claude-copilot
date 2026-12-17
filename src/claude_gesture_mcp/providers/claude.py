@@ -6,10 +6,12 @@ MCPs, compactação e subagentes ficam por conta dele.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import re
 import sys
+from dataclasses import dataclass
 
 from ..config import Settings
 from .base import (
@@ -17,15 +19,72 @@ from .base import (
     gesture_server, Host, ModelInfo, ProviderStatus, SkillInfo, system_prompt,
 )
 
-# Ferramentas do Claude Code oferecidas ao chat. "Agent" são os subagentes; "Skill", as skills.
-BUILTIN_TOOLS = ["Bash", "PowerShell", "Read", "Glob", "Grep", "Write", "Edit", "WebSearch", "WebFetch", "Agent"]
-# Rodam sem perguntar: só leem. O subagente também: o que ele fizer passa pela mesma aprovação.
-BUILTIN_AUTO = ["Read", "Glob", "Grep", "WebSearch", "Agent", "Task"]
-# Comandos do Claude Code que fazem sentido no chat do mascote.
+# Ferramentas do Claude Code oferecidas ao chat. "Agent" são os subagentes. "Skill" entra à parte,
+# quando as skills estão ligadas: sem ela a IA nem recebe a lista de skills, e só o "/nome" digitado
+# pelo usuário funcionava.
+SKILL_TOOL = "Skill"
+# "Monitor" e "TaskStop" acompanham e param comandos em segundo plano. "ToolSearch" carrega sob demanda
+# as ferramentas dos conectores, em vez de pôr todas no contexto. "AskUserQuestion" faz perguntas com
+# opções: quem responde é o usuário, pelo mascote (ver ``_can_use_tool``).
+ASK_TOOL = "AskUserQuestion"
+BUILTIN_TOOLS = ["Bash", "PowerShell", "Read", "Glob", "Grep", "Write", "Edit", "WebSearch", "WebFetch", "Agent",
+                 "Monitor", "TaskStop", "ToolSearch", ASK_TOOL]
+# Rodam sem perguntar: só leem, ou param o que a própria IA iniciou. O subagente também: o que ele
+# fizer passa pela mesma aprovação.
+BUILTIN_AUTO = ["Read", "Glob", "Grep", "WebSearch", "Agent", "Task", "TaskStop", "ToolSearch"]
+# Comandos do Claude Code, com a descrição em português. Valem com as skills desligadas também.
 COMMANDS = {
     "compact": "Resume a conversa até aqui para liberar contexto",
     "context": "Mostra quanto do contexto está em uso",
     "usage": "Mostra o uso do plano nesta sessão",
+    "recap": "Resume a conversa em uma linha",
+    "goal": "Define uma meta: a IA trabalha até a condição ser cumprida",
+    "rename": "Dá um nome à conversa no Claude Code",
+    "mcp": "Mostra os servidores MCP ligados",
+    "reload-skills": "Recarrega as skills criadas ou alteradas com o mascote aberto",
+    "skill-doctor": "Mostra quais skills carregadas não são usadas e gastam contexto",
+    "autocompact": "Define com quanto contexto a conversa é resumida sozinha",
+    "advisor": "Deixa a IA consultar um modelo mais forte nos momentos difíceis",
+    "output-style": "Lista os estilos de resposta ou troca para um",
+    "usage-credits": "Créditos de uso extras quando o limite do plano acaba",
+    "list-agents": "Lista os subagentes e as outras sessões do Claude",
+    "insights": "Gera um relatório sobre as suas sessões do Claude Code",
+    "debug": "Liga o registro de depuração e ajuda a achar o problema",
+}
+# Skills que vêm com o Claude Code, com a descrição em português. As que não estão aqui aparecem com a
+# descrição que o Claude Code dá.
+BUILTIN_SKILLS = {
+    "deep-research": "Pesquisa a fundo na web, confere as fontes e escreve um relatório com citações",
+    "code-review": "Revisa as mudanças do código atrás de defeitos",
+    "security-review": "Revisa a segurança das mudanças do código",
+    "simplify": "Revisa o código alterado e simplifica o que der",
+    "verify": "Confere se uma mudança faz mesmo o que deveria, rodando o programa",
+    "run": "Abre e opera o programa do projeto para ver uma mudança funcionando",
+    "loop": "Repete um pedido ou comando de tempos em tempos",
+    "schedule": "Cria, lista e roda tarefas agendadas na nuvem",
+    "dataviz": "Monta gráficos e painéis de dados",
+    "design-sync": "Sincroniza um sistema de design em React com o Claude Design",
+    "design": "Libera ou revoga o acesso da IA aos seus projetos de Design",
+    "batch": "Planeja uma mudança grande e a executa em paralelo com vários agentes",
+    "claude-api": "Referência da API do Claude: modelos, preços, ferramentas e parâmetros",
+    "update-config": "Configura o Claude Code pelo settings.json: permissões, hooks e variáveis",
+    "fewer-permission-prompts": "Monta uma lista de comandos só de leitura que não precisam pedir permissão",
+    "claude-approvals": "Cria ou explica uma política do Claude Approvals",
+    "eval-builder": "Testa e ajusta a revisão de código no histórico do repositório",
+    "workflow-authoring": "Referência para escrever um roteiro de Workflow",
+    "run-skill-generator": "Cria a skill que ensina os agentes a rodar este projeto",
+    "plugin-authoring": "Cria uma modificação na interface ou no comportamento do Claude",
+    "team-onboarding": "Monta um guia para a equipe começar a usar o Claude Code",
+    "design-consent": "Libera o acesso da IA aos seus projetos de Design",
+    "design-revoke": "Revoga o acesso da IA aos seus projetos de Design",
+}
+# Comandos do Claude Code que não entram no menu do mascote: pedem um terminal (color, focus, doctor,
+# reload-plugins), duplicam um controle do mascote e o deixariam fora de sincronia (clear, model, effort,
+# fast, config), gravam arquivos na pasta do usuário (init, import, heapdump) ou são internos, removidos
+# ou renomeados.
+HIDDEN_COMMANDS = {
+    "color", "focus", "doctor", "reload-plugins", "clear", "model", "effort", "fast", "config", "init", "import",
+    "heapdump", "auto-mode-setup", "workflow-launch-exec", "agents", "extra-usage", "ultrareview",
 }
 # O Claude Code descreve os modelos em inglês.
 DESCRIPTIONS = {
@@ -36,6 +95,29 @@ DESCRIPTIONS = {
 }
 # Tamanho máximo de uma mensagem vinda do Claude Code. Capturas de tela vêm embutidas na mensagem.
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
+@dataclass
+class _Turn:
+    """O andamento de uma resposta: a de uma mensagem do usuário ou uma que a IA começou sozinha."""
+
+    error: bool = False
+    detail: str = ""
+    limited: bool = False  # parou no limite de passos
+    logged_out: bool = False  # o login do Claude Code venceu
+
+
+def _task_note(message) -> str:
+    """O aviso de que um comando em segundo plano terminou, para a lista de ações da conversa."""
+    status = {"completed": "terminou", "failed": "falhou", "stopped": "foi parado"}.get(
+        str(getattr(message, "status", "") or ""), "terminou")
+    summary = " ".join(str(getattr(message, "summary", "") or "").split())
+    # O Claude Code resume em inglês: «Background command "X" completed (exit code 0)». Fica só o X.
+    named = re.search(r'"(.+)"', summary)
+    code = re.search(r"exit code (-?\d+)", summary)
+    if named:
+        summary = named.group(1) + (f" (código {code.group(1)})" if code and code.group(1) != "0" else "")
+    return f"Em segundo plano, {status}" + (f": {summary[:140]}" if summary else "")
 
 
 class ClaudeBackend(Backend):
@@ -51,6 +133,12 @@ class ClaudeBackend(Backend):
         # None até ele dizer. Com False, quem cuida do modo automático é o mascote.
         self._native: bool | None = None
         self._warned = False
+        # Entre uma mensagem e outra, uma tarefa fica à escuta: quando um comando em segundo plano
+        # termina, o Claude Code começa uma resposta sozinho, e ela precisa chegar à conversa.
+        self._idle: asyncio.Task | None = None
+        self._idle_stop = False
+        self._free = asyncio.Event()  # livre = nenhuma resposta espontânea em curso
+        self._free.set()
 
     @classmethod
     def status(cls, settings: Settings) -> ProviderStatus:
@@ -73,7 +161,7 @@ class ClaudeBackend(Backend):
         s = self.settings
         user_config = s.chat_skills or s.chat_user_mcps
         return ClaudeAgentOptions(
-            tools=list(BUILTIN_TOOLS),
+            tools=list(BUILTIN_TOOLS) + ([SKILL_TOOL] if s.chat_skills else []),
             allowed_tools=BUILTIN_AUTO + [PREFIX + name for name in sorted(AUTO_ALLOW)],
             mcp_servers={SERVER_NAME: {"type": "stdio", **gesture_server()}},
             # Sem os MCPs do usuário, só o servidor deste projeto entra: o contexto fica dez vezes menor.
@@ -110,6 +198,8 @@ class ClaudeBackend(Backend):
             self._connected = (self.model, self.effort)
 
     async def close(self) -> None:
+        await self._stop_listening()
+        self._free.set()
         client, self._client = self._client, None
         self._connected = None
         self._native = None
@@ -178,10 +268,7 @@ class ClaudeBackend(Backend):
         return stream()
 
     async def turn(self, text: str, images: list[bytes]) -> tuple[bool, str]:
-        from claude_agent_sdk import (
-            AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolUseBlock,
-        )
-
+        await self._quiet()
         try:
             await self.connect()
         except Exception:
@@ -191,67 +278,149 @@ class ClaudeBackend(Backend):
             await self.reset()
             self.host.tool(NO_MEMORY)
             await self.connect()
-        error, detail = False, ""
-        limited = False  # parou no limite de passos
-        logged_out = False  # o login do Claude Code venceu
-
-        def remember(session_id) -> None:
-            # Guarda a conversa assim que o Claude Code diz qual é. Se a resposta cair no meio, mesmo
-            # na primeira mensagem, a próxima retoma a mesma conversa em vez de começar outra do zero.
-            if session_id and session_id != self.session_id:
-                self.session_id = self.resume = str(session_id)
-                self.host.session(self.session_id)
-
+        state = _Turn()
         try:
             await self._client.query(self._message(text, images) if images else text)
             async for message in self._client.receive_response():
-                if isinstance(message, SystemMessage):
-                    if message.subtype in ("init", "status"):
-                        self._mode(message.data)
-                    if message.subtype == "init":
-                        remember((message.data or {}).get("session_id"))
-                elif not getattr(message, "parent_tool_use_id", None):  # as de subagente não contam
-                    remember(getattr(message, "session_id", None))
-                if isinstance(message, StreamEvent):
-                    event = message.event or {}
-                    delta = event.get("delta") or {}
-                    if (event.get("type") == "content_block_delta" and delta.get("type") == "text_delta"
-                            and not message.parent_tool_use_id):
-                        self.host.delta(delta.get("text", ""))
-                elif isinstance(message, AssistantMessage):
-                    if getattr(message, "error", None) == "authentication_failed":
-                        logged_out = True  # o texto desta mensagem é o erro em inglês: o mascote explica melhor
-                        continue
-                    inner = bool(getattr(message, "parent_tool_use_id", None))  # mensagem de um subagente
-                    for block in message.content:
-                        if isinstance(block, TextBlock) and block.text.strip():
-                            if not inner:  # do subagente, só o resultado interessa
-                                self.host.text(block.text.strip())
-                        elif isinstance(block, ToolUseBlock):
-                            self.host.tool(describe(block.name, block.input))
-                elif isinstance(message, ResultMessage):
-                    if message.subtype == "error_max_turns":
-                        error, detail, limited = True, STEP_LIMIT, True
-                    elif message.is_error:
-                        error = True
-                        detail = str(message.result or "; ".join(map(str, message.errors or [])) or message.subtype)
-                        if logged_out or login_problem(detail):
-                            logged_out, detail = True, LOGIN_NEEDED
-                    if self._native:  # no modo automático, quem barrou foi a verificação de segurança
-                        for denial in message.permission_denials or []:
-                            if isinstance(denial, dict) and denial.get("tool_name"):
-                                self.host.tool("✕ Barrado pela verificação de segurança: "
-                                               + describe(str(denial["tool_name"]), denial.get("tool_input") or {}))
+                self._handle(message, state)
         except Exception:
             self.resume = self.session_id  # reconecta na próxima mensagem, mantendo a memória
             await self.close()
             raise
-        if limited or logged_out:
+        if state.limited or state.logged_out:
             # A próxima mensagem abre o Claude Code de novo e retoma a mesma conversa: com a contagem de
             # passos zerada, ou já com o login refeito.
             self.resume = self.session_id
             await self.close()
-        return error, detail
+        else:
+            self._listen()
+        return state.error, state.detail
+
+    def _remember(self, session_id) -> None:
+        # Guarda a conversa assim que o Claude Code diz qual é. Se a resposta cair no meio, mesmo
+        # na primeira mensagem, a próxima retoma a mesma conversa em vez de começar outra do zero.
+        if session_id and session_id != self.session_id:
+            self.session_id = self.resume = str(session_id)
+            self.host.session(self.session_id)
+
+    def _handle(self, message, state: _Turn) -> None:
+        """Leva uma mensagem do Claude Code para a conversa e anota em ``state`` como a resposta vai."""
+        from claude_agent_sdk import (
+            AssistantMessage, ResultMessage, StreamEvent, SystemMessage, TextBlock, ToolUseBlock,
+        )
+
+        if isinstance(message, SystemMessage):
+            if message.subtype in ("init", "status"):
+                self._mode(message.data)
+            if message.subtype == "init":
+                self._remember((message.data or {}).get("session_id"))
+        elif not getattr(message, "parent_tool_use_id", None):  # as de subagente não contam
+            self._remember(getattr(message, "session_id", None))
+        if isinstance(message, StreamEvent):
+            event = message.event or {}
+            delta = event.get("delta") or {}
+            if (event.get("type") == "content_block_delta" and delta.get("type") == "text_delta"
+                    and not message.parent_tool_use_id):
+                self.host.delta(delta.get("text", ""))
+        elif isinstance(message, AssistantMessage):
+            if getattr(message, "error", None) == "authentication_failed":
+                state.logged_out = True  # o texto desta mensagem é o erro em inglês: o mascote explica melhor
+                return
+            inner = bool(getattr(message, "parent_tool_use_id", None))  # mensagem de um subagente
+            for block in message.content:
+                if isinstance(block, TextBlock) and block.text.strip():
+                    if not inner:  # do subagente, só o resultado interessa
+                        self.host.text(block.text.strip())
+                elif isinstance(block, ToolUseBlock):
+                    self.host.tool(describe(block.name, block.input))
+        elif isinstance(message, ResultMessage):
+            if message.subtype == "error_max_turns":
+                state.error, state.detail, state.limited = True, STEP_LIMIT, True
+            elif message.is_error:
+                state.error = True
+                state.detail = str(message.result or "; ".join(map(str, message.errors or [])) or message.subtype)
+                if state.logged_out or login_problem(state.detail):
+                    state.logged_out, state.detail = True, LOGIN_NEEDED
+            if self._native:  # no modo automático, quem barrou foi a verificação de segurança
+                for denial in message.permission_denials or []:
+                    if isinstance(denial, dict) and denial.get("tool_name"):
+                        self.host.tool("✕ Barrado pela verificação de segurança: "
+                                       + describe(str(denial["tool_name"]), denial.get("tool_input") or {}))
+
+    # ------------------------------------------------- entre uma mensagem e outra
+    def _listen(self) -> None:
+        """Fica à escuta do Claude Code até a próxima mensagem do usuário."""
+        client = self._client
+        if client is None or self._idle is not None or not hasattr(client, "receive_messages"):
+            return
+        self._idle_stop = False
+        self._idle = asyncio.get_running_loop().create_task(self._idle_loop(client))
+
+    async def _stop_listening(self) -> None:
+        idle, self._idle = self._idle, None
+        if idle is None or idle is asyncio.current_task():
+            return
+        self._idle_stop = True
+        idle.cancel()
+        # Espera com prazo: se o cancelamento chegar junto com uma mensagem, a escuta só sai na seguinte.
+        await asyncio.wait({idle}, timeout=2)
+
+    async def _quiet(self) -> None:
+        """Antes de uma mensagem do usuário: espera a resposta espontânea em curso e para a escuta."""
+        if self._idle is not None and not self._free.is_set():
+            await self._free.wait()
+        await self._stop_listening()
+
+    async def _idle_loop(self, client) -> None:
+        from claude_agent_sdk import ResultMessage, SystemMessage
+
+        state: _Turn | None = None
+        note = ""
+        dropped = False
+        try:
+            async for message in client.receive_messages():
+                if self._idle_stop:
+                    return
+                if state is None:
+                    if isinstance(message, SystemMessage) and message.subtype == "task_notification":
+                        note = _task_note(message)
+                    if not (isinstance(message, SystemMessage) and message.subtype == "init"):
+                        continue
+                    # O Claude Code abriu uma resposta sem mensagem do usuário: um comando em segundo
+                    # plano terminou e a IA vem contar o resultado.
+                    state = _Turn()
+                    self._free.clear()
+                    self.host.background(True)
+                    if note:
+                        self.host.tool(note)
+                        note = ""
+                self._handle(message, state)
+                if isinstance(message, ResultMessage):
+                    finished, state = state, None
+                    dropped = finished.limited or finished.logged_out
+                    if dropped:
+                        self.resume = self.session_id
+                        self._idle = None
+                        await self.close()
+                    self._free.set()
+                    self.host.background(False, finished.error, finished.detail)
+                    if dropped:
+                        return
+            dropped = True  # o Claude Code fechou a conexão
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[claude] a conexão caiu em espera: {exc}", file=sys.stderr)
+            dropped = True
+        finally:
+            self._free.set()
+            if dropped and self._client is client:
+                # A próxima mensagem reabre o Claude Code e retoma a mesma conversa.
+                self.resume = self.session_id
+                self._idle = None
+                await self.close()
+            if state is not None and dropped:
+                self.host.background(False, True, "O Claude Code fechou no meio da resposta.")
 
     async def interrupt(self) -> None:
         if self._client is not None:
@@ -265,6 +434,12 @@ class ClaudeBackend(Backend):
 
         # No modo automático do Claude Code, só chega aqui o que a verificação dele não pôde decidir:
         # esses pedidos são sempre do usuário. Sem o modo dele, o mascote decide pelo que é arriscado.
+        if tool == ASK_TOOL:  # a resposta não é um sim ou não: é a escolha do usuário entre as opções
+            answers = await self.host.ask([q for q in args.get("questions") or [] if isinstance(q, dict)])
+            if not answers:
+                return PermissionResultDeny(message="O usuário não respondeu à pergunta. Não insista: siga com a "
+                                                    "opção mais segura ou pergunte de outro jeito, em texto.")
+            return PermissionResultAllow(updated_input={**args, "answers": answers})
         if await self.host.approve(tool, describe(tool, args), args, must_ask=bool(self._native)):
             return PermissionResultAllow(updated_input=args)
         return PermissionResultDeny(message="O usuário não aprovou esta ação. Não insista; pergunte o que ele prefere.")
@@ -292,13 +467,14 @@ def parse_catalog(info: dict, with_skills: bool = True) -> Catalog:
     skills = []
     for item in info.get("commands") or []:
         name = str(item.get("name") or "")
-        if not name or name.startswith("_"):
+        if not name or name.startswith("_") or name in HIDDEN_COMMANDS:
             continue
-        if item.get("builtin"):
-            if name in COMMANDS:
-                skills.append(SkillInfo(name, COMMANDS[name], str(item.get("argumentHint") or ""), "command"))
-        elif with_skills:
-            skills.append(SkillInfo(name, str(item.get("description") or ""), str(item.get("argumentHint") or "")))
+        hint = str(item.get("argumentHint") or "")
+        if name in COMMANDS:
+            skills.append(SkillInfo(name, COMMANDS[name], hint, "command"))
+        elif with_skills:  # skills do usuário, de plugins e as que vêm com o Claude Code
+            described = BUILTIN_SKILLS.get(name) if item.get("builtin") else None
+            skills.append(SkillInfo(name, described or str(item.get("description") or ""), hint))
     account = info.get("account") or {}
     return Catalog(models, skills, str(account.get("subscriptionType") or ""))
 

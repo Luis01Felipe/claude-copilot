@@ -23,7 +23,7 @@ os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca 
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import __version__, history, ipc, ui, updater  # noqa: E402
+from claude_gesture_mcp import __version__, attachments, history, ipc, ui, updater  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
@@ -341,6 +341,68 @@ def test_describe() -> None:
     text = describe("mcp__claude-gesture__type_text", {"text": "olá"})
     check("texto digitado aparece no pedido de aprovação", "Digitar" in text and "olá" in text, text)
     check("ferramenta desconhecida ainda tem descrição", bool(describe("ferramenta_nova", {"a": 1})))
+
+
+def test_attachments() -> None:
+    folder = tempfile.mkdtemp(prefix="cgm-anexos-")
+    check("tamanhos no formato brasileiro",
+          [attachments.size_text(n) for n in (820, 4009, 12 * 1024, 1_258_291, 48 * 1024 ** 2, 3 * 1024 ** 3)]
+          == ["820 bytes", "4 KB", "12 KB", "1,2 MB", "48 MB", "3,0 GB"],
+          str([attachments.size_text(n) for n in (820, 4009, 12 * 1024, 1_258_291, 48 * 1024 ** 2, 3 * 1024 ** 3)]))
+    check("o tipo do arquivo é dito em português, inclusive os da engenharia",
+          [attachments.kind(name) for name in ("a.PDF", "b.xlsx", "c.docx", "d.dwg", "e.ifc", "f.rvt", "g.xyz", "LEIAME")]
+          == ["PDF", "planilha do Excel", "documento do Word", "desenho do AutoCAD", "modelo IFC", "modelo do Revit",
+              "arquivo .xyz", "arquivo"])
+    check("imagem é reconhecida pela extensão", attachments.is_picture("Foto.JPG") and not attachments.is_picture("a.pdf"))
+
+    pdf = os.path.join(folder, "medição.pdf")
+    with open(pdf, "wb") as fh:
+        fh.write(b"%PDF-1.7" + b"\x00" * 5000)
+    label, text = attachments.describe(pdf)
+    check("o anexo de PDF leva o caminho inteiro, o tipo e o tamanho",
+          label == "medição.pdf" and pdf in text and "(PDF, 5 KB)" in text and "Leia o arquivo" in text, text)
+
+    small = os.path.join(folder, "notas.md")
+    with open(small, "w", encoding="utf-8") as fh:
+        fh.write("# Diário de obra\nConcretagem na sexta.")
+    check("arquivo de texto pequeno vai com o conteúdo",
+          "Concretagem na sexta." in attachments.describe(small)[1] and "conteúdo dele está abaixo" in attachments.describe(small)[1])
+    latin = os.path.join(folder, "antigo.csv")
+    with open(latin, "wb") as fh:
+        fh.write("medição;valor\nfundação;10".encode("cp1252"))
+    check("texto antigo do Windows (cp1252) também é lido", "fundação;10" in attachments.describe(latin)[1])
+    big = os.path.join(folder, "registro.log")
+    with open(big, "w", encoding="utf-8") as fh:
+        fh.write("linha\n" * 5000)
+    check("arquivo de texto grande vai só com o caminho",
+          "linha" not in attachments.describe(big)[1] and "Leia o arquivo" in attachments.describe(big)[1])
+    binary = os.path.join(folder, "dados.txt")
+    with open(binary, "wb") as fh:
+        fh.write(b"abc\x00def")
+    check("arquivo .txt que na verdade é binário não é despejado na mensagem",
+          "abc" not in attachments.describe(binary)[1].split(")", 1)[1])
+    sheet = os.path.join(folder, "orçamento.xlsx")
+    with open(sheet, "wb") as fh:
+        fh.write(b"PK\x03\x04")
+    check("planilha e documento do Office avisam que precisam de skill ou terminal",
+          "skill de documentos" in attachments.describe(sheet)[1] and "planilha do Excel" in attachments.describe(sheet)[1])
+    os.makedirs(os.path.join(folder, "obra", "fotos"))
+    label, text = attachments.describe(os.path.join(folder, "obra") + os.sep)
+    check("pasta vira anexo com a contagem de itens",
+          label == "Pasta: obra" and "(1 item)" in text and "Pasta anexada" in text, f"{label} | {text}")
+    check("caminho que não existe não vira anexo", attachments.describe(os.path.join(folder, "sumiu.pdf")) is None)
+    check("o prompt explica os anexos, as perguntas com opções e o segundo plano",
+          "Arquivos anexados:" in base._PROMPT and "AskUserQuestion" in base._PROMPT
+          and "segundo plano" in base._PROMPT)
+
+    class Silent(base.Host):
+        pass
+
+    import asyncio
+
+    check("um provedor sem interface para perguntas devolve “sem resposta”, e não trava",
+          asyncio.run(Silent().ask([{"question": "x", "options": []}])) is None
+          and Silent().background(True) is None)
 
 
 def test_auto_and_context() -> None:
@@ -868,7 +930,7 @@ def test_ipc() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_auto_and_context, test_history, test_updater, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

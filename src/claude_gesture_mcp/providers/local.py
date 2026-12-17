@@ -306,6 +306,7 @@ class LocalBackend(Backend):
             specs.append(localtools.SKILL_SPEC)
         if depth == 0:
             specs.append(localtools.AGENT_SPEC)
+            specs.append(localtools.ASK_SPEC)  # só a conversa principal fala com o usuário
         for tool in self._pool.tools if self._pool else []:
             schema = tool.schema if tool.schema.get("type") == "object" else {"type": "object", "properties": {}}
             specs.append({"name": tool.key[:64], "description": tool.description[:700], "parameters": schema})
@@ -323,7 +324,7 @@ class LocalBackend(Backend):
         return text
 
     def _needs_approval(self, name: str) -> bool:
-        if name in localtools.AUTO or name in ("Skill", "Agent"):
+        if name in localtools.AUTO or name in ("Skill", "Agent", "AskUserQuestion"):
             return False
         if name.startswith(PREFIX):
             return name.removeprefix(PREFIX) not in AUTO_ALLOW
@@ -341,6 +342,14 @@ class LocalBackend(Backend):
         if name == "Skill":
             skill = self._skills.get(str(args.get("skill") or args.get("name") or "").strip().lower())
             return (skill.body() if skill else "Skill não encontrada. Veja a lista no começo da conversa."), []
+        if name == "AskUserQuestion":
+            asked = localtools.questions(args)
+            if not asked:
+                return "Falta a pergunta (question) e as opções (options).", []
+            answers = await self.host.ask(asked)
+            if not answers:
+                return "O usuário não respondeu. Siga com a opção mais segura ou pergunte de outro jeito.", []
+            return "Respostas do usuário:\n" + "\n".join(f"- {q}: {a}" for q, a in answers.items()), []
         if name == "Agent":
             task = str(args.get("prompt") or args.get("description") or "").strip()
             if not task:

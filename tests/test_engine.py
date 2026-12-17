@@ -126,6 +126,12 @@ def main() -> None:
         # ---------------------------------------------------------- moldura
         script.hands = []
         wait_frames(4)
+        # Num PC mais lento, a mão aberta de antes chega a abrir o menu de gestos, e o aviso dele fica
+        # 1,5 s na linha de estado. A moldura só é conferida depois que ele some.
+        for _ in range(60):
+            if "Menu de gestos" not in engine.snapshot_state()["status"]:
+                break
+            wait_frames(2)
         mark = last_id()
         script.hands = frame_hands()
         wait_frames(8)

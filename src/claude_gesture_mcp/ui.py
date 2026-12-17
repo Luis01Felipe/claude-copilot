@@ -148,7 +148,7 @@ QToolTip {{ background: #141413; color: {TEXT}; border: 1px solid {BORDER}; padd
 
 ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
          "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power", "spark", "check", "plug",
-         "refresh", "forward", "down")
+         "refresh", "forward", "down", "file")
 
 
 def stylesheet(scale: float) -> str:
@@ -210,6 +210,9 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
                (12, 9.5, 12, 14.5), (9.5, 12, 14.5, 12))
     elif name == "text":
         _lines(p, (6, 6.5, 18, 6.5), (12, 6.5, 12, 18), (9.5, 18, 14.5, 18))
+    elif name == "file":  # folha com o canto dobrado
+        _lines(p, (7, 4.5, 13.5, 4.5), (13.5, 4.5, 17.5, 8.5), (17.5, 8.5, 17.5, 19.5), (17.5, 19.5, 7, 19.5),
+               (7, 19.5, 7, 4.5), (13.5, 4.5, 13.5, 8.5), (13.5, 8.5, 17.5, 8.5))
     elif name == "trash":
         _lines(p, (5, 7.5, 19, 7.5), (10, 4.5, 14, 4.5), (7, 7.5, 8, 19), (8, 19, 16, 19), (16, 19, 17, 7.5),
                (10.5, 10.5, 10.5, 16), (13.5, 10.5, 13.5, 16))

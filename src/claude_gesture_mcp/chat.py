@@ -32,6 +32,8 @@ class ChatSession(QObject):
     tool_used = Signal(str)
     permission_requested = Signal(int, str, str)  # id, ferramenta, resumo
     permission_closed = Signal(int)
+    question_requested = Signal(int, object)  # id, perguntas com opções que a IA fez ao usuário
+    question_closed = Signal(int)
     turn_finished = Signal(bool, str)  # houve erro?, detalhe
     busy_changed = Signal(bool)
     session_changed = Signal(str)  # id da conversa no provedor, para reabrir depois com a memória
@@ -51,6 +53,8 @@ class ChatSession(QObject):
             ProviderStatus(name, providers.LABELS[name], name == self.provider) for name in providers.ORDER]
         self._always: set[str] = set()
         self._pending: dict[int, tuple[asyncio.Future, str, dict | None, bool]] = {}
+        self._asking: dict[int, asyncio.Future] = {}  # perguntas com opções à espera do usuário
+        self._spontaneous = False  # a resposta em curso foi a IA que começou (comando em segundo plano)
         self._seq = 0
         self._busy = False
         self.auto = bool(settings.chat_auto)  # modo automático: age sem pedir aprovação a cada passo
@@ -113,6 +117,10 @@ class ChatSession(QObject):
 
     def resolve(self, request_id: int, allow: bool, always: bool = False) -> None:
         self._loop.call_soon_threadsafe(self._resolve, request_id, allow, always)
+
+    def answer(self, request_id: int, answers: dict | None) -> None:
+        """Entrega a resposta do usuário a uma pergunta da IA. ``None`` = ele não quis responder."""
+        self._loop.call_soon_threadsafe(self._answer, request_id, answers)
 
     def reset(self, resume: str | None = None, provider: str | None = None) -> None:
         """Começa uma conversa nova ou, com ``resume``, retoma uma guardada com a memória dela.
@@ -232,6 +240,48 @@ class ChatSession(QObject):
             self.permission_closed.emit(request_id)
             return False
 
+    async def ask(self, questions: list[dict]) -> dict[str, str] | None:
+        if not questions:
+            return None
+        self._seq += 1
+        request_id = self._seq
+        future = self._loop.create_future()
+        self._asking[request_id] = future
+        self.question_requested.emit(request_id, questions)
+        try:
+            return await asyncio.wait_for(future, timeout=600)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self._asking.pop(request_id, None)
+            self.question_closed.emit(request_id)
+
+    def background(self, running: bool, error: bool = False, detail: str = "") -> None:
+        if running:
+            if self._busy:  # já há uma resposta em curso: os textos entram nela
+                return
+            self._spontaneous = True
+            self._busy = True
+            self.busy_changed.emit(True)
+        elif self._spontaneous:
+            self._spontaneous = False
+            self._settle()
+            self._busy = False
+            self.busy_changed.emit(False)
+            self.turn_finished.emit(error, detail)
+
+    def _settle(self) -> None:
+        """Fecha o que ficou esperando o usuário: aprovações e perguntas sem resposta."""
+        for request_id in list(self._pending):
+            self._resolve(request_id, False, False)
+        for request_id in list(self._asking):
+            self._answer(request_id, None)
+
+    def _answer(self, request_id: int, answers: dict | None) -> None:
+        future = self._asking.get(request_id)
+        if future is not None and not future.done():
+            future.set_result(answers or None)
+
     # ----------------------------------------------------------- assíncrono
     async def _refresh(self) -> None:
         backend, provider = self._backend, self.provider
@@ -315,8 +365,8 @@ class ChatSession(QObject):
         except Exception as exc:
             error, detail = True, self._friendly(exc)
         finally:
-            for request_id in list(self._pending):
-                self._resolve(request_id, False, False)
+            self._settle()
+            self._spontaneous = False
             self._busy = False
             self.busy_changed.emit(False)
             self.turn_finished.emit(error, detail)
@@ -329,8 +379,7 @@ class ChatSession(QObject):
         return (str(exc).strip() or type(exc).__name__)[:300]
 
     async def _interrupt(self) -> None:
-        for request_id in list(self._pending):
-            self._resolve(request_id, False, False)
+        self._settle()
         if self._busy:
             try:
                 await self._backend.interrupt()

@@ -46,6 +46,8 @@ class RecordingHost(Host):
         self.answers = answers or {}
         self.asked: list[tuple[str, str]] = []
         self.calls: list[tuple] = []  # (ferramenta, argumentos, must_ask) de cada pedido
+        self.questions: list[list[dict]] = []  # as perguntas com opções que a IA fez
+        self.reply: dict | None = None  # o que o usuário responde a elas (None = não responde)
 
     def delta(self, text): self.events.append(("delta", text))
     def text(self, text): self.events.append(("text", text))
@@ -57,6 +59,13 @@ class RecordingHost(Host):
         self.asked.append((tool, summary))
         self.calls.append((tool, args, must_ask))
         return self.answers.get(tool, False)
+
+    async def ask(self, questions: list[dict]) -> dict[str, str] | None:
+        self.questions.append(questions)
+        return self.reply
+
+    def background(self, running: bool, error: bool = False, detail: str = "") -> None:
+        self.events.append(("background", (running, error, detail)))
 
     def of(self, kind: str) -> list:
         return [event[1] for event in self.events if event[0] == kind]
@@ -271,12 +280,55 @@ def test_claude_catalog() -> None:
     check("o plano aparece", catalog.account == "Claude Team")
     check("sem skills, sobram os comandos", [s.name for s in parse_catalog(premium, with_skills=False).skills] == ["compact"])
 
+    # Todos os comandos do Claude Code que funcionam sem terminal entram no menu "/".
+    full = dict(premium, commands=premium["commands"] + [
+        {"name": "recap", "description": "Recap the conversation", "builtin": True},
+        {"name": "goal", "description": "Set a goal", "argumentHint": "<condition>", "builtin": True},
+        {"name": "deep-research", "description": "Deep research harness", "builtin": True},
+        {"name": "novidade", "description": "Comando que ainda não existia", "builtin": True},
+        {"name": "model", "description": "Switch model", "builtin": True},
+        {"name": "clear", "description": "Clear the conversation", "builtin": True},
+        {"name": "doctor", "description": "Diagnose the install", "builtin": True},
+        {"name": "init", "description": "Create CLAUDE.md", "builtin": True},
+    ])
+    listed = {skill.name: skill for skill in parse_catalog(full).skills}
+    check("os comandos do Claude Code entram no menu, com a descrição em português",
+          listed["recap"].kind == "command" and listed["recap"].description == "Resume a conversa em uma linha"
+          and listed["goal"].kind == "command" and listed["goal"].hint == "<condition>", str(sorted(listed)))
+    check("as skills que vêm com o Claude Code entram como skills, em português",
+          listed["deep-research"].kind != "command" and listed["deep-research"].description.startswith("Pesquisa a fundo"),
+          str(listed.get("deep-research")))
+    check("um comando novo do Claude Code aparece com a descrição que ele dá",
+          listed["novidade"].description == "Comando que ainda não existia")
+    check("ficam de fora os que pedem terminal, duplicam um controle do mascote ou gravam na pasta do usuário",
+          not {"model", "clear", "doctor", "init", "heapdump", "__interno"} & set(listed), str(sorted(listed)))
+    check("com as skills desligadas, sobram só os comandos",
+          sorted(s.name for s in parse_catalog(full, with_skills=False).skills) == ["compact", "goal", "recap"],
+          str([s.name for s in parse_catalog(full, with_skills=False).skills]))
+
     basic = dict(premium, models=[m for m in premium["models"] if "fable" not in m["value"]])
     check("o plano sem Fable não lista o Fable", parse_catalog(basic).model("claude-fable-5-2") is None)
     # Uma captura de tela em base64 passa de 1 MB, o limite padrão do SDK por mensagem: a conversa caía.
     options = ClaudeBackend(settings_for(), Host())._options()
     check("uma mensagem com captura de tela cabe no limite de leitura do Claude Code",
           (options.max_buffer_size or 0) >= 16 * 1024 * 1024, str(options.max_buffer_size))
+    # Sem a ferramenta Skill, a IA não recebe a lista de skills e só o "/nome" digitado funcionava.
+    check("com as skills ligadas, a IA do Claude recebe a ferramenta Skill e todas as skills do usuário",
+          "Skill" in options.tools and options.skills == "all" and "user" in options.setting_sources,
+          f"{options.tools} {options.skills} {options.setting_sources}")
+    check("as outras ferramentas do chat continuam na lista",
+          {"PowerShell", "Read", "Edit", "Agent"} <= set(options.tools), str(options.tools))
+    check("a IA do Claude recebe as ferramentas de segundo plano, de busca de ferramentas e de pergunta",
+          {"Monitor", "TaskStop", "ToolSearch", "AskUserQuestion"} <= set(options.tools), str(options.tools))
+    check("parar uma tarefa e procurar ferramentas não pedem aprovação; acompanhar um comando pede",
+          {"TaskStop", "ToolSearch"} <= set(options.allowed_tools)
+          and not {"Monitor", "AskUserQuestion", "PowerShell"} & set(options.allowed_tools), str(options.allowed_tools))
+    plain = ClaudeBackend(settings_for(chat_skills=False, chat_user_mcps=False), Host())._options()
+    check("com as skills desligadas, a ferramenta Skill não é oferecida",
+          "Skill" not in plain.tools and plain.skills is None and plain.setting_sources == [],
+          f"{plain.tools} {plain.skills} {plain.setting_sources}")
+    check("o prompt manda usar a skill quando a mensagem bate com a descrição dela",
+          "ferramenta Skill" in base.system_prompt() and "antes de responder" in base.system_prompt())
 
     # ---- a resposta cai no meio da primeira mensagem: a conversa não pode se perder
     from claude_agent_sdk import StreamEvent, SystemMessage
@@ -450,6 +502,165 @@ def test_claude_catalog() -> None:
           and "não está disponível" in host.of("note")[0], f"{host.calls[-1]} {host.of('note')}")
 
 
+def test_claude_questions_and_background() -> None:
+    from claude_agent_sdk import (
+        AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, SystemMessage,
+        TaskNotificationMessage, TextBlock,
+    )
+
+    # ---- pergunta com opções: quem responde é o usuário, pelo mascote
+    asked = {"questions": [{"question": "PDF ou planilha?", "header": "Formato", "multiSelect": False,
+                            "options": [{"label": "PDF", "description": "Para imprimir"},
+                                        {"label": "Planilha", "description": "Para editar"}]}]}
+    host = RecordingHost()
+    host.reply = {"PDF ou planilha?": "Planilha"}
+    backend = ClaudeBackend(settings_for(), host)
+    result = asyncio.run(backend._can_use_tool("AskUserQuestion", asked, None))
+    check("a pergunta da IA chega ao mascote com as opções, sem passar pela aprovação",
+          host.questions == [asked["questions"]] and host.asked == [], f"{host.questions} {host.asked}")
+    check("a resposta do usuário volta para a IA dentro da própria pergunta",
+          isinstance(result, PermissionResultAllow)
+          and result.updated_input == {**asked, "answers": {"PDF ou planilha?": "Planilha"}}, str(result))
+    host.reply = None
+    result = asyncio.run(backend._can_use_tool("AskUserQuestion", asked, None))
+    check("sem resposta, a IA é avisada e não fica esperando",
+          isinstance(result, PermissionResultDeny) and "não respondeu" in result.message, str(result))
+    check("a pergunta aparece na lista de ações em português",
+          describe("AskUserQuestion", asked) == "Perguntar: PDF ou planilha?"
+          and describe("Monitor", {"description": "o servidor subir", "command": "x"})
+          == "Acompanhar em segundo plano: o servidor subir"
+          and describe("TaskStop", {"task_id": "t1"}) == "Parar uma tarefa em segundo plano"
+          and describe("ToolSearch", {"query": "gmail"}) == "Procurar ferramentas: gmail")
+
+    # ---- comando em segundo plano: quando termina, o Claude Code começa uma resposta sozinho
+    def init(session: str = "conversa-bg"):
+        return SystemMessage(subtype="init", data={"session_id": session})
+
+    def said(text: str):
+        return AssistantMessage(content=[TextBlock(text=text)], model="claude")
+
+    def done(**changes):
+        fields = dict(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                      session_id="conversa-bg", result="")
+        return ResultMessage(**{**fields, **changes})
+
+    def finished_task(summary: str = 'Background command "Instalar as dependências" completed (exit code 0)'):
+        return TaskNotificationMessage(subtype="task_notification", data={}, task_id="t1", status="completed",
+                                       output_file="", summary=summary, uuid="u", session_id="conversa-bg")
+
+    class LiveClient:
+        """Uma só fila de mensagens, como no Claude Code: quem estiver lendo leva a próxima."""
+
+        def __init__(self) -> None:
+            self.queue: asyncio.Queue = asyncio.Queue()
+            self.replies: list[list] = []
+            self.closed = False
+
+        async def query(self, _prompt):
+            for message in self.replies.pop(0):
+                self.queue.put_nowait(message)
+
+        async def receive_response(self):
+            while True:
+                message = await self.queue.get()
+                yield message
+                if isinstance(message, ResultMessage):
+                    return
+
+        async def receive_messages(self):
+            while True:
+                message = await self.queue.get()
+                if message is None:
+                    return
+                yield message
+
+        async def disconnect(self):
+            self.closed = True
+
+    async def settle(until, timeout: float = 3.0) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if until():
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    async def scenario() -> None:
+        host = RecordingHost()
+        backend = ClaudeBackend(settings_for(), host)
+        client = backend._client = LiveClient()
+        backend._connected = ("", "")
+        client.replies = [[init(), said("iniciado"), done()], [init(), said("abacaxi"), done()]]
+        check("o turno que deixa um comando em segundo plano termina normalmente",
+              await backend.turn("instale em segundo plano", []) == (False, "") and host.of("text") == ["iniciado"])
+        check("entre uma mensagem e outra, o mascote fica à escuta do Claude Code", backend._idle is not None)
+        check("enquanto nada acontece, a conversa fica livre", host.of("background") == [])
+
+        for message in (finished_task(), init(), said("A instalação terminou sem erros.")):
+            client.queue.put_nowait(message)
+        check("quando o comando termina, a resposta espontânea começa na conversa",
+              await settle(lambda: "A instalação terminou sem erros." in host.of("text"))
+              and host.of("background") == [(True, False, "")], str(host.events[-4:]))
+        check("o término do comando aparece na lista de ações, em português",
+              "Em segundo plano, terminou: Instalar as dependências" in host.of("tool"), str(host.of("tool")))
+
+        # O usuário manda outra mensagem com a resposta espontânea ainda em curso: ela espera.
+        waiting = asyncio.ensure_future(backend.turn("diga abacaxi", []))
+        await asyncio.sleep(0.15)
+        check("uma mensagem enviada durante a resposta espontânea espera ela terminar",
+              not waiting.done() and "abacaxi" not in host.of("text"))
+        client.queue.put_nowait(done())
+        check("a mensagem que esperava é respondida em seguida", await asyncio.wait_for(waiting, 5) == (False, ""))
+        check("a resposta espontânea fecha antes da resposta à mensagem nova, sem misturar as duas",
+              host.of("background") == [(True, False, ""), (False, False, "")]
+              and host.of("text") == ["iniciado", "A instalação terminou sem erros.", "abacaxi"], str(host.of("text")))
+        check("depois de responder, o mascote volta a escutar", backend._idle is not None)
+
+        # Um aviso solto, sem resposta da IA, não ocupa a conversa.
+        client.queue.put_nowait(SystemMessage(subtype="background_tasks_changed", data={}))
+        await asyncio.sleep(0.1)
+        check("aviso do Claude Code sem resposta da IA não ocupa a conversa", len(host.of("background")) == 2)
+
+        # A resposta espontânea bate no limite de passos: a conversa fecha e a próxima mensagem retoma.
+        for message in (init(), done(subtype="error_max_turns", is_error=True, result="Reached maximum number of turns")):
+            client.queue.put_nowait(message)
+        check("o limite de passos numa resposta espontânea chega ao mascote como pausa",
+              await settle(lambda: host.of("background")[-1] == (False, True, base.STEP_LIMIT)), str(host.of("background")))
+        check("e a próxima mensagem retoma a mesma conversa",
+              await settle(lambda: backend._client is None) and backend.resume == "conversa-bg" and client.closed
+              and backend._idle is None, f"{backend.resume} {client.closed}")
+
+        # Fechar o mascote com a escuta ligada não deixa tarefa para trás.
+        client = backend._client = LiveClient()
+        backend._connected = ("", "")
+        client.replies = [[init(), said("oi"), done()]]
+        await backend.turn("oi", [])
+        idle = backend._idle
+        await backend.close()
+        check("fechar a conversa encerra a escuta", idle is not None and idle.done() and backend._idle is None
+              and client.closed)
+
+        # O Claude Code cai com o mascote parado: a próxima mensagem reabre e retoma.
+        client = backend._client = LiveClient()
+        backend._connected = ("", "")
+        backend.session_id = ""
+        client.replies = [[init("conversa-caiu"), said("oi"), done(session_id="conversa-caiu")]]
+        await backend.turn("oi", [])
+        client.queue.put_nowait(None)  # a conexão fechou
+        check("se o Claude Code fecha com o mascote parado, a próxima mensagem retoma a conversa",
+              await settle(lambda: backend._client is None) and backend.resume == "conversa-caiu", str(backend.resume))
+
+    asyncio.run(scenario())
+
+    from claude_gesture_mcp.providers.claude import _task_note
+
+    check("comando em segundo plano que falha diz o código de saída",
+          _task_note(finished_task('Background command "Subir o servidor" failed (exit code 1)').__class__(
+              subtype="task_notification", data={}, task_id="t", status="failed", output_file="",
+              summary='Background command "Subir o servidor" failed (exit code 1)', uuid="u", session_id="s"))
+          == "Em segundo plano, falhou: Subir o servidor (código 1)")
+
+
 def test_codex_parsing() -> None:
     model = codex.parse_model({"id": "gpt-5.2-codex", "model": "gpt-5.2-codex", "displayName": "GPT-5.2-Codex",
                                "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
@@ -604,6 +815,39 @@ async def _ollama(server: FakeServer) -> None:
     check("só o relatório volta ao agente principal", report == "Relatório: o arquivo tem 3 linhas.", report)
     check("as ações do subagente aparecem recuadas", any(t.startswith("↳ Ler ") for t in host.of("tool")), str(host.of("tool")))
     check("o texto interno do subagente não vira resposta", host.of("text") == ["O subagente achou 3 linhas."], str(host.of("text")))
+
+    # ---- pergunta com opções
+    host.events.clear()
+    server.requests.clear()
+    host.reply = {"Qual formato?": "Planilha"}
+    host.asked.clear()
+    server.plays = [
+        [ollama_call("AskUserQuestion", {"question": "Qual formato?", "options": ["PDF", "Planilha"]}), {"done": True}],
+        ollama_say("Vou gerar a planilha."),
+    ]
+    await backend.turn("gere o relatório", [])
+    names = [t["function"]["name"] for t in server.requests[0]["body"]["tools"]]
+    check("o modelo local também pode perguntar com opções", "AskUserQuestion" in names, str(names))
+    check("a pergunta do modelo local chega ao mascote no mesmo formato da do Claude",
+          host.questions[-1] == [{"question": "Qual formato?", "header": "", "multiSelect": False,
+                                  "options": [{"label": "PDF", "description": ""},
+                                              {"label": "Planilha", "description": ""}]}], str(host.questions[-1]))
+    answer = [m["content"] for m in server.requests[1]["body"]["messages"] if m["role"] == "tool"][-1]
+    check("a resposta do usuário volta para o modelo local, sem pedir aprovação",
+          "Qual formato?: Planilha" in answer and host.asked == [], f"{answer} {host.asked}")
+    host.reply = None
+    server.plays = [[ollama_call("AskUserQuestion", {"question": "E agora?", "options": ["A", "B"]}), {"done": True}],
+                    ollama_say("Sigo com A.")]
+    server.requests.clear()
+    await backend.turn("continue", [])
+    answer = [m["content"] for m in server.requests[1]["body"]["messages"] if m["role"] == "tool"][-1]
+    check("sem resposta, o modelo local é avisado e segue", "não respondeu" in answer, answer)
+    check("pergunta sem texto é recusada com a explicação",
+          localtools.questions({"options": ["A"]}) == []
+          and localtools.questions({"questions": [{"question": "Cor?", "multiSelect": True, "options": [
+              {"label": "Azul", "description": "céu"}, {"label": ""}]}]})
+          == [{"question": "Cor?", "header": "", "multiSelect": True,
+               "options": [{"label": "Azul", "description": "céu"}]}])
 
     # ---- compactação automática e manual
     small = local.OllamaBackend(settings_for(ollama_host=server.url, local_context_tokens=2048), host)
@@ -917,6 +1161,51 @@ def test_chat_session() -> None:
         chat.set_auto(False)
         pump(lambda: not chat._backend.auto)
 
+        # ---- pergunta com opções: o sinal leva as perguntas e a resposta volta para a IA
+        asked: list = []
+        closed: list = []
+        chat.question_requested.connect(lambda request_id, questions: asked.append((request_id, questions)))
+        chat.question_closed.connect(closed.append)
+        for key in ("done", "text"):
+            seen[key].clear()
+        server.requests.clear()
+        server.plays = [[ollama_call("AskUserQuestion", {"question": "PDF ou planilha?", "options": ["PDF", "Planilha"]}),
+                         {"done": True}], ollama_say("Planilha, então.")]
+        chat.send("gere o relatório")
+        check("a pergunta da IA chega à interface com as opções",
+              pump(lambda: bool(asked)) and asked[0][1][0]["question"] == "PDF ou planilha?"
+              and [o["label"] for o in asked[0][1][0]["options"]] == ["PDF", "Planilha"], str(asked))
+        check("a IA espera a resposta com o turno aberto", chat.busy and not seen["done"])
+        chat.answer(asked[0][0], {"PDF ou planilha?": "Planilha"})
+        check("respondida a pergunta, o turno segue até o fim",
+              pump(lambda: bool(seen["done"])) and seen["text"] == ["Planilha, então."] and closed == [asked[0][0]],
+              f"{seen['done']} {seen['text']} {closed}")
+        answer = [m["content"] for m in server.requests[1]["body"]["messages"] if m["role"] == "tool"][-1]
+        check("a escolha do usuário é o que a IA recebe", "PDF ou planilha?: Planilha" in answer, answer)
+
+        asked.clear()
+        seen["done"].clear()
+        server.plays = [[ollama_call("AskUserQuestion", {"question": "Continuo?", "options": ["Sim", "Não"]}),
+                         {"done": True}], ollama_say("Parei.")]
+        chat.send("siga")
+        pump(lambda: bool(asked))
+        chat.interrupt()
+        check("parar a IA fecha a pergunta que ficou aberta",
+              pump(lambda: bool(seen["done"])) and closed[-1] == asked[0][0] and not chat._asking, str(closed))
+        pump(lambda: not chat.busy)
+
+        # ---- resposta espontânea: a IA volta a falar quando um comando em segundo plano termina
+        busy: list = []
+        chat.busy_changed.connect(busy.append)
+        seen["done"].clear()
+        chat.background(True)
+        check("a resposta espontânea ocupa a conversa, como um turno", chat.busy and busy == [True])
+        chat.background(False, False, "")
+        check("e libera a conversa ao terminar, avisando a interface",
+              not chat.busy and busy == [True, False] and seen["done"] == [(False, "")], f"{busy} {seen['done']}")
+        chat.background(False, False, "")
+        check("um fim sem começo não avisa duas vezes", seen["done"] == [(False, "")])
+
         check("não troca para um provedor igual ao atual", chat.set_provider("ollama") is False)
         check("troca de provedor muda o chat e grava", chat.set_provider("lmstudio") is True and chat.provider == "lmstudio"
               and json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))["chat_provider"] == "lmstudio")
@@ -936,7 +1225,8 @@ def test_registry() -> None:
 
 
 def main() -> None:
-    for test in (test_launch, test_registry, test_claude_catalog, test_codex_parsing, test_skills, test_localtools,
+    for test in (test_launch, test_registry, test_claude_catalog, test_claude_questions_and_background,
+                 test_codex_parsing, test_skills, test_localtools,
                  test_ollama, test_lmstudio, test_codex, test_chat_session):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
