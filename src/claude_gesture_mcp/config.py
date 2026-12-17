@@ -109,7 +109,21 @@ class Settings:
     stt_max_seconds: float = 300.0
     # Envia a mensagem ditada sem esperar o Enter.
     stt_autosend: bool = True
-    # Pose segurada -> comando do mascote ("mic", "chat", "mascot", "annotate", "capture"). {} desliga.
+    # --- Modo conversa ---
+    # Depois de responder em voz alta, o mascote ouve de novo sem você pedir, e dá para interromper a
+    # resposta falando por cima. Liga e desliga em Ajustes ou no menu de gestos.
+    talk_mode: bool = False
+    # Falar por cima da voz do mascote interrompe a resposta (o microfone fica aberto enquanto ele fala).
+    talk_barge_in: bool = True
+    # No modo conversa, este tanto de silêncio encerra a sua fala (o ditado comum usa stt_silence_seconds).
+    talk_silence_seconds: float = 0.7
+    # Depois de responder, quanto tempo o mascote espera você começar a falar antes de fechar o microfone.
+    talk_wait_seconds: float = 8.0
+    # Claude: fala curta, que não pede nada ao computador, vai para este modelo, mais rápido, com esta
+    # inteligência. O resto fica com o modelo escolhido no chat. Vazio = sempre o modelo escolhido.
+    talk_model: str = "haiku"
+    talk_effort: str = "medium"
+    # Pose segurada -> comando do mascote ("mic", "chat", "mascot", "annotate", "capture", "talk"). {} desliga.
     mascot_gesture_commands: dict = field(default_factory=lambda: {"rock": "mic", "pinky": "chat"})
     # Mão aberta parada abre o menu de gestos, em que o número de dedos escolhe a opção.
     mascot_gesture_menu: bool = True

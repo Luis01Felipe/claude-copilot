@@ -28,6 +28,13 @@
   "mascot_panel_height": 620,
   "mascot_gesture_commands": { "rock": "mic", "pinky": "chat" },
   "mascot_gesture_menu": true,
+
+  "talk_mode": false,
+  "talk_barge_in": true,
+  "talk_silence_seconds": 0.7,
+  "talk_wait_seconds": 8.0,
+  "talk_model": "haiku",
+  "talk_effort": "medium",
   "auto_update": true,
 
   "chat_provider": "claude",

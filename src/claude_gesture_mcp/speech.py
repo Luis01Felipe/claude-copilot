@@ -5,6 +5,8 @@ from __future__ import annotations
 import queue
 import sys
 import threading
+import time
+from typing import Callable
 
 SVSF_ASYNC = 1
 SVSF_PURGE = 2
@@ -24,9 +26,22 @@ class Speaker:
         self.default_volume = volume
         self._queue: queue.Queue = queue.Queue()
         self._stop = threading.Event()
+        self._hold = threading.Event()  # pausa pedida: a voz para onde está e continua depois
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._waiting = 0  # falas na fila
         self.speaking = False
+        # Chamado na thread da voz quando uma fala começa a sair (para medir o tempo até a voz).
+        self.on_start: Callable[[], None] | None = None
+
+    @property
+    def busy(self) -> bool:
+        """Falando agora ou com falas na fila."""
+        return self.speaking or self._waiting > 0
+
+    @property
+    def paused(self) -> bool:
+        return self._hold.is_set()
 
     def _ensure(self) -> None:
         with self._lock:
@@ -54,6 +69,8 @@ class Speaker:
             self.stop()
         done = threading.Event()
         result: dict = {}
+        with self._lock:
+            self._waiting += 1
         self._queue.put(("speak", text, voice, rate, volume, done, result))
         if wait:
             if not done.wait(timeout):
@@ -71,13 +88,31 @@ class Speaker:
                 item = self._queue.get_nowait()
                 if item[0] == "speak":
                     item[5].set()  # libera quem estava esperando esta fala
+                    self._left()
                 else:
                     keep.append(item)
         except queue.Empty:
             pass
         for item in keep:
             self._queue.put(item)
+        self._hold.clear()
         self._stop.set()
+
+    def pause(self) -> None:
+        """Cala a voz na hora, sem perder o resto. ``resume`` continua da palavra em que ela parou.
+
+        A pausa do próprio SAPI só faz efeito no fim do trecho em curso, quase um segundo depois. Aqui a
+        fala é cortada e, na retomada, dita de novo a partir da palavra interrompida.
+        """
+        if self.busy:
+            self._hold.set()
+
+    def resume(self) -> None:
+        self._hold.clear()
+
+    def _left(self) -> None:
+        with self._lock:
+            self._waiting = max(0, self._waiting - 1)
 
     def voices(self, timeout: float = 10.0) -> list[dict]:
         self._ensure()
@@ -149,6 +184,8 @@ class Speaker:
                 done, result = (item[5], item[6]) if item[0] == "speak" else (item[1], item[2])
                 result["error"] = f"Síntese de voz indisponível neste Windows: {exc}"
                 done.set()
+                if item[0] == "speak":
+                    self._left()
 
         while True:
             item = self._queue.get()
@@ -168,7 +205,12 @@ class Speaker:
                 continue
             self._stop.clear()
             self.speaking = True
+            self._left()
             try:
+                while self._hold.is_set() and not self._stop.is_set():
+                    time.sleep(0.02)  # pausada entre uma fala e outra: esta só começa na retomada
+                if self._stop.is_set():
+                    continue
                 tok = self._pick(tokens, wanted if wanted is not None else self.default_voice)
                 if tok is not None:
                     try:
@@ -178,11 +220,29 @@ class Speaker:
                 voice.Rate = max(-10, min(10, self.default_rate if rate is None else rate))
                 voice.Volume = max(0, min(100, self.default_volume if volume is None else volume))
                 result["voice"] = voice.Voice.GetDescription()
+                if self.on_start is not None:
+                    try:
+                        self.on_start()
+                    except Exception:
+                        pass
                 voice.Speak(text, SVSF_ASYNC)
-                while not voice.WaitUntilDone(50):
+                while not voice.WaitUntilDone(30):
                     if self._stop.is_set():
                         voice.Speak("", SVSF_ASYNC | SVSF_PURGE)
                         break
+                    if self._hold.is_set():
+                        try:
+                            at = max(0, int(voice.Status.InputWordPosition))
+                        except Exception:
+                            at = 0
+                        voice.Speak("", SVSF_ASYNC | SVSF_PURGE)
+                        while self._hold.is_set() and not self._stop.is_set():
+                            time.sleep(0.02)
+                        text = text[at:]  # a palavra cortada é dita de novo
+                        if self._stop.is_set() or not text.strip():
+                            break
+                        voice.Speak(text, SVSF_ASYNC)
+                        continue
                     pythoncom.PumpWaitingMessages()
             except Exception as exc:
                 result["error"] = f"Falha na síntese de voz: {exc}"

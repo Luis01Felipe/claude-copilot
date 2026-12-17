@@ -176,17 +176,25 @@ def system_prompt(who: str = "o Claude", shell: str = "PowerShell ou Bash") -> s
     return _PROMPT.format(who=who, shell=shell, system=_system_name(), home=os.path.expanduser("~"))
 
 
+# No modo conversa a resposta é ouvida, não lida: tem de ser curta e sem nada que só faz sentido na tela.
+TALK_NOTE = ("Modo conversa: o usuário está falando com você e vai ouvir a resposta em voz alta, sem olhar a "
+             "tela. Responda como numa conversa: em uma ou duas frases curtas e diretas, sem listas, tabelas, "
+             "títulos, código nem links. Se a resposta completa for longa, diga o essencial e ofereça o resto.")
+
+
 def mascot_context(info: dict) -> str:
     """O bloco de contexto que acompanha cada mensagem: onde o mascote está e como está trabalhando.
 
     ``info`` vem da janela do mascote: ``monitor`` (índice de `screenshot`), ``monitors`` (quantos há),
     ``size`` (largura, altura), ``primary``, ``window`` (título da janela que o usuário estava usando),
-    ``auto`` (modo de permissões), ``gestures``, ``voice`` e ``spoken`` (a mensagem foi ditada). O que
-    faltar não entra.
+    ``auto`` (modo de permissões), ``gestures``, ``voice``, ``spoken`` (a mensagem foi ditada) e ``talk``
+    (modo conversa: o usuário fala e ouve, sem ler a tela). O que faltar não entra.
     """
     lines = []
     if info.get("spoken"):
         lines.append("Mensagem ditada por voz: pode ter erros de transcrição.")
+    if info.get("talk"):
+        lines.append(TALK_NOTE)
     monitor, total = info.get("monitor"), int(info.get("monitors") or 0)
     if monitor:
         size = info.get("size")
@@ -396,6 +404,10 @@ class Backend:
         self.host = host
         self.model = ""  # "" = o padrão do provedor
         self.effort = ""  # "" = o padrão do modelo
+        # Só para a próxima mensagem: (modelo, inteligência) do modo conversa, mais rápidos que os
+        # escolhidos pelo usuário. None = a mensagem vai para o modelo escolhido. Quem não tem como
+        # trocar no meio da conversa ignora.
+        self.quick: tuple[str, str] | None = None
         self.auto = False  # modo automático: age sem pedir aprovação a cada passo
         self.session_id: str | None = None  # conversa em uso
         self.resume: str | None = None  # conversa a retomar na próxima conexão

@@ -31,7 +31,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from claude_gesture_mcp import companion as companion_module  # noqa: E402
-from claude_gesture_mcp import ipc, shortcuts  # noqa: E402
+from claude_gesture_mcp import ipc, shortcuts, stt  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.companion import ClaudeText, ClickFrame, Companion  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
@@ -107,13 +107,19 @@ class FakeChat(QObject):
         self.resolved: list[tuple] = []
         self.answered: list[tuple] = []  # (id, respostas) de cada pergunta respondida
         self.interrupted = 0
+        self.quick: list[bool] = []  # cada mensagem foi pedida ao modelo rápido do modo conversa?
+        self.profile: tuple | None = ("haiku", "medium")
+
+    def quick_profile(self):
+        return self.profile
 
     def set_auto(self, auto: bool) -> None:
         self.auto = bool(auto)
         self.catalog_changed.emit()
 
-    def send(self, text: str, images=None, context: str = "") -> None:
+    def send(self, text: str, images=None, context: str = "", quick: bool = False) -> None:
         self.sent.append(text)
+        self.quick.append(quick)
         self.contexts.append(context)
         self.images.append(list(images or []))
         self.busy = True
@@ -1208,7 +1214,8 @@ def main() -> None:
 
     talking = _threading.Thread(target=time.sleep, args=(1.6,))
     talking.start()
-    window.recorder._thread = talking  # microfone gravando
+    window.recorder._take = stt.Take()  # microfone gravando
+    window.recorder._take.thread = talking
     window._command_t = 0.0
     script.hands = []
     pump(0.3)
@@ -1534,7 +1541,8 @@ def main() -> None:
           and window._gmenu.part.text() == "2 de 3", f"{labels()} {window._gmenu.part.text()}")
     choose("open_palm")
     check("a mão aberta vale como quatro dedos",
-          labels() == ["Ajustes", "Anexar a seleção", "Mais opções"] and window._gmenu.part.text() == "3 de 3",
+          labels() == ["Ajustes", "Anexar a seleção", "Modo conversa", "Mais opções"]
+          and window._gmenu.part.text() == "3 de 3",
           str(labels()))
     choose("four")
     check("depois da última parte, o menu volta para a primeira", window._gmenu.part.text() == "1 de 3")
@@ -1920,6 +1928,384 @@ def main() -> None:
     check("gestures_stop desliga o motor do mascote", not window.engine.running)
     pump(0.3)
     check("câmera some do painel com os gestos desligados", window.camera_view.isHidden())
+
+    # ------------------------------------------------------- modo conversa
+    from claude_gesture_mcp import talk
+    from claude_gesture_mcp.config import load_settings
+
+    class FakeSpeaker:
+        """A voz de mentira: anota o que seria dito, as pausas e as paradas."""
+
+        def __init__(self, on_start) -> None:
+            self.said: list[str] = []
+            self.stops = 0
+            self.paused = False
+            self.speaking = False
+            self.on_start = on_start
+
+        @property
+        def busy(self) -> bool:
+            return self.speaking
+
+        def speak(self, text: str, wait: bool = False, **_options) -> str:
+            self.said.append(text)
+            return ""
+
+        def stop(self) -> None:
+            self.stops += 1
+            self.paused = self.speaking = False
+
+        def pause(self) -> None:
+            self.paused = True
+
+        def resume(self) -> None:
+            self.paused = False
+
+    def end_turn() -> None:  # a resposta em curso parou (foi interrompida), sem texto novo
+        chat.busy = False
+        chat.busy_changed.emit(False)
+        chat.turn_finished.emit(False, "")
+
+    window._set_panel(True)
+    if chat.busy:
+        chat.finish("ok")
+    window.input.clear()
+    window._attachments = []
+    window._refresh_attachments()
+    pump(0.1)
+    real_speaker = window.speaker
+    voz = window.speaker = FakeSpeaker(real_speaker.on_start)
+    opened: list[dict] = []
+    window.recorder.start = lambda **options: opened.append(options)
+    voice_before = window.voice_on
+    window._set_voice(True)
+
+    window.input.setPlainText("me explica o que é fck")
+    window._send()
+    chat.assistant_delta.emit("É a resistência")
+    check("a voz não começa no meio de uma frase", voz.said == [], str(voz.said))
+    chat.assistant_delta.emit(" do concreto. Medida")
+    check("a primeira frase é lida enquanto a resposta ainda está chegando",
+          voz.said == ["É a resistência do concreto."], str(voz.said))
+    chat.assistant_delta.emit(" em megapascal.")
+    chat.finish("É a resistência do concreto. Medida em megapascal.")
+    pump(0.1)
+    check("o fim da resposta é lido uma vez só, sem repetir o começo",
+          voz.said == ["É a resistência do concreto.", "Medida em megapascal."], str(voz.said))
+    check("fora do modo conversa, o microfone não abre sozinho e a mensagem vai para o modelo escolhido",
+          opened == [] and chat.quick[-1] is False and "Modo conversa" not in chat.contexts[-1])
+    voz.said.clear()
+    window.input.setPlainText("oi")
+    window._send()
+    chat.finish("Olá! Tudo bem?")
+    pump(0.1)
+    check("resposta que chega inteira também é lida frase a frase", voz.said == ["Olá!", "Tudo bem?"], str(voz.said))
+    window._set_voice(False)
+    voz.said.clear()
+    window.input.setPlainText("oi de novo")
+    window._send()
+    chat.assistant_delta.emit("Olá de novo. ")
+    chat.finish("Olá de novo.")
+    pump(0.1)
+    check("com a voz desligada, nada é lido", voz.said == [])
+
+    asked = len(dictations)
+    window._set_talk(True)
+    pump(0.1)
+    check("ligar o modo conversa liga a voz, guarda o ajuste e já abre o microfone",
+          window.talk_on and window.voice_on and load_settings().talk_mode is True and len(dictations) == asked + 1,
+          f"{window.talk_on} {window.voice_on} {len(dictations) - asked}")
+    check("o mascote explica como falar e como parar",
+          "depois do bipe" in window.mic_hint.full() and "tchau" in window.mic_hint.full(), window.mic_hint.full())
+    window._clear_hint(window.mic_hint.full())
+    menu = window._settings_menu()
+    row = next(r for r in menu.rows if r.text == "Modo conversa")
+    check("os Ajustes mostram o modo conversa ligado", row.switch.on is True and "Modo conversa" in menu.labels())
+    menu.close()
+    _title, items = window._menu_items("root")
+    check("o menu de gestos liga e desliga o modo conversa sem mouse nem teclado",
+          items[-1]["label"] == "Modo conversa" and items[-1]["value"] == "Ligado", str(items[-1]))
+
+    window._on_mic_event(("transcribing", {"silence": 0.7, "audio": 1.8}))
+    window._on_mic_event(("text", "qual a capital da França"))
+    pump(0.1)
+    check("no modo conversa, fala curta vai para o modelo rápido",
+          chat.sent[-1] == "qual a capital da França" and chat.quick[-1] is True, f"{chat.sent[-1]} {chat.quick[-1]}")
+    check("a IA é avisada de que a resposta será ouvida", "Modo conversa" in chat.contexts[-1], chat.contexts[-1])
+    check("enquanto o mascote responde, o microfone fica de vigia, com a pausa e a espera do modo conversa",
+          len(opened) == 1 and opened[0]["silence"] == settings.talk_silence_seconds
+          and opened[0]["wait"] == settings.talk_wait_seconds and callable(opened[0]["watch"]), str(opened))
+    state = opened[0]["watch"]
+    check("antes de a resposta chegar, ainda não é a vez do usuário", state() == "pending")
+    chat.assistant_delta.emit("Paris. ")
+    voz.speaking = True
+    voz.on_start()
+    check("com a voz saindo, o microfone sabe que o som é do mascote", state() == "playing" and voz.said == ["Paris."])
+    voz.paused = True
+    check("com a voz pausada, o som que chega já não é dele", state() == "pending")
+    voz.paused = False
+    chat.finish("Paris.")
+    pump(0.1)
+    check("a resposta só acaba quando a voz termina de ler", state() == "playing")
+    voz.speaking = False
+    check("terminada a voz, é a vez do usuário", state() == "done")
+    pump(0.9)
+    times = window._last_times or {}
+    check("o tempo de cada etapa da fala é medido",
+          times.get("silence") == 0.7 and times.get("quick") is True and {"transcribe", "ai", "voice", "total"} <= set(times)
+          and times["total"] >= 0.7, str(times))
+    rows = talk.read_times(TMP)
+    check("os tempos ficam guardados em logs, só com números",
+          len(rows) == 1 and all(isinstance(value, (int, float, bool)) for key, value in rows[0].items() if key != "at"),
+          str(rows))
+    check("os Ajustes mostram quanto a última fala esperou", window._talk_sub().startswith("Última fala: ")
+          and "até a voz" in window._talk_sub(), window._talk_sub())
+
+    window._on_mic_event(("text", "abre o chrome pra mim"))
+    pump(0.1)
+    check("pedido que mexe no computador vai para o modelo escolhido", chat.quick[-1] is False and len(opened) == 2)
+    chat.tool_used.emit("Abrir o Chrome")
+    chat.finish("Abri o Chrome.")
+    pump(0.1)
+    window._on_mic_event(("text", "pode continuar"))
+    pump(0.1)
+    check("uma fala curta logo depois de uma tarefa continua com o modelo que a fazia", chat.quick[-1] is False)
+    chat.finish("Certo.")
+    pump(0.1)
+    window._on_mic_event(("text", "e como você está"))
+    pump(0.1)
+    check("depois de uma resposta sem ferramentas, a conversa volta ao modelo rápido", chat.quick[-1] is True)
+    chat.finish("Bem.")
+    pump(0.1)
+    chat.profile = None
+    window._on_mic_event(("text", "me conta uma piada"))
+    pump(0.1)
+    check("sem modelo rápido nesta conta, tudo vai para o modelo escolhido", chat.quick[-1] is False)
+    chat.finish("Piada.")
+    chat.profile = ("haiku", "medium")
+    pump(0.1)
+    window.input.setPlainText("mensagem escrita")
+    window._send()
+    pump(0.1)
+    check("mensagem escrita no modo conversa vai para o modelo escolhido, sem o aviso de resposta falada",
+          chat.quick[-1] is False and "Modo conversa" not in chat.contexts[-1])
+    chat.finish("Recebi.")
+    pump(0.1)
+
+    # falar por cima da voz
+    window._on_mic_event(("text", "me fala do concreto protendido"))
+    pump(0.1)
+    chat.assistant_delta.emit("O concreto protendido usa cabos de aço. ")
+    window._mic_callback("barge", "pause")
+    check("falar por cima cala a voz na hora, antes de a interface saber", voz.paused)
+    window._mic_callback("barge", "resume")
+    pump(0.05)
+    check("se era só o eco da própria voz, ela continua", not voz.paused)
+    window._mic_callback("barge", "pause")
+    window._mic_callback("barge", "confirm")
+    window._on_mic_event(("listening", True))
+    pump(0.05)
+    check("confirmada a interrupção, a voz espera calada e o microfone mostra que está ouvindo",
+          voz.paused and window.btn_mic.property("recording") == "true")
+    stops, interrupted, sent, said = voz.stops, chat.interrupted, len(chat.sent), len(voz.said)
+    window._on_mic_event(("transcribing", {"silence": 0.7, "audio": 1.0}))
+    window._on_mic_event(("text", "na verdade quero saber de alvenaria"))
+    pump(0.05)
+    check("a fala que interrompeu para a voz e a resposta em curso",
+          voz.stops == stops + 1 and chat.interrupted == interrupted + 1 and len(chat.sent) == sent,
+          f"{voz.stops - stops} {chat.interrupted - interrupted} {len(chat.sent) - sent}")
+    chat.assistant_delta.emit("Eles são tensionados antes da carga. ")
+    check("o resto da resposta interrompida não é lido", len(voz.said) == said, str(voz.said[said:]))
+    end_turn()
+    pump(0.2)
+    check("assim que a resposta para, a fala nova é enviada sozinha",
+          chat.sent[-1] == "na verdade quero saber de alvenaria" and len(chat.sent) == sent + 1, chat.sent[-1])
+
+    chat.assistant_delta.emit("A alvenaria é feita de blocos. ")
+    vigils, stops = len(opened), voz.stops
+    window._mic_callback("barge", "pause")
+    window._mic_callback("barge", "confirm")
+    pump(0.05)
+    window._on_mic_event(("empty", "Não ouvi fala."))
+    pump(0.05)
+    check("se o que interrompeu não era fala, a voz continua de onde parou e o microfone volta a vigiar",
+          not voz.paused and voz.stops == stops and chat.interrupted == interrupted + 1
+          and len(opened) == vigils + 1 and opened[-1]["barge"] is None, f"{voz.paused} {opened[-1]}")
+    window._mic_callback("barge", "pause")
+    window._mic_callback("barge", "confirm")
+    pump(0.05)
+    window._on_mic_event(("empty", "Não ouvi fala."))
+    pump(0.05)
+    check("no segundo alarme falso da mesma resposta, a interrupção fica desligada até ela acabar",
+          opened[-1]["barge"] is False and not voz.paused, str(opened[-1]))
+    chat.finish("A alvenaria é feita de blocos.")
+    pump(0.1)
+
+    # a IA pergunta no meio da resposta: no modo conversa, a fala seguinte é a resposta
+    window._on_mic_event(("text", "me ajuda a escolher o formato do relatório"))
+    pump(0.1)
+    state = opened[-1]["watch"]
+    check("com a IA trabalhando, ainda não é a vez do usuário", state() == "pending")
+    chat.question_requested.emit(31, [formato])
+    pump(0.2)
+    voz.speaking = True
+    check("a pergunta da IA é lida, e o microfone espera a voz acabar", state() == "playing")
+    voz.speaking = False
+    check("lida a pergunta, o microfone abre para a resposta, mesmo com a IA à espera",
+          state() == "done" and chat.busy)
+    sent, vigils = len(chat.sent), len(opened)
+    window._on_mic_event(("text", "em planilha"))
+    pump(0.2)
+    check("a fala responde à pergunta da IA, sem virar uma mensagem nova",
+          chat.answered[-1] == (31, {"Qual formato do relatório?": "em planilha"}) and len(chat.sent) == sent
+          and window.input.toPlainText() == "", str(chat.answered[-1]))
+    check("respondida a pergunta, o microfone volta a vigiar o resto da resposta", len(opened) == vigils + 1)
+    window.close_gesture_menu()
+    chat.finish("Vou montar em planilha.")
+    pump(0.1)
+
+    sent = len(chat.sent)
+    window._clear_hint(window.mic_hint.full())
+    window._on_mic_event(("text", "Valeu, tchau!"))
+    pump(0.1)
+    check("a despedida não vai para a IA: o mascote só para de ouvir",
+          len(chat.sent) == sent and "Parei de ouvir" in window.mic_hint.full() and not window.input.toPlainText(),
+          window.mic_hint.full())
+    window._clear_hint(window.mic_hint.full())
+    window._on_mic_event(("empty", "Não ouvi nada."))
+    pump(0.05)
+    check("o silêncio depois da resposta fecha o microfone sem aviso",
+          window.mic_hint.full() == "" and window.btn_mic.property("recording") == "false", window.mic_hint.full())
+
+    guard = _threading.Thread(target=time.sleep, args=(1.0,))
+    guard.start()
+    take = window.recorder._take = stt.Take(guard=True)
+    take.thread = guard
+    stops = voz.stops
+    check("de vigia, o microfone não conta como gravando", window.recorder.guarding and not window.recorder.listening)
+    Companion.start_dictation(window)
+    check("o gesto do microfone no meio da resposta pede a palavra: a voz para e o microfone ouve já",
+          take.skip.is_set() and voz.stops == stops + 1 and window._voice_muted)
+    guard.join()
+    window.recorder._take = None
+
+    # ---- "pode parar" com a IA trabalhando para a IA, não só o microfone
+    window._on_mic_event(("text", "me explica o que é um pilar"))
+    pump(0.1)
+    chat.assistant_delta.emit("Um pilar é um elemento vertical. ")
+    window._mic_callback("barge", "pause")
+    window._mic_callback("barge", "confirm")
+    pump(0.05)
+    interrupted, sent, vigils = chat.interrupted, len(chat.sent), len(opened)
+    window._on_mic_event(("text", "Pode parar."))
+    check("“pode parar” interrompe a IA, não vira mensagem e o microfone segue aberto",
+          chat.interrupted == interrupted + 1 and len(chat.sent) == sent and len(opened) == vigils + 1
+          and not window.input.toPlainText() and "Parei a resposta" in window.mic_hint.full(), window.mic_hint.full())
+    end_turn()
+    pump(0.1)
+    window._clear_hint(window.mic_hint.full())
+    window._on_mic_event(("text", "me explica o que é uma viga"))
+    pump(0.1)
+    interrupted = chat.interrupted
+    window._on_mic_event(("text", "tchau"))
+    check("“tchau” com a IA trabalhando só fecha o microfone, e o aviso diz que a tarefa continua",
+          chat.interrupted == interrupted and "A tarefa continua" in window.mic_hint.full(), window.mic_hint.full())
+    window._clear_hint(window.mic_hint.full())
+
+    # ---- a pergunta da IA é lida antes de o microfone abrir
+    state = opened[-1]["watch"]
+    seen: list[str] = []
+    real_fill = window._fill_question
+    window._fill_question = lambda: (seen.append(state()), real_fill())
+    chat.question_requested.emit(41, [etapas, formato])
+    del window._fill_question
+    check("enquanto a pergunta não foi entregue à voz, ainda não é a vez do usuário",
+          seen == ["pending"] and voz.said[-1] == etapas["question"] and state() == "done", f"{seen} {state()}")
+    vigils = len(opened)
+    window._on_mic_event(("text", "só isso"))
+    pump(0.1)
+    check("com uma pergunta na tela, “só isso” é a resposta, não uma despedida",
+          window._question() is not None and window._question()["question"] == formato["question"]
+          and "Parei de ouvir" not in window.mic_hint.full(), window.mic_hint.full())
+    check("e a pergunta seguinte também é lida", voz.said[-1] == formato["question"] and len(opened) == vigils + 1)
+
+    # ---- resposta por clique ou pelos dedos: a conversa segue igual
+    talking = _threading.Thread(target=time.sleep, args=(1.5,))
+    talking.start()
+    take = window.recorder._take = stt.Take()
+    take.thread = talking
+    vigils = len(opened)
+    window._pick_option("PDF")
+    check("responder por clique ou pelos dedos fecha a escuta e volta a vigiar o resto da resposta",
+          take.over and len(opened) == vigils + 1 and state() == "pending", f"{take.over} {len(opened) - vigils} {state()}")
+    pump(0.1)
+    said = len(voz.said)
+    chat.assistant_delta.emit("Certo, em PDF. ")
+    check("o que a IA diz depois da resposta é lido", voz.said[said:] == ["Certo, em PDF."], str(voz.said[said:]))
+    window.close_gesture_menu()
+    chat.finish("Certo, em PDF.")
+    pump(0.1)
+
+    # ---- o microfone falha depois de uma interrupção: a voz não fica presa
+    window._on_mic_event(("text", "me explica o que é uma laje"))
+    pump(0.1)
+    window._mic_callback("barge", "pause")
+    window._mic_callback("barge", "confirm")
+    pump(0.05)
+    window._on_mic_event(("error", "Falha ao transcrever."))
+    check("se o microfone falha depois da interrupção, a voz continua e nada fica pendente",
+          not voz.paused and not window._barged, f"{voz.paused} {window._barged}")
+
+    # ---- tomar a palavra vale só para a resposta em curso
+    window._take_the_floor()
+    chat.finish("Uma laje é um elemento plano.")
+    pump(0.1)
+    said = len(voz.said)
+    chat.assistant_delta.emit("O comando em segundo plano terminou. ")
+    chat.assistant_text.emit("O comando em segundo plano terminou.")
+    check("o aviso que a IA dá depois, por conta própria, é lido",
+          voz.said[said:] == ["O comando em segundo plano terminou."], str(voz.said[said:]))
+
+    # ---- a marcação da tela tira o microfone da conversa e devolve ao fechar
+    talking = _threading.Thread(target=time.sleep, args=(3.0,))
+    talking.start()
+    take = window.recorder._take = stt.Take(guard=True)
+    take.thread = talking
+    real_open = window._open_overlay
+    window._open_overlay = lambda *_args: setattr(window, "_capturing", False)
+    window.start_annotation()
+    pump(0.4)
+    check("abrir a marcação da tela libera o microfone para ditar os comentários",
+          take.over and not window.recorder.active)
+    vigils = len(opened)
+    window._on_annotation(None)
+    pump(0.2)
+    check("fechada a marcação, o microfone volta para a conversa", len(opened) == vigils + 1, str(len(opened) - vigils))
+    window._open_overlay = real_open
+    window.recorder._take = None
+
+    # ---- um aviso que já estava na fila quando a gravação foi cancelada
+    sent = len(chat.sent)
+    window.mic_event.emit((window.recorder.serial - 1, ("text", "fala cancelada")))
+    pump(0.1)
+    check("aviso atrasado de uma gravação cancelada é ignorado",
+          len(chat.sent) == sent and not window.input.toPlainText(), window.input.toPlainText())
+
+    window._on_hotkey("talk")
+    pump(0.1)
+    check("o comando talk desliga o modo conversa e guarda o ajuste",
+          not window.talk_on and load_settings().talk_mode is False and "desligado" in window.mic_hint.full())
+    window._clear_hint(window.mic_hint.full())
+    vigils = len(opened)
+    window._on_mic_event(("text", "qual a capital da Itália"))
+    pump(0.1)
+    check("desligado, o ditado volta ao normal: modelo escolhido e microfone fechado depois da resposta",
+          chat.quick[-1] is False and len(opened) == vigils and "Modo conversa" not in chat.contexts[-1])
+    chat.finish("Roma.")
+    pump(0.1)
+    del window.recorder.start
+    window.speaker = real_speaker
+    window._set_voice(voice_before)
 
     # A memória da conversa fica na IA que a criou: trocar no meio começa outra conversa.
     window._set_panel(True)
