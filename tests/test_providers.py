@@ -1224,8 +1224,254 @@ def test_registry() -> None:
     check("provedor desconhecido cai no Claude", providers.create("outro", settings_for(), Host()).id == "claude")
 
 
+def test_claude_quick_profile() -> None:
+    from types import SimpleNamespace
+
+    from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock
+
+    from claude_gesture_mcp.chat import ChatSession
+
+    class QuickClient:
+        """O Claude Code de mentira: anota os pedidos de troca de modelo e de inteligência."""
+
+        def __init__(self, fail=()) -> None:
+            self.calls: list[tuple] = []
+            self.fail = set(fail)
+            self.reason = "modelo recusado"
+            self.effort = "high"
+            self.model = "claude-fable-5-2"
+            self.asked: list[tuple] = []  # (modelo, inteligência) em vigor a cada mensagem
+            self.idle: asyncio.Queue = asyncio.Queue()
+            self._query = self
+
+        async def _send_control_request(self, request: dict):
+            kind = request["subtype"]
+            level = (request.get("settings") or {}).get("effortLevel")
+            self.calls.append((kind, level))
+            if kind in self.fail:
+                raise RuntimeError("pedido desconhecido")
+            if kind == "get_settings":
+                return {"applied": {"effort": self.effort, "model": self.model}}
+            self.effort = level
+            return {}
+
+        async def set_model(self, model) -> None:
+            self.calls.append(("set_model", model))
+            if model in self.fail:
+                raise RuntimeError(self.reason)
+            self.model = model
+
+        async def query(self, _prompt) -> None:
+            self.asked.append((self.model, self.effort))
+
+        async def receive_response(self):
+            yield SystemMessage(subtype="init", data={"session_id": "conversa-rapida"})
+            yield AssistantMessage(content=[TextBlock(text="ok")], model="claude")
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                                session_id="conversa-rapida", result="")
+
+        async def receive_messages(self):
+            while True:
+                message = await self.idle.get()
+                if message is None:
+                    return
+                yield message
+
+        async def disconnect(self) -> None:
+            self.idle.put_nowait(None)
+
+    quick = ("haiku", "medium")
+
+    def backend_with(client) -> ClaudeBackend:
+        backend = ClaudeBackend(settings_for(), RecordingHost())
+        backend.model = "claude-fable-5-2"
+        backend._client = client
+        backend._connected = ("claude-fable-5-2", "")
+        return backend
+
+    async def said(backend, client, profile) -> list[tuple]:
+        client.calls.clear()
+        backend.quick = profile
+        await backend.turn("oi", [])
+        return list(client.calls)
+
+    async def scenario() -> None:
+        client = QuickClient()
+        backend = backend_with(client)
+        calls = await said(backend, client, quick)
+        check("fala curta do modo conversa: a conexão aberta passa para o Haiku na inteligência média",
+              calls == [("get_settings", None), ("apply_flag_settings", "medium"), ("set_model", "haiku")]
+              and client.asked[-1] == ("haiku", "medium"), f"{calls} {client.asked}")
+        calls = await said(backend, client, quick)
+        check("a fala curta seguinte não troca nada de novo", calls == [] and client.asked[-1] == ("haiku", "medium"),
+              str(calls))
+        calls = await said(backend, client, None)
+        check("a tarefa de verdade volta para o modelo e a inteligência que o usuário escolheu",
+              calls == [("set_model", "claude-fable-5-2"), ("apply_flag_settings", "high")]
+              and client.asked[-1] == ("claude-fable-5-2", "high"), f"{calls} {client.asked}")
+        calls = await said(backend, client, None)
+        check("sem modo conversa, nenhuma troca é pedida", calls == [], str(calls))
+        check("a conversa é a mesma do começo ao fim: a conexão nunca foi reaberta",
+              backend._client is client and backend.session_id == "conversa-rapida")
+
+        client.effort = "medium"  # o usuário já usa a inteligência média: só o modelo muda
+        calls = await said(backend, client, quick)
+        back = await said(backend, client, None)
+        check("se a inteligência já é a do modo conversa, só o modelo é trocado",
+              calls == [("get_settings", None), ("set_model", "haiku")]
+              and back == [("set_model", "claude-fable-5-2")], f"{calls} {back}")
+        await backend.close()
+        check("fechar a conexão esquece a troca", backend._quick_live is None and not backend._effort_moved)
+
+        # ---- modelo "padrão": só o Claude Code sabe qual é, e é para ele que a conexão volta
+        client = QuickClient()
+        client.model = "modelo-das-configuracoes"
+        backend = backend_with(client)
+        backend.model = ""
+        backend._connected = ("", "")
+        await said(backend, client, quick)
+        calls = await said(backend, client, None)
+        check("com o modelo padrão, a volta é para o modelo que estava em vigor, não para o padrão da conta",
+              calls[0] == ("set_model", "modelo-das-configuracoes")
+              and client.asked[-1] == ("modelo-das-configuracoes", "high"), f"{calls} {client.asked}")
+        await said(backend, client, quick)
+        await backend.apply("default", "")  # o usuário escolhe "padrão" no meio do modo conversa
+        calls = await said(backend, client, None)
+        check("se o usuário troca de modelo no meio, vale a escolha nova", calls[0] == ("set_model", None), str(calls))
+        await backend.close()
+
+        # ---- o usuário troca de modelo logo depois de uma fala rápida
+        client = QuickClient()
+        backend = backend_with(client)
+        await said(backend, client, quick)
+        await backend.apply("claude-sonnet-5-5", "")
+        calls = await said(backend, client, quick)
+        check("depois de trocar de modelo no menu, a fala curta seguinte volta para o modelo rápido",
+              client.asked[-1] == ("haiku", "medium"), f"{calls} {client.asked}")
+        await said(backend, client, None)
+        check("e a tarefa seguinte vai para o modelo novo, com a inteligência do usuário",
+              client.asked[-1] == ("claude-sonnet-5-5", "high"), str(client.asked))
+        await said(backend, client, quick)
+        await backend.apply("claude-opus-5-5", "")
+        await said(backend, client, None)
+        check("a inteligência do usuário volta mesmo se a tarefa vem logo depois da troca",
+              client.asked[-1] == ("claude-opus-5-5", "high"), str(client.asked))
+        await backend.close()
+
+        # ---- um Claude Code que não aceita a troca de inteligência: a mensagem segue no modelo escolhido
+        client = QuickClient(fail={"apply_flag_settings"})
+        backend = backend_with(client)
+        calls = await said(backend, client, quick)
+        check("se o Claude Code recusa a troca, a fala vai para o modelo escolhido, sem reabrir a conexão",
+              client.asked[-1] == ("claude-fable-5-2", "high") and backend._client is client
+              and ("set_model", "haiku") not in calls, f"{calls} {client.asked}")
+        calls = await said(backend, client, quick)
+        check("e o mascote não tenta de novo nesta sessão", calls == [] and backend._quick_off, str(calls))
+        await backend.close()
+
+        client = QuickClient(fail={"haiku"})
+        client.reason = "API error: 429 This request would exceed your account's rate limit."
+        backend = backend_with(client)
+        await said(backend, client, quick)
+        held = client.asked[-1]
+        client.fail.clear()
+        await said(backend, client, quick)
+        check("recusa passageira por limite de uso não desliga o modelo rápido para o resto da sessão",
+              held == ("claude-fable-5-2", "high") and client.asked[-1] == ("haiku", "medium"), str(client.asked))
+        await backend.close()
+
+        client = QuickClient(fail={"haiku"})
+        backend = backend_with(client)
+        calls = await said(backend, client, quick)
+        check("se o modelo rápido é recusado, a inteligência volta ao que era",
+              client.asked[-1] == ("claude-fable-5-2", "high")
+              and calls[-2:] == [("set_model", "claude-fable-5-2"), ("apply_flag_settings", "high")], str(calls))
+        await backend.close()
+
+        # ---- não deu nem para voltar: a conexão é reaberta, retomando a conversa
+        client = QuickClient()
+        backend = backend_with(client)
+        await said(backend, client, quick)
+        client.fail = {"claude-fable-5-2"}
+        fresh = QuickClient()
+        reopened: list = []
+
+        async def connect() -> None:
+            if backend._client is None:
+                reopened.append(backend.resume)
+                backend._client = fresh
+
+        backend.connect = connect
+        backend.quick = None
+        await backend.turn("abre o relatório", [])
+        check("se a volta ao modelo escolhido falha, a conexão reabre retomando a mesma conversa",
+              reopened == ["conversa-rapida"] and fresh.asked == [("claude-fable-5-2", "high")]
+              and backend._quick_live is None, f"{reopened} {fresh.asked}")
+        await backend.close()
+
+    asyncio.run(scenario())
+
+    # ---- o chat decide se há modelo rápido para usar
+    haiku = base.ModelInfo("haiku", "Haiku 5.5", "", ["low", "medium", "high"])
+    fable = base.ModelInfo("claude-fable-5-2", "Fable 5.2", "", ["low", "medium", "high", "xhigh"], is_default=True)
+
+    def session(provider="claude", chosen=fable, models=(fable, haiku), **changes):
+        catalog = base.Catalog(list(models), [], "")
+        return SimpleNamespace(settings=settings_for(**changes), provider=provider, catalog=lambda: catalog,
+                               current_model=lambda: chosen)
+
+    check("o modelo rápido do modo conversa é o Haiku na inteligência média",
+          ChatSession.quick_profile(session()) == ("haiku", "medium"))
+    check("sem o modelo no catálogo da conta, ou com o ajuste vazio, vale o modelo escolhido",
+          ChatSession.quick_profile(session(models=(fable,))) is None
+          and ChatSession.quick_profile(session(talk_model="")) is None)
+    check("quem já escolheu o Haiku fica com a própria escolha", ChatSession.quick_profile(session(chosen=haiku)) is None)
+    check("só o Claude troca de modelo no meio da conversa", ChatSession.quick_profile(session(provider="ollama")) is None)
+    check("uma inteligência que o modelo não aceita fica de fora",
+          ChatSession.quick_profile(session(talk_effort="xhigh")) == ("haiku", ""))
+
+    seen: list = []
+
+    class Backend:
+        quick = "antes"
+
+        async def turn(self, text, images):
+            seen.append((text, self.quick))
+            return False, ""
+
+    quiet = SimpleNamespace(emit=lambda *_args: None)
+    stub = SimpleNamespace(_busy=False, _stopped=False, busy_changed=quiet, turn_finished=quiet, _backend=Backend(),
+                           _settle=lambda: None, _spontaneous=False)
+    asyncio.run(ChatSession._turn(stub, "oi", [], ("haiku", "medium")))
+    asyncio.run(ChatSession._turn(stub, "abre o chrome", []))
+    check("cada mensagem diz ao provedor se vai para o modelo rápido",
+          seen == [("oi", ("haiku", "medium")), ("abre o chrome", None)], str(seen))
+
+    # ---- uma resposta interrompida chega do Claude Code como erro, mas parar não é falha
+    ends: list = []
+
+    class Broken:
+        quick = None
+
+        async def turn(self, _text, _images):
+            if stopping:
+                await ChatSession._interrupt(stub)
+            return True, "[ede_diagnostic] result_type=user"
+
+        async def interrupt(self) -> None:
+            pass
+
+    stub._backend = Broken()
+    stub.turn_finished = SimpleNamespace(emit=lambda *args: ends.append(args))
+    for stopping in (True, False):
+        asyncio.run(ChatSession._turn(stub, "conte até mil", []))
+    check("resposta interrompida pelo usuário não vira “O chat falhou”; uma falha de verdade, sim",
+          ends == [(False, ""), (True, "[ede_diagnostic] result_type=user")], str(ends))
+
+
 def main() -> None:
     for test in (test_launch, test_registry, test_claude_catalog, test_claude_questions_and_background,
+                 test_claude_quick_profile,
                  test_codex_parsing, test_skills, test_localtools,
                  test_ollama, test_lmstudio, test_codex, test_chat_session):
         print(f"\n== {test.__name__[5:]}", flush=True)

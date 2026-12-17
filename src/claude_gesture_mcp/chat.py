@@ -21,7 +21,7 @@ from . import providers
 from .config import Settings, save_settings
 from .providers import Catalog, ModelInfo, ProviderStatus, SkillInfo
 from .providers.base import (  # noqa: F401 - reexportados: o resto do projeto e os testes importam daqui
-    AUTO_ALLOW, EFFORT_LABELS, PREFIX, SYSTEM_PROMPT, describe, risky, with_context,
+    AUTO_ALLOW, EFFORT_LABELS, LOGIN_NEEDED, PREFIX, STEP_LIMIT, SYSTEM_PROMPT, describe, risky, with_context,
 )
 from .providers.claude import BUILTIN_AUTO, BUILTIN_TOOLS  # noqa: F401
 
@@ -57,6 +57,7 @@ class ChatSession(QObject):
         self._spontaneous = False  # a resposta em curso foi a IA que começou (comando em segundo plano)
         self._seq = 0
         self._busy = False
+        self._stopped = False  # o usuário mandou parar a resposta em curso
         self.auto = bool(settings.chat_auto)  # modo automático: age sem pedir aprovação a cada passo
         self._backend = providers.create(self.provider, settings, self)
         self._backend.model, self._backend.effort, self._backend.auto = self.model, self.effort, self.auto
@@ -104,13 +105,32 @@ class ChatSession(QObject):
     def skills(self) -> list[SkillInfo]:
         return list(self.catalog().skills)
 
-    def send(self, text: str, images: list[bytes] | None = None, context: str = "") -> None:
+    def quick_profile(self) -> tuple[str, str] | None:
+        """Modelo e inteligência das falas curtas do modo conversa, ou None se aqui não há o que trocar.
+
+        Só o Claude troca de modelo no meio da conversa sem reabrir a conexão. O modelo vem de
+        ``talk_model`` e precisa estar no catálogo da conta; se o usuário já escolheu esse modelo, a
+        escolha dele (com a inteligência dele) é a que vale.
+        """
+        wanted = (self.settings.talk_model or "").strip()
+        if self.provider != "claude" or not wanted:
+            return None
+        model = self.catalog().model(wanted)
+        current = self.current_model()
+        if model is None or (current is not None and current.id == model.id):
+            return None
+        effort = (self.settings.talk_effort or "").strip()
+        return model.id, effort if effort in model.efforts else ""
+
+    def send(self, text: str, images: list[bytes] | None = None, context: str = "", quick: bool = False) -> None:
         """Envia a mensagem. ``images`` são PNGs ou JPEGs que acompanham o texto.
 
         ``context`` é o bloco que o mascote acrescenta para a IA se situar (monitor, janela em uso,
-        modo de permissões). Não aparece na conversa.
+        modo de permissões). Não aparece na conversa. ``quick``: é uma fala curta do modo conversa, que
+        pode ir para o modelo rápido (``quick_profile``) em vez do escolhido.
         """
-        asyncio.run_coroutine_threadsafe(self._turn(with_context(text, context), images or []), self._loop)
+        profile = self.quick_profile() if quick else None
+        asyncio.run_coroutine_threadsafe(self._turn(with_context(text, context), images or [], profile), self._loop)
 
     def interrupt(self) -> None:
         asyncio.run_coroutine_threadsafe(self._interrupt(), self._loop)
@@ -353,18 +373,22 @@ class ChatSession(QObject):
             print(f"[mascote] troca de modelo: {exc}", file=sys.stderr)
             backend.model, backend.effort = model, effort
 
-    async def _turn(self, text: str, images: list[bytes]) -> None:
+    async def _turn(self, text: str, images: list[bytes], quick: tuple[str, str] | None = None) -> None:
         if self._busy:
             return
-        self._busy = True
+        self._busy, self._stopped = True, False
         self.busy_changed.emit(True)
         backend = self._backend
+        backend.quick = quick
         error, detail = False, ""
         try:
             error, detail = await backend.turn(text, images)
         except Exception as exc:
             error, detail = True, self._friendly(exc)
         finally:
+            if self._stopped and detail not in (STEP_LIMIT, LOGIN_NEEDED):
+                # O Claude Code devolve a resposta interrompida como erro. Parar foi um pedido, não uma falha.
+                error, detail = False, ""
             self._settle()
             self._spontaneous = False
             self._busy = False
@@ -381,6 +405,7 @@ class ChatSession(QObject):
     async def _interrupt(self) -> None:
         self._settle()
         if self._busy:
+            self._stopped = True
             try:
                 await self._backend.interrupt()
             except Exception:

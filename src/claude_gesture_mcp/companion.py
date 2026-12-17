@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from . import screen as screen_mod  # noqa: E402
-from . import __version__, attachments, shortcuts, stt, system, ui, updater, win32_input  # noqa: E402
+from . import __version__, attachments, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -1446,7 +1446,7 @@ class Companion(QWidget):
         self.engine.frame_sink = self._on_frame
         self.speaker = Speaker(settings.tts_voice, settings.tts_rate, settings.tts_volume)
         self.transcriber = stt.Transcriber(settings)
-        self.recorder = stt.Recorder(settings, self.transcriber, lambda *event: self.mic_event.emit(event))
+        self.recorder = stt.Recorder(settings, self.transcriber, self._mic_callback)
         if chat is None:
             from .chat import ChatSession
 
@@ -1499,6 +1499,21 @@ class Companion(QWidget):
         self._last_prompt: str | None = None
         self._foreign_hwnd = 0  # a última janela em primeiro plano que não é do mascote
         self._spoken = False  # o texto no campo veio do microfone
+        # Modo conversa: depois de responder, o mascote ouve de novo; falar por cima da voz o interrompe.
+        self.talk_on = bool(settings.talk_mode)
+        self._sentences: talk.Sentences | None = None  # corta em frases a resposta que está chegando
+        self._voice_muted = False  # o usuário tomou a palavra: o resto desta resposta não é lido
+        self._question_said = False  # a pergunta da IA já foi entregue à voz (lido na thread do microfone)
+        self._talk_held = False  # a marcação da tela tirou o microfone da conversa: volta quando ela fechar
+        self._reply_open = False  # há uma resposta pedida que ainda não acabou (lido na thread do microfone)
+        self._barged = False  # a gravação em curso começou com o usuário falando por cima da voz
+        self._false_barges = 0  # interrupções desta resposta que não eram fala
+        self._send_when_free = False  # o que foi dito vai assim que a resposta interrompida parar
+        self._turn_tools = 0  # ferramentas usadas na resposta em curso
+        self._after_task = False  # a última resposta usou ferramentas
+        self._times = talk.Stopwatch()  # quanto demora cada etapa entre a fala e a resposta
+        self._last_times: dict | None = None
+        self.speaker.on_start = lambda: self._times.mark("voice")
         self._where: dict = {}  # monitor em que o mascote está, para a IA se situar
         self._where_rect: tuple | None = None
         self._where_t = 0.0
@@ -1530,7 +1545,7 @@ class Companion(QWidget):
         self.hotkey.connect(self._on_hotkey)
         self.notice.connect(self._note)
         self.gesture_answer.connect(self._answer_approval)
-        self.mic_event.connect(self._on_mic_event)
+        self.mic_event.connect(self._on_mic_signal)
         self.chat.assistant_delta.connect(self._on_delta)
         self.chat.assistant_text.connect(self._on_assistant)
         self.chat.tool_used.connect(self._on_tool)
@@ -1879,6 +1894,7 @@ class Companion(QWidget):
     def _info_html(self) -> str:
         s = self.settings
         commands = {"mic": "Liga o microfone.", "chat": "Abre o chat.", "mascot": "Mostra ou minimiza o mascote.",
+                    "talk": "Liga ou desliga o modo conversa.",
                     "annotate": "Abre a marcação da tela.", "capture": "Captura a tela e anexa ao chat."}
 
         def rows(pairs) -> str:
@@ -2156,6 +2172,7 @@ class Companion(QWidget):
                 "mascot_panel_width": self.settings.mascot_panel_width,
                 "mascot_panel_height": self.settings.mascot_panel_height,
                 "mascot_speak_replies": self.voice_on,
+                "talk_mode": self.talk_on,
             })
         except (OSError, ValueError) as exc:
             print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
@@ -2190,6 +2207,8 @@ class Companion(QWidget):
         menu.separator()
         menu.title("Chat")
         menu.row("Ler as respostas em voz alta", self._set_voice, "volume", checked=self.voice_on)
+        menu.row("Modo conversa", self._set_talk, "mic", sub=self._talk_sub(), checked=self.talk_on,
+                 keep_open=False)
         menu.row("Usar skills", lambda value: self._set_chat_option("chat_skills", value), "spark",
                  checked=s.chat_skills)
         if self.chat.provider == "claude":
@@ -2815,6 +2834,10 @@ class Companion(QWidget):
         self._step_limited = False
         if self.chat.busy:
             self.chat.interrupt()
+        if self.recorder.guarding:
+            self.recorder.cancel()
+        self._send_when_free = False
+        self._sentences = None
         self.speaker.stop()
         self._talk_until = 0.0
         self._save()
@@ -2896,6 +2919,7 @@ class Companion(QWidget):
         if text and self._question() is not None:
             # A IA está esperando uma resposta: o que foi escrito ou ditado vale como "outra resposta".
             self.input.clear()
+            self._spoken = False
             self._answer_question(text)
             return
         if self.chat.busy or (not text and not self._attachments):
@@ -2903,6 +2927,7 @@ class Companion(QWidget):
         self._step_limited = False
         self._login_needed = False
         self._last_text = text
+        attached = len(self._attachments)
         parts = [item["text"] for item in self._attachments]
         images = [image for item in self._attachments for image in item["images"]]
         message = {"role": "user", "text": text, "attachments": [item["label"] for item in self._attachments]}
@@ -2918,10 +2943,113 @@ class Companion(QWidget):
         self._refresh_attachments()
         self._stream = self._stream_msg = None
         self.speaker.stop()
+        self._talk_until = 0.0
+        self._sentences = None
+        self._voice_muted = self._send_when_free = False
+        self._false_barges = 0
         self._push(message)
         self._save()
         spoken, self._spoken = self._spoken, False
-        self.chat.send("\n\n".join(parts), images, self._context(spoken))
+        talking = spoken and self.talk_on
+        # Conversa curta, que não pede nada ao computador, vai para o modelo rápido; o resto, para o
+        # modelo escolhido. Quem decide é só o que foi dito: ver ``talk.quick_turn``.
+        quick = talking and talk.quick_turn(text, attached, self._after_task) and self.chat.quick_profile() is not None
+        self._turn_tools = 0
+        self._reply_open = True
+        self._times.mark("sent")
+        self._times.note(quick=bool(quick))
+        if quick:
+            self.chat.send("\n\n".join(parts), images, self._context(spoken, talking), quick=True)
+        else:
+            self.chat.send("\n\n".join(parts), images, self._context(spoken, talking))
+        if self.talk_on:
+            self._listen_after_reply()
+
+    # ------------------------------------------------------ modo conversa ----
+    def _mic_callback(self, *event) -> None:
+        """Avisos do microfone, na thread dele. Calar a voz não espera a fila da interface: cada
+        centésimo com a voz saindo é eco em cima do que o usuário está dizendo."""
+        if event[0] == "barge":
+            if event[1] == "pause":
+                self.speaker.pause()
+            elif event[1] == "resume":
+                self.speaker.resume()
+        self.mic_event.emit((self.recorder.serial, event))
+
+    def _on_mic_signal(self, item: tuple) -> None:
+        """Na thread da interface. Um aviso que já estava na fila quando a gravação foi cancelada não vale."""
+        serial, event = item
+        if serial == self.recorder.serial:
+            self._on_mic_event(event)
+
+    def _reply_state(self) -> str:
+        """Como está a resposta do mascote, para o microfone do modo conversa (chamado na thread dele):
+        "playing" com a voz saindo, "pending" enquanto ela não acabou, "done" quando é a vez do usuário."""
+        speaker = self.speaker
+        if speaker.speaking and not speaker.paused:
+            return "playing"
+        if speaker.busy:
+            return "pending"
+        # Com uma pergunta da IA já lida, a vez é do usuário, mesmo com a resposta por terminar.
+        return "pending" if self._reply_open and not self._question_said else "done"
+
+    def _listen_after_reply(self, barge: bool | None = None) -> None:
+        """Modo conversa: enquanto o mascote responde, o microfone vigia se o usuário fala por cima da
+        voz; quando a resposta acaba, ouve a fala seguinte sem ninguém pedir."""
+        if self._mark_dictation or self._overlay is not None:
+            return  # a marcação da tela tem o microfone dela
+        if self.recorder.listening:
+            self.recorder.cancel()  # a mensagem foi escrita com o microfone aberto: ele recomeça depois
+        s = self.settings
+        self.recorder.start(watch=self._reply_state, silence=s.talk_silence_seconds, wait=s.talk_wait_seconds,
+                            barge=barge)
+
+    def _resume_talk(self) -> None:
+        """Devolve o microfone à conversa, depois que a marcação da tela fechou."""
+        if self.talk_on and not self.recorder.active and not self._quitting:
+            self._listen_after_reply()
+
+    def _take_the_floor(self) -> None:
+        """O usuário tomou a palavra: a voz para e o que falta desta resposta não é lido."""
+        self.speaker.stop()
+        self._talk_until = 0.0
+        self._sentences = None
+        self._voice_muted = True
+
+    def _set_talk(self, enabled: bool) -> None:
+        """Liga ou desliga o modo conversa. Ligado, as respostas são lidas e o microfone abre já."""
+        self.talk_on = self.settings.talk_mode = bool(enabled)
+        if self.talk_on:
+            self.voice_on = True
+        elif self.recorder.guarding:
+            self.recorder.cancel()
+        self._save_ui()
+        self._set_mic_state(self._mic_state)
+        if not self.talk_on:
+            self._tell("Modo conversa desligado.")
+            return
+        self._tell("Modo conversa ligado. Fale depois do bipe. Para eu parar de ouvir, diga “tchau”.")
+        if not self.chat.busy and not self.recorder.active and self._overlay is None:
+            self.start_dictation()
+
+    def _talk_sub(self) -> str:
+        """A linha pequena do ajuste: o tempo da última fala medida, ou o que o modo faz."""
+        if self._last_times is None:
+            return "Ouve de novo depois de responder"
+        until = "até a voz" if "voice" in self._last_times else "até o texto"
+        return f"Última fala: {self._last_times['total']:.1f} s {until}".replace(".", ",", 1)
+
+    def _log_times(self, heard: float | None = None) -> None:
+        """Guarda os tempos da fala que acabou de ser respondida (só números, em logs/latency.jsonl).
+        ``heard`` diz qual era a fala: se outra já começou, os tempos em curso são da outra."""
+        if self._times.marks.get("heard") != heard:
+            return
+        report = self._times.report()
+        if report is None:
+            return
+        self._times.clear()
+        self._last_times = report
+        talk.log_times(self.settings.log_dir, report)
 
     # ------------------------------------------- contexto para a IA ----
     def _locate(self) -> None:
@@ -2949,14 +3077,14 @@ class Companion(QWidget):
         """Monitor em que o mascote está, na numeração de `screenshot`. Vazio se não deu para saber."""
         return dict(self._where)
 
-    def _context(self, spoken: bool = False) -> str:
+    def _context(self, spoken: bool = False, talking: bool = False) -> str:
         """O que a IA precisa saber a cada mensagem: a tela em que está, a janela em uso e o modo."""
         self._locate()
         title = ""
         if self._foreign_hwnd and ctypes.windll.user32.IsWindow(self._foreign_hwnd):
             title = system._title(self._foreign_hwnd)
         return mascot_context({**self._where, "window": title, "auto": self.chat.auto, "spoken": spoken,
-                               "gestures": self.engine.running, "voice": self.voice_on})
+                               "talk": talking, "gestures": self.engine.running, "voice": self.voice_on})
 
     def _on_busy(self, busy: bool) -> None:
         self.btn_send.set_icon("stop" if busy else "send", DARK, DARK)
@@ -2989,6 +3117,13 @@ class Companion(QWidget):
         self._stream_msg["text"] += piece
         self._stream_dirty = True  # a tela é atualizada pelo temporizador, não a cada pedaço
         self.view.set_thinking(None)
+        self._times.mark("first")
+        if self.voice_on and not self._voice_muted:
+            # A voz não espera a resposta acabar: cada frase é lida assim que fica pronta.
+            if self._sentences is None:
+                self._sentences = talk.Sentences()
+            for sentence in self._sentences.feed(piece):
+                self._speak_sentence(sentence)
 
     def _on_assistant(self, text: str) -> None:
         if self._stream_msg is None:
@@ -3002,14 +3137,19 @@ class Companion(QWidget):
         self._stream_dirty = False
         if not self.panel.isVisible():
             self._say(text)
-        if self.voice_on:
-            self._speak(text)
+        self._times.mark("first")
+        if self.voice_on and not self._voice_muted:
+            # O que ainda não foi lido enquanto a resposta chegava: o fim dela, ou ela inteira.
+            for sentence in (self._sentences or talk.Sentences()).finish(text):
+                self._speak_sentence(sentence)
+        self._sentences = None
         if self.chat.busy:
             self.view.set_thinking("Pensando…")
 
     def _on_tool(self, text: str) -> None:
         self._flush_stream()
         self._stream = self._stream_msg = None
+        self._turn_tools += 1
         messages = self.chat_data["messages"]
         if messages and messages[-1]["role"] == "tools" and self._tools is not None:
             messages[-1]["items"].append(text)
@@ -3021,20 +3161,34 @@ class Companion(QWidget):
             self.view.set_thinking((short[:46] + "…") if len(short) > 47 else short + "…")
 
     def _speak(self, text: str) -> None:
-        spoken = re.sub(r"```.*?```", " (trecho de código) ", text, flags=re.S)
-        spoken = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", spoken)
-        spoken = re.sub(r"[*_`#>|]", "", spoken).strip()
-        if not spoken or self.recorder.active:
+        """Lê um texto inteiro em voz alta."""
+        for sentence in talk.Sentences().finish(text):
+            self._speak_sentence(sentence)
+
+    def _speak_sentence(self, sentence: str) -> None:
+        """Põe uma frase na fila da voz. Com o usuário falando, o mascote fica calado."""
+        if not sentence or self.recorder.listening:
             return
         try:
-            self.speaker.speak(spoken[:700], wait=False)
-            self._talk_until = time.monotonic() + min(40.0, 1.0 + len(spoken[:700]) / 13)
+            self.speaker.speak(sentence, wait=False)
+            now = time.monotonic()
+            self._talk_until = min(now + 40.0, max(now, self._talk_until) + 0.4 + len(sentence) / 13)
         except SpeechError as exc:
             self._note(f"Não consegui falar: {exc}")
 
     def _on_turn_finished(self, error: bool, detail: str) -> None:
         self._flush_stream()
         self._stream = self._stream_msg = None
+        self._sentences = None
+        self._voice_muted = False  # valia só para esta resposta: o que a IA disser depois é lido
+        self._after_task = self._turn_tools > 0
+        if error and detail != STEP_LIMIT and self.recorder.guarding:
+            self.recorder.cancel()  # a resposta falhou: não há conversa para continuar ouvindo
+        heard = self._times.marks.get("heard")
+        QTimer.singleShot(700, lambda: self._log_times(heard))  # a voz da última frase pode começar logo depois
+        if self._send_when_free:  # o usuário falou por cima: agora que a resposta parou, a fala dele segue
+            self._send_when_free = False
+            QTimer.singleShot(0, self._send)
         if error and detail == STEP_LIMIT:  # não é falha: a IA parou para o usuário conferir o andamento
             self._step_limited = True
             steps = self.settings.chat_max_steps
@@ -3067,6 +3221,7 @@ class Companion(QWidget):
             self._note(f"O chat falhou: {detail or 'erro desconhecido'}")
             if not self.panel.isVisible():
                 self._say("O chat falhou. Abra o painel para ver o motivo.")
+        self._reply_open = False  # só depois dos avisos falados: antes, o microfone abriria por cima deles
         self._save()
 
     # ------------------------------------------------------------- anexos ----
@@ -3147,6 +3302,9 @@ class Companion(QWidget):
         if self._overlay is not None or self._capturing:
             return
         self.close_gesture_menu()
+        if self.talk_on and self.recorder.active:
+            self._talk_held = True  # o microfone passa a ser da marcação, para ditar os comentários
+            self.recorder.cancel()
         if hands:
             target = self.screen() or QGuiApplication.primaryScreen()
         else:
@@ -3314,6 +3472,7 @@ class Companion(QWidget):
             {"label": "Minimizar o painel" if shown else "Abrir o painel", "run": lambda: self._set_panel(not shown)},
             {"label": "Ajustes", "go": "settings"},
             {"label": "Anexar a seleção", "run": self.use_selection},
+            {"label": "Modo conversa", "value": on_off(self.talk_on), "run": lambda: self._set_talk(not self.talk_on)},
         ]
 
     def _menu_new_chat(self) -> None:
@@ -3476,6 +3635,8 @@ class Companion(QWidget):
     def _dictate_mark(self, index: int) -> None:
         """Dita o comentário de uma marcação (gesto do microfone ou botão Ditar comentário)."""
         overlay = self._overlay
+        if self.recorder.guarding:
+            self.recorder.cancel()  # o microfone só vigiava a voz do mascote: agora é do comentário
         if overlay is None or self.recorder.active or not 0 <= index < len(overlay.marks):
             return  # o gesto só liga o microfone: visto de novo no meio da fala, não a corta
         self.speaker.stop()
@@ -3539,6 +3700,9 @@ class Companion(QWidget):
         if self._mark_dictation:
             self.recorder.cancel()  # o aviso de cancelado ainda chega e desliga ``_mark_dictation``
         self.show()
+        held, self._talk_held = self._talk_held, False
+        if held and self.talk_on:
+            QTimer.singleShot(0, self._resume_talk)  # depois de a marcação ser anexada ou enviada
         if result is None:
             return
         if not result["marks"]:  # joinha sem nenhuma marcação: a tela inteira
@@ -3751,6 +3915,7 @@ class Companion(QWidget):
         if not items:
             self.chat.answer(request_id, None)
             return
+        self._question_said = False
         self._questions.append({"id": request_id, "items": items, "index": 0, "answers": {}, "picked": []})
         if len(self._questions) == 1:
             self._show_question()
@@ -3803,6 +3968,7 @@ class Companion(QWidget):
         question = self._question()
         if question is None:
             return
+        self._question_said = False
         self._fill_question()
         self.show()
         self._set_panel(True)
@@ -3810,6 +3976,7 @@ class Companion(QWidget):
         beep("warn")
         if self.voice_on:
             self._speak(str(question["question"]))
+        self._question_said = True  # só agora: antes disso o microfone abriria sem a pergunta ser ouvida
         if self.engine.running and self._overlay is None and not self._capturing:
             self.open_gesture_menu("question")  # os dedos escolhem a opção
 
@@ -3844,6 +4011,11 @@ class Companion(QWidget):
         if question is None:
             return
         entry = self._questions[0]
+        self._question_said = False
+        if self.talk_on:
+            # Respondida pela voz, por clique ou pelos dedos, a conversa segue: o microfone volta a vigiar,
+            # e o que a IA disser em seguida é lido.
+            self._listen_after_reply()
         if answer is None:
             entry["index"] = len(entry["items"])  # nada mais a perguntar deste pedido
             self.question.hide()
@@ -3865,6 +4037,7 @@ class Companion(QWidget):
         self._questions = [entry for entry in self._questions if entry["id"] != request_id]
         if not was_first:
             return
+        self._question_said = False
         self.question.hide()
         if self._menu_path and self._menu_path[0][0] == "question":
             self.close_gesture_menu()
@@ -3875,7 +4048,8 @@ class Companion(QWidget):
     def _set_mic_state(self, state: str) -> None:
         self._mic_state = state
         recording = state in ("listening", "speech")
-        self.btn_mic.set_icon("stop" if recording else "mic", "#FFFFFF" if recording else ui.MUTED,
+        resting = ui.ACCENT if self.talk_on else ui.MUTED  # no modo conversa o microfone fica em destaque
+        self.btn_mic.set_icon("stop" if recording else "mic", "#FFFFFF" if recording else resting,
                               "#FFFFFF" if recording else ui.TEXT)
         self.btn_mic.setEnabled(state != "transcribing")
         self.btn_mic.setProperty("recording", "true" if recording else "false")
@@ -3885,6 +4059,12 @@ class Companion(QWidget):
         self._update_placeholder()
 
     def start_dictation(self) -> None:
+        if self.recorder.guarding:
+            # Modo conversa, com o mascote ainda respondendo: o gesto pede a palavra. A voz para e o
+            # microfone ouve já. A tarefa em andamento não é interrompida.
+            self._take_the_floor()
+            self.recorder.finish()
+            return
         if self.recorder.active:
             self.recorder.finish()  # segundo toque: envia o que já foi dito
             return
@@ -3897,7 +4077,23 @@ class Companion(QWidget):
         self._set_mic_state("listening")
         self.level.setValue(0)
         beep("ok")
-        self.recorder.start()
+        if self.talk_on:
+            self.recorder.start(silence=self.settings.talk_silence_seconds)
+        else:
+            self.recorder.start()
+
+    def _on_barge(self, verdict: str) -> None:
+        """O usuário falou por cima da voz do mascote. A voz já foi pausada na thread do microfone."""
+        if verdict == "confirm":
+            # Era mesmo alguém falando. A voz fica em pausa até se saber o que foi dito: se não for
+            # fala, ela continua de onde parou e nada se perde.
+            self._barged = True
+            self._talk_until = 0.0
+            self.speaker.pause()
+        elif verdict == "pause":
+            self._talk_until = 0.0
+        elif verdict == "resume":  # era a própria voz do mascote: ela continua
+            self._talk_until = time.monotonic() + 3.0
 
     def _on_mic_event(self, event: tuple) -> None:
         if self._mark_dictation:
@@ -3906,23 +4102,79 @@ class Companion(QWidget):
         kind = event[0]
         if kind == "level":
             self.level.setValue(int(event[1] * 100))
+        elif kind == "barge":
+            self._on_barge(event[1])
+        elif kind == "listening":  # modo conversa: a resposta acabou, ou foi interrompida. Vez do usuário
+            self._set_mic_state("speech" if event[1] else "listening")
+            self.level.setValue(0)
+            if not event[1]:
+                beep("ok")
         elif kind == "speech":
             self._set_mic_state("speech")
         elif kind == "transcribing":
             self._set_mic_state("transcribing")
+            info = event[1] if len(event) > 1 and isinstance(event[1], dict) else {}
+            self._times.start(info.get("silence", 0.0), info.get("audio", 0.0))
         elif kind == "text":
             self._set_mic_state("idle")
+            self._times.mark("text")
+            barged, self._barged = self._barged, False
+            alone = self.talk_on and not self.input.toPlainText().strip() and self._question() is None
+            if alone and (barged or self.chat.busy) and talk.stop_order(event[1]):
+                # "Para", "pode parar", "chega": quem para é a IA. O microfone segue aberto para o próximo pedido.
+                self._times.clear()
+                self._take_the_floor()
+                if self.chat.busy:
+                    self.chat.interrupt()
+                self._hint("Parei a resposta.")
+                self._listen_after_reply()
+                return
+            if alone and talk.farewell(event[1]):
+                # "Tchau", "era só isso": não vai para a IA. O mascote só para de ouvir. Com uma pergunta
+                # dela na tela é diferente: "só isso" é a resposta.
+                self._times.clear()
+                if barged:
+                    self._take_the_floor()
+                self._hint("Parei de ouvir. A tarefa continua." if self.chat.busy
+                           else "Parei de ouvir. Faça o gesto do microfone quando quiser falar.")
+                return
             current = self.input.toPlainText().strip()
             self.input.setPlainText(f"{current} {event[1]}".strip())
             self._spoken = True
-            if self.settings.stt_autosend and not self.chat.busy:
+            if barged:
+                self._take_the_floor()
+                if self.chat.busy and self._question() is None:
+                    self.chat.interrupt()
+            asking = self._question() is not None  # no modo conversa, a fala responde à pergunta da IA
+            waits = (barged or self.talk_on) and not asking
+            if self.settings.stt_autosend and (not self.chat.busy or (self.talk_on and asking)):
                 self._send()
+            elif self.settings.stt_autosend and waits:
+                self._send_when_free = True  # vai assim que a resposta em curso parar
+            else:
+                self._times.clear()  # a fala fica no campo: o tempo até a resposta já não é o da voz
         elif kind == "empty":
             self._set_mic_state("idle")
-            if event[1] != "cancelado":
-                self._hint(str(event[1]))
+            self._times.clear()
+            barged, self._barged = self._barged, False
+            if event[1] == "cancelado":
+                if barged:
+                    self.speaker.resume()  # a gravação que pausou a voz não existe mais
+            elif barged:
+                # Não era fala (um barulho, a TV): a voz continua de onde parou e o microfone volta a
+                # vigiar. Depois de duas vezes na mesma resposta, deixa de interromper até ela acabar.
+                self._false_barges += 1
+                self.speaker.resume()
+                self._talk_until = time.monotonic() + 3.0
+                if self.talk_on:
+                    self._listen_after_reply(barge=None if self._false_barges < 2 else False)
+            elif not (self.talk_on and event[1] == "Não ouvi nada."):
+                self._hint(str(event[1]))  # no modo conversa, o silêncio só fecha o microfone
         elif kind == "error":
             self._set_mic_state("idle")
+            self._times.clear()
+            self._barged = False
+            self.speaker.resume()  # a interrupção pode ter pausado a voz: sem microfone, ela continua
             self._note(
                 f"{html.escape(str(event[1]))} "
                 f"<a href='{MIC_SETTINGS}' style='color:{ui.ACCENT_HOVER}'>Abrir as configurações do microfone</a>",
@@ -3947,6 +4199,7 @@ class Companion(QWidget):
         if not self.voice_on:
             self.speaker.stop()
             self._talk_until = 0.0
+            self._sentences = None
         self._save_ui()
 
     def _toggle_pause(self) -> None:
@@ -3989,6 +4242,8 @@ class Companion(QWidget):
             self.open_chat()
         elif name == "mic":
             self.start_dictation()
+        elif name == "talk":
+            self._set_talk(not self.talk_on)
         elif name == "annotate":
             self.start_annotation()
         elif name == "capture":
@@ -4095,7 +4350,7 @@ class Companion(QWidget):
             mood = "paused"
         elif self._approvals or st["ask_prompt"]:
             mood = "asking"
-        elif self.recorder.active:
+        elif self.recorder.listening:
             mood = "listening"
         elif now < self._happy_until:
             mood = "happy"
@@ -4134,7 +4389,7 @@ class Companion(QWidget):
                     self.move_to_screen(event.get("direction", "right"))
                 elif event["type"] == "pose" and not self._approvals and not st["ask_prompt"]:
                     command = self.settings.mascot_gesture_commands.get(event.get("pose"))
-                    if command == "mic" and self.recorder.active:
+                    if command == "mic" and self.recorder.listening:
                         continue  # o gesto só liga o microfone; visto de novo no meio da fala, não a corta
                     if command and now - self._command_t > 3.0:
                         self._command_t = now

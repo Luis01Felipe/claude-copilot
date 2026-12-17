@@ -1,6 +1,8 @@
-"""Testes de unidade das partes puras: conversas guardadas, tema, fim de fala, configuração e canal.
+"""Testes de unidade das partes puras: conversas guardadas, tema, fim de fala, configuração, canal e
+modo conversa (frases, interrupção pela voz, modelo rápido e tempos).
 
-Não abre janela, não usa câmera, microfone, mouse nem o Claude. Roda em qualquer Windows.
+Não abre janela, não usa câmera, microfone, mouse nem o Claude. A voz do Windows é testada em volume
+zero. Roda em qualquer Windows.
 
     .venv\\Scripts\\python.exe tests\\test_units.py
 """
@@ -23,7 +25,7 @@ os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca 
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import __version__, attachments, history, ipc, ui, updater  # noqa: E402
+from claude_gesture_mcp import __version__, attachments, history, ipc, talk, ui, updater  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
@@ -929,8 +931,468 @@ def test_ipc() -> None:
     check("chamar sem mascote aberto falha com erro claro", failed)
 
 
+def test_talk() -> None:
+    # ---- frases: a voz começa antes de a resposta acabar
+    def spoken(text: str, step: int = 7, limit: int = 700) -> list[str]:
+        cutter, out = talk.Sentences(limit), []
+        for at in range(0, len(text), step):
+            out += cutter.feed(text[at:at + step])
+        return out + cutter.finish(text)
+
+    cutter = talk.Sentences()
+    check("a primeira frase sai assim que termina, sem esperar o resto",
+          cutter.feed("Olá! Tudo") == ["Olá!"] and cutter.feed(" bem. E") == ["Tudo bem."]
+          and cutter.finish("Olá! Tudo bem. E você?") == ["E você?"])
+    check("a resposta em pedaços de qualquer tamanho dá as mesmas frases",
+          spoken("Sim. A capital é Paris, na França. Quer o mapa?", 1)
+          == spoken("Sim. A capital é Paris, na França. Quer o mapa?", 50)
+          == ["Sim.", "A capital é Paris, na França.", "Quer o mapa?"])
+    check("abreviações, números de lista e decimais não cortam a frase",
+          spoken("O Sr. Silva mora na Av. Brasil. Passos:\n1. Abra o menu.\n2. A versão 3.5 saiu!")
+          == ["O Sr. Silva mora na Av. Brasil.", "Passos:", "1. Abra o menu.", "2. A versão 3.5 saiu!"],
+          str(spoken("O Sr. Silva mora na Av. Brasil. Passos:\n1. Abra o menu.\n2. A versão 3.5 saiu!")))
+    fenced, open_fence = "Veja:\n```python\nprint('oi. tudo')\n```\nPronto.", "Rode ```ls. -la"
+    check("bloco de código não é lido, nem quando a cerca chega partida entre dois pedaços",
+          spoken(fenced, 4) == ["Veja:", "(trecho de código)", "Pronto."]
+          and spoken(open_fence, 3) == ["Rode  (trecho de código)"], f"{spoken(fenced, 4)} {spoken(open_fence, 3)}")
+    check("marcações e endereços de links ficam de fora da voz",
+          spoken("Clique em **[salvar](http://a.b/c)** e `feche`.") == ["Clique em salvar e feche."])
+    opening = "O concreto protendido usa cabos de aço tensionados antes, para a peça já nascer comprimida e vencer vãos."
+    cutter = talk.Sentences()
+    first = cutter.feed(opening[:70])
+    check("a primeira frase, se for comprida, começa a ser lida na vírgula",
+          first == ["O concreto protendido usa cabos de aço tensionados antes,"]
+          and cutter.feed(opening[70:]) == [] and cutter.finish(opening) == ["para a peça já nascer comprimida e vencer vãos."],
+          str(first))
+    check("frase curta e números com vírgula não são partidos",
+          talk.Sentences().feed("Sim, claro, pode deixar comigo que eu ") == []
+          and spoken("A viga tem exatamente 12,5 metros de comprimento, medidos ontem.")
+          == ["A viga tem exatamente 12,5 metros de comprimento,", "medidos ontem."])
+    check("sem pedaços, a resposta inteira é cortada do mesmo jeito",
+          talk.Sentences().finish("Primeira. Segunda? Terceira") == ["Primeira.", "Segunda?", "Terceira"]
+          and talk.Sentences().finish("") == [])
+    long_reply = " ".join(f"Esta é a frase número {n} da resposta." for n in range(60))
+    said = spoken(long_reply, 11)
+    check("a voz para no limite, no fim de uma frase, e o resto fica só no texto",
+          0 < sum(map(len, said)) <= 700 and said[-1].endswith(".") and len(said) < 60, str(sum(map(len, said))))
+    endless = "palavra " * 200
+    said = spoken(endless, 9)
+    check("texto sem pontuação é cortado em trechos, entre palavras",
+          len(said) > 1 and all(len(part) <= talk.LONG_RUN for part in said) and sum(map(len, said)) <= 700,
+          str([len(part) for part in said]))
+
+    # ---- falar por cima da voz do mascote
+    def run(detector, levels, playing=True, voiced=None) -> list[str]:
+        return [detector.feed(level, playing, voiced) for level in levels]
+
+    echo = [0.02, 0.04, 0.03] * 40
+    detector = talk.BargeIn()
+    check("a própria voz do mascote, no microfone, não interrompe nada", set(run(detector, echo)) == {""})
+    states = run(detector, [0.15] * 5)
+    check("voz bem acima do eco pausa a resposta em 150 ms", states == ["", "", "", "", "pause"] and detector.checking,
+          str(states))
+    states = run(detector, [0.1] * 13, voiced=True) + run(detector, [0.1] * 5, voiced=True)
+    check("com a voz pausada e alguém ainda falando, é interrupção",
+          states[-1] == "confirm" and set(states[:-1]) == {""} and not detector.checking, str(states))
+    check("o detector diz quanto áudio a interrupção já tem", detector.span == 5 + 13 + 5, str(detector.span))
+
+    detector = talk.BargeIn()
+    run(detector, echo)
+    states = run(detector, [0.1] * 5) + run(detector, [0.001] * 33, voiced=False)
+    check("se a sala fica quieta com a voz pausada, era eco: a resposta continua",
+          states[4] == "pause" and states[-1] == "resume" and set(states[5:-1]) == {""}, str(states))
+    states = run(detector, [0.1] * 20) + run(detector, [0.03] * 40) + run(detector, [0.1] * 20)
+    check("depois de um alarme falso, o mesmo nível deixa de interromper", set(states) == {""}, str(states))
+    check("uma voz mais alta que isso ainda interrompe", "pause" in run(detector, [0.4] * 6))
+
+    detector = talk.BargeIn()
+    check("com o mascote calado não há o que interromper", set(run(detector, [0.3] * 60, playing=False)) == {""})
+    detector = talk.BargeIn()
+    run(detector, [0.001] * 30)
+    states = run(detector, [0.05] * 5) + run(detector, [0.05] * 18)
+    check("com fone de ouvido (sem eco), uma fala normal basta, e sem detector de voz vale o nível",
+          states[4] == "pause" and states[-1] == "confirm", str(states))
+    detector = talk.BargeIn()
+    states = run(detector, [0.3] * 15)
+    check("no começo da fala do mascote o detector só mede o eco", set(states) == {""} and detector.echo >= 0.29)
+
+    # ---- quais falas vão para o modelo rápido
+    quick = ["qual a capital da França", "me conta uma piada", "como você está", "quanto é dois mais dois",
+             "na verdade eu queria saber outra coisa", "qual a diferença entre concreto e argamassa"]
+    slow = ["abre o chrome pra mim", "o que tem na minha tela", "você pode ver isso", "resume esse pdf",
+            "manda um e-mail para a equipe", "cria uma planilha com os gastos", "/compact", ""]
+    check("conversa curta, que não pede nada ao computador, vai para o modelo rápido",
+          all(talk.quick_turn(text) for text in quick), str([text for text in quick if not talk.quick_turn(text)]))
+    check("pedido que mexe no computador fica com o modelo escolhido",
+          not any(talk.quick_turn(text) for text in slow), str([text for text in slow if talk.quick_turn(text)]))
+    check("fala longa, anexo ou continuação de uma tarefa também ficam com o modelo escolhido",
+          not talk.quick_turn("e " * 40) and not talk.quick_turn("o que é isso", attachments=1)
+          and not talk.quick_turn("pode continuar", after_task=True)
+          and talk.quick_turn("me explica com calma o que é um mutex e por que ele existe", after_task=True))
+    orders = ["desliga o computador", "reinicia o servidor", "remove os itens repetidos", "para o docker",
+              "aumenta o volume", "toca uma música", "o que é isso aqui", "responde o cliente que aprovei",
+              "coloca um alarme para as cinco", "você consegue desligar o monitor", "bota uma música",
+              "some com essa janela"]
+    check("ordens ficam com o modelo escolhido, mesmo com um verbo que a lista não conhece",
+          not any(talk.quick_turn(text) for text in orders), str([text for text in orders if talk.quick_turn(text)]))
+    chat = ["Oi, tudo bem?", "Bom dia!", "e quem inventou isso?", "por que o céu é azul?", "para que serve um pilar?",
+            "Então, o que você acha disso?", "não, eu quis dizer o outro", "desculpa, qual era o nome?"]
+    check("perguntas, respostas e cumprimentos seguem no modelo rápido",
+          all(talk.quick_turn(text) for text in chat), str([text for text in chat if not talk.quick_turn(text)]))
+    stop = ["pode parar", "Para!", "chega", "para tudo", "cancela isso", "não, para"]
+    keep = ["pode parar de ouvir", "para o docker", "para que serve", "ok", "tchau", "era só isso"]
+    check("“pode parar” manda a IA parar; “pode parar de ouvir” e “para o docker” não",
+          all(talk.stop_order(text) for text in stop) and not any(talk.stop_order(text) for text in keep),
+          f"{[t for t in stop if not talk.stop_order(t)]} {[t for t in keep if talk.stop_order(t)]}")
+    linked = ("Veja a [norma de concreto armado, revisada em 2023. Pela comissão, na página oficial]"
+              "(https://exemplo.com/a). Certo?")
+    heard = [" ".join(spoken(linked, step)) for step in (1, 7, 500)]
+    check("um link nunca é cortado no meio: o endereço não é lido em voz alta",
+          all("exemplo" not in text and "[" not in text and text.endswith("Certo?") for text in heard), str(heard))
+    long_link = "palavra " * 26 + "[um texto de link bem comprido para passar do limite](https://exemplo.com/b) e o resto. Fim."
+    heard = [" ".join(spoken(long_link, step)) for step in (1, 9, 500)]
+    check("nem quando a frase é longa demais e precisa ser cortada",
+          all("exemplo" not in text and "comprido para passar do limite" in text for text in heard), str(heard))
+    check("um colchete que não é link não segura a voz",
+          talk.Sentences().feed("- [x] Pronto, isso já foi. Agora ") == ["- [x] Pronto, isso já foi."])
+    check("“ver” pede a tela, “verdade” não", not talk.quick_turn("quero ver") and talk.quick_turn("é verdade"))
+
+    bye = ["tchau", "Valeu, tchau!", "era só isso, obrigado", "encerrar conversa", "pode parar de ouvir", "Até mais."]
+    stay = ["obrigado", "ok", "tchau, me abre o chrome antes", "encerrar a conversa com o cliente foi difícil ontem"]
+    check("despedida só fecha o microfone",
+          all(talk.farewell(text) for text in bye) and not any(talk.farewell(text) for text in stay),
+          f"{[t for t in bye if not talk.farewell(t)]} {[t for t in stay if talk.farewell(t)]}")
+
+    # ---- tempos de cada etapa
+    now = [100.0]
+    watch = talk.Stopwatch(clock=lambda: now[0])
+    watch.mark("sent")
+    check("sem fala, nada é medido", not watch.running and watch.report() is None)
+    watch.start(silence=0.7, audio=2.4)
+    watch.mark("first")  # o fim de uma resposta anterior, ainda chegando: não vale para esta fala
+    now[0] += 0.5
+    watch.mark("text")
+    watch.mark("sent")
+    watch.note(quick=True)
+    check("fala que ainda não teve resposta não vira relatório", watch.report() is None)
+    now[0] += 0.9
+    watch.mark("first")
+    now[0] += 0.2
+    watch.mark("voice")
+    now[0] += 5.0
+    watch.mark("voice")
+    report = watch.report()
+    check("o relatório dá cada etapa e a espera inteira, do fim da fala até a voz",
+          report == {"silence": 0.7, "audio": 2.4, "quick": True, "transcribe": 0.5, "ai": 0.9, "voice": 0.2,
+                     "total": 2.3}, str(report))
+    check("os tempos viram uma linha legível",
+          talk.describe_times(report) == "2,3 s até a voz: silêncio 0,7 s · transcrição 0,5 s · IA 0,9 s · voz 0,2 s",
+          talk.describe_times(report))
+    logs = os.path.join(TMP, "tempos")
+    talk.log_times(logs, report)
+    talk.log_times(logs, {"silence": 1.0, "transcribe": 0.7, "ai": 2.1, "total": 3.8, "quick": False})
+    with open(talk.times_path(logs), "a", encoding="utf-8") as fh:
+        fh.write("linha quebrada\n")
+    rows = talk.read_times(logs)
+    check("os tempos ficam em logs/latency.jsonl, só com números",
+          len(rows) == 2 and rows[0]["ai"] == 0.9 and set(rows[1]) == {"at", "silence", "transcribe", "ai", "total",
+                                                                       "quick"}, str(rows))
+    text = talk.summary(rows)
+    check("o resumo dá a média de todas as falas e separa o modelo rápido",
+          text.splitlines()[0].startswith("Todas as falas (2): 3,0 s") and "Modelo rápido (1): 2,3 s" in text
+          and "Modelo escolhido (1): 3,8 s" in text, text)
+    check("sem falas medidas, o resumo diz o que fazer", "Nenhuma fala medida" in talk.summary([]))
+
+    # ---- contexto e configuração
+    context = base.mascot_context({"spoken": True, "talk": True, "voice": True})
+    check("no modo conversa a IA é avisada de que a resposta será ouvida, e deve ser curta",
+          "Modo conversa" in context and "uma ou duas frases" in context
+          and "Modo conversa" not in base.mascot_context({"spoken": True, "voice": True}), context)
+    defaults = Settings()
+    check("o modo conversa vem desligado, com o Haiku na inteligência média para as falas curtas",
+          defaults.talk_mode is False and defaults.talk_barge_in is True and defaults.talk_model == "haiku"
+          and defaults.talk_effort == "medium" and defaults.talk_silence_seconds < defaults.stt_silence_seconds)
+    save_settings({"talk_mode": True, "talk_silence_seconds": "0.5"})
+    loaded = load_settings()
+    check("os ajustes do modo conversa são gravados e lidos", loaded.talk_mode is True
+          and loaded.talk_silence_seconds == 0.5)
+    os.remove(os.environ["CLAUDE_GESTURE_CONFIG"])
+
+
+class _Stream:
+    """Um microfone de mentira: cada leitura devolve um bloco com o nível da vez."""
+
+    def __init__(self, levels) -> None:
+        self.levels = iter(levels)
+        self.reads = 0
+        self.closed = False
+
+    def read(self, frames: int):
+        self.reads += 1
+        return np.full((frames, 1), next(self.levels, 0.0005), dtype=np.float32), False
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_recorder_talk() -> None:
+    import threading
+    import types
+
+    from claude_gesture_mcp import stt
+
+    settings = Settings(log_dir=TMP)
+    listener = Listener(settings, None, silence=0.3, start_timeout=1.0)
+    check("o modo conversa encerra a fala com a pausa dele e espera o tempo dele",
+          listener.endpoint.silence == 0.3 and listener.endpoint.start_blocks == round(1.0 / (BLOCK / RATE))
+          and listener.endpoint.long_silence == settings.stt_long_silence_seconds)
+    chunk = np.full(BLOCK, 0.1, dtype=np.float32)
+    listener.preload([chunk] * 20)
+    states = [listener.feed(np.full(BLOCK, 0.0005, dtype=np.float32))[0] for _ in range(10)]
+    check("a fala que começou por cima da voz do mascote entra inteira na gravação",
+          len(listener.audio()) == 30 * BLOCK and states[-1] == "end" and set(states[:-1]) == {"speech"}, str(states))
+
+    # ---- a vigia, bloco a bloco, com um microfone de mentira
+    def guard(levels, watch, barge=True):
+        events: list = []
+        recorder = stt.Recorder(settings, None, lambda *event: events.append(event))
+        stream = _Stream(levels)
+        opened: list = []
+
+        def open_stream():
+            opened.append(stream)
+            return stream
+
+        outcome, left, heard = recorder._guard(stt.Take(guard=True), open_stream, lambda: watch(stream, events), None, barge)
+        return outcome, left, heard, events, opened
+
+    outcome, left, heard, events, opened = guard(
+        [0.03] * 200, lambda stream, _events: "playing" if stream.reads < 30 else "done")
+    check("quando a resposta acaba sem ninguém falar, o microfone passa a ouvir",
+          outcome == "listen" and left is not None and heard is None and events == [], f"{outcome} {events}")
+
+    def talking_over(stream, events) -> str:
+        paused = bool(events) and events[-1] == ("barge", "pause")
+        return "pending" if paused else "playing"
+
+    outcome, left, heard, events, opened = guard([0.03] * 20 + [0.2] * 200, talking_over)
+    check("falar por cima pausa a voz e, confirmado, vira interrupção",
+          outcome == "barge" and events == [("barge", "pause"), ("barge", "confirm")], f"{outcome} {events}")
+    check("a gravação já começa com o que foi dito, mais um pouco de antes",
+          heard is not None and len(heard) == 23 + round(stt.Recorder.PREROLL * RATE / BLOCK), str(len(heard or [])))
+
+    def echo_only(stream, events) -> str:
+        if stream.reads > 150:
+            return "done"
+        return "pending" if events and events[-1] == ("barge", "pause") else "playing"
+
+    outcome, left, heard, events, opened = guard([0.03] * 20 + [0.2] * 5 + [0.0005] * 300, echo_only)
+    check("um barulho que não era fala pausa, retoma e a resposta segue até o fim",
+          outcome == "listen" and events == [("barge", "pause"), ("barge", "resume")] and heard is None,
+          f"{outcome} {events}")
+
+    calls = [0]
+
+    def counted(_stream, _events) -> str:
+        calls[0] += 1
+        return "playing" if calls[0] < 5 else "done"
+
+    outcome, left, heard, events, opened = guard([0.5] * 50, counted, barge=False)
+    check("com a interrupção desligada, o microfone fica fechado enquanto o mascote fala",
+          outcome == "listen" and left is None and opened == [] and events == [], f"{outcome} {len(opened)}")
+
+    # ---- a gravação inteira: vigia, ouve, transcreve
+    class Heard:
+        def __init__(self) -> None:
+            self.seconds: list[float] = []
+
+        def transcribe(self, audio) -> str:
+            self.seconds.append(len(audio) / RATE)
+            return "olá"
+
+    streams: list[_Stream] = []
+    plan: list = []
+    fake_sd = types.SimpleNamespace(InputStream=lambda **_kw: streams.append(_Stream(plan)) or streams[-1])
+    real_sd, real_vad = sys.modules.get("sounddevice"), stt.load_vad
+    sys.modules["sounddevice"] = fake_sd
+    stt.load_vad = lambda: None
+    try:
+        def record(levels, watch, **options):
+            events: list = []
+            plan[:] = levels
+            streams.clear()
+            heard = Heard()
+            recorder = stt.Recorder(settings, heard, lambda *event: events.append(event))
+            recorder.start(watch=lambda: watch(streams[-1] if streams else None, events), **options)
+            recorder._take.thread.join(10)
+            return recorder, heard, [event for event in events if event[0] != "level"]
+
+        quiet, voice = [0.0005] * 10, [0.1] * 20
+        recorder, heard, events = record(
+            [0.03] * 30 + [0.03] * 10 + quiet + voice + [0.0005] * 40,
+            lambda stream, _events: "done" if stream is not None and stream.reads >= 30 else "playing",
+            silence=0.3, wait=2.0)
+        kinds = [event[0] for event in events]
+        check("depois da resposta, o microfone abre sozinho, ouve e transcreve",
+              kinds == ["listening", "speech", "transcribing", "text"] and events[0] == ("listening", False)
+              and events[-1] == ("text", "olá"), str(events))
+        check("o aviso de transcrição leva a pausa esperada e o tamanho do áudio, para medir a espera",
+              events[2][1]["silence"] == 0.3 and events[2][1]["audio"] == heard.seconds[0] > 0.5, str(events[2]))
+        check("terminada a gravação, o microfone está livre e o aparelho foi fechado",
+              not recorder.active and recorder.phase == "idle" and all(stream.closed for stream in streams))
+
+        recorder, heard, events = record([0.03] * 20 + [0.2] * 60 + [0.0005] * 40, talking_over, silence=0.3, wait=2.0)
+        kinds = [event[0] for event in events]
+        check("falar por cima emenda direto na gravação, sem bipe nem espera",
+              kinds == ["barge", "barge", "listening", "speech", "transcribing", "text"]
+              and events[2] == ("listening", True), str(events))
+        check("o áudio transcrito inclui o começo da fala, dito por cima da voz", heard.seconds[0] > 1.5,
+              str(heard.seconds))
+
+        recorder, heard, events = record([0.0005] * 400, lambda _stream, _events: "done", silence=0.3, wait=0.5)
+        check("se ninguém fala depois da resposta, o microfone fecha sozinho",
+              events == [("listening", False), ("empty", "Não ouvi nada.")] and heard.seconds == [], str(events))
+
+        events = []
+        recorder = stt.Recorder(settings, Heard(), lambda *event: events.append(event))
+        recorder.start(watch=lambda: "pending", barge=False)
+        time.sleep(0.15)
+        check("enquanto o mascote responde, o microfone só vigia", recorder.guarding and not recorder.listening)
+        recorder.cancel()
+        check("cancelar a vigia libera o microfone na hora", not recorder.active)
+        plan[:] = [0.0005] * 400
+        recorder.start(silence=0.3, wait=0.3)  # outra gravação logo em seguida: espera a anterior fechar
+        recorder._take.thread.join(10)
+        check("a vigia cancelada não avisa nada, e a gravação seguinte funciona",
+              [event for event in events if event[0] != "level"] == [("empty", "Não ouvi nada.")], str(events))
+
+        events = []
+        recorder = stt.Recorder(settings, Heard(), lambda *event: events.append(event))
+        plan[:] = [0.03] * 10 + [0.0005] * 10 + [0.1] * 20 + [0.0005] * 40
+        release = threading.Event()
+        recorder.start(watch=lambda: "pending", silence=0.3, wait=2.0, barge=False)
+        time.sleep(0.1)
+        recorder.finish()  # o gesto do microfone no meio da resposta: "minha vez"
+        recorder._take.thread.join(10)
+        release.set()
+        check("pedir a palavra no meio da resposta faz o microfone ouvir já",
+              [event[0] for event in events if event[0] != "level"] == ["listening", "speech", "transcribing", "text"],
+              str(events))
+
+        # ---- desistir de uma fala que já está sendo transcrita e abrir outra gravação em seguida
+        hold = threading.Event()
+
+        class Slow:
+            def transcribe(self, _audio) -> str:
+                hold.wait(5)
+                return "fala antiga"
+
+        events = []
+        recorder = stt.Recorder(settings, Slow(), lambda *event: events.append(event))
+        plan[:] = [0.1] * 30 + [0.0005] * 400
+        recorder.start(silence=0.3, wait=2.0)
+        limit = time.monotonic() + 5
+        while time.monotonic() < limit and not any(event[0] == "transcribing" for event in events):
+            time.sleep(0.01)
+        old = recorder._take.thread
+        began = time.monotonic()
+        recorder.cancel()
+        recorder.start(watch=lambda: "pending", barge=False)
+        took = time.monotonic() - began
+        check("cancelar uma fala em transcrição e abrir outra gravação não trava quem chamou",
+              took < 0.2 and events[-1] == ("empty", "cancelado") and old.is_alive(), f"{took:.2f} s {events[-1]}")
+        hold.set()
+        old.join(5)
+        check("a fala cancelada não chega depois, e a gravação nova segue valendo",
+              not any(event[0] == "text" for event in events) and recorder.guarding, str(events[-2:]))
+        recorder.cancel()
+
+        # ---- a vigia acaba com a voz em pausa: ela é devolvida
+        events = []
+        recorder = stt.Recorder(settings, Heard(), lambda *event: events.append(event))
+        plan[:] = [0.03] * 20 + [0.2] * 5 + [0.0005] * 4000
+        real_settle, stt.BargeIn.SETTLE = stt.BargeIn.SETTLE, 60.0  # a conferência não termina sozinha
+        try:
+            recorder.start(watch=lambda: "pending" if ("barge", "pause") in events else "playing")
+            limit = time.monotonic() + 5
+            while time.monotonic() < limit and ("barge", "pause") not in events:
+                time.sleep(0.005)
+            recorder.cancel()
+        finally:
+            stt.BargeIn.SETTLE = real_settle
+        check("cancelar a vigia enquanto a voz está em pausa devolve a voz",
+              events == [("barge", "pause"), ("barge", "resume")], str(events))
+    finally:
+        stt.load_vad = real_vad
+        if real_sd is None:
+            sys.modules.pop("sounddevice", None)
+        else:
+            sys.modules["sounddevice"] = real_sd
+
+
+def test_speaker_pause() -> None:
+    from claude_gesture_mcp.speech import Speaker, SpeechError
+
+    def wait(condition, timeout: float) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if condition():
+                return True
+            time.sleep(0.01)
+        return False
+
+    speaker = Speaker(rate=6, volume=0)  # volume zero: o teste não faz barulho
+    try:
+        speaker.speak("Teste.", wait=True, timeout=20)
+    except SpeechError as exc:
+        check("voz do Windows indisponível nesta máquina: pausa e fila não foram testadas", True, str(exc))
+        return
+    check("depois de falar, a voz fica livre", wait(lambda: not speaker.busy, 2))
+    starts: list[float] = []
+    speaker.on_start = lambda: starts.append(time.monotonic())
+    long_text = "Esta é uma frase comprida, com várias palavras, para dar tempo de pausar a voz no meio dela."
+    began = time.monotonic()
+    speaker.speak(long_text)
+    speaker.speak("Segunda frase.")
+    check("com duas frases na fila, a voz está ocupada desde já", speaker.busy)
+    wait(lambda: speaker.speaking, 5)
+    time.sleep(0.4)
+    speaker.pause()
+    time.sleep(1.2)
+    check("pausada, a voz continua com o que falta dizer", speaker.busy and speaker.paused and len(starts) == 1)
+    speaker.resume()
+    check("retomada, ela termina a frase e diz a seguinte",
+          wait(lambda: not speaker.busy, 30) and len(starts) == 2 and not speaker.paused, str(len(starts)))
+    paused_run = time.monotonic() - began
+    began = time.monotonic()
+    speaker.speak(long_text)
+    speaker.speak("Segunda frase.")
+    wait(lambda: not speaker.busy, 30)
+    plain_run = time.monotonic() - began
+    check("a pausa atrasa o fim pelo tempo em que a voz ficou calada, sem pular o resto",
+          paused_run > plain_run + 0.8, f"{paused_run:.2f} s com pausa, {plain_run:.2f} s sem")
+    speaker.speak(long_text)
+    speaker.speak("Esta nem começa.")
+    wait(lambda: speaker.speaking, 5)
+    speaker.pause()
+    time.sleep(0.2)
+    speaker.stop()
+    check("parar com a voz pausada descarta tudo e desfaz a pausa",
+          wait(lambda: not speaker.busy, 5) and not speaker.paused)
+    began = time.monotonic()
+    speaker.speak("Ainda falo.", wait=True, timeout=20)
+    check("depois disso a voz segue funcionando", time.monotonic() - began < 15)
+
+
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
+                 test_talk, test_recorder_talk, test_speaker_pause):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

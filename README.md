@@ -31,7 +31,8 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Chat no canto da tela** | Texto, respostas ao vivo, histórico de conversas que a IA retoma com a memória. |
 | **IA, modelo e inteligência** | O botão do modelo, no campo de texto, lista os modelos que a sua conta ou a sua máquina têm. As linhas **Inteligência**, **Permissões** e **IA**, no fim da lista, trocam o nível de inteligência, o modo de permissões e a IA. |
 | **Skills** | A IA usa uma skill sozinha quando a mensagem bate com a descrição dela, inclusive frases combinadas. Digite `/` no campo de texto para ver as skills e os comandos da IA em uso. No Claude, a lista traz os comandos do Claude Code que funcionam sem terminal, como `/compact`, `/context`, `/goal` e `/recap`. As setas escolhem e o Enter confirma. A mesma lista abre em **+ > Skills**. Escolha uma e complete o pedido. |
-| **Voz** | Fale e a mensagem é enviada quando você para (1 s de silêncio; em falas longas, até 2 s). A transcrição roda no seu computador (Whisper). O mascote responde em voz alta. |
+| **Voz** | Fale e a mensagem é enviada quando você para (1 s de silêncio; em falas longas, até 2 s). A transcrição roda no seu computador (Whisper). O mascote lê a resposta em voz alta, frase a frase, enquanto ela ainda está chegando. |
+| **Modo conversa** | Fale e ouça em sequência, sem tocar em nada. Depois de responder, o mascote ouve de novo. Fale por cima da voz para interromper. No Claude, a conversa curta vai para o Haiku 5.5 na inteligência média, e o pedido que usa o computador fica com o modelo escolhido. Ligue em **Ajustes > Modo conversa** ou no menu de gestos. |
 | **Apontar na tela** | Marque regiões da tela e comente cada uma. Selecione um texto em qualquer programa e mande para o chat. Ou cole um print no campo de texto com `Ctrl+V`. |
 | **Anexar arquivos** | Em **+ > Anexar arquivo**, arrastando para o campo ou colando com `Ctrl+V`. Vale para PDF, planilha, documento, imagem e pasta. A IA recebe o caminho e lê o arquivo. `Ctrl+Alt+F6` anexa os arquivos selecionados no Explorador de Arquivos. |
 | **Perguntas com opções** | Quando precisa que você escolha, a IA mostra as opções no painel. Responda com um clique, com os dedos ou ditando outra resposta. |
@@ -172,7 +173,8 @@ src/claude_gesture_mcp/
   chats.py          conversas guardadas em logs/chats
   history.py        leitura das outras conversas (mascote e sessões do Claude Code) para a IA
   attachments.py    arquivos e pastas anexados ao chat: o que a IA recebe de cada um
-  stt.py            microfone: fim de fala e transcrição com Whisper local
+  stt.py            microfone: fim de fala, vigia da interrupção pela voz e transcrição com Whisper local
+  talk.py           modo conversa: frases para a voz, interrupção, modelo rápido e tempos (lógica pura)
   annotate.py       marcar e comentar regiões da tela
   mascot.py, ui.py  desenho do mascote, tema e ícones
   shortcuts.py      atalhos do Windows: menu Iniciar, área de trabalho e abrir com o Windows

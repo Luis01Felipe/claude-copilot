@@ -129,6 +129,14 @@ class ClaudeBackend(Backend):
         super().__init__(settings, host)
         self._client = None
         self._connected: tuple[str, str] | None = None  # (modelo, inteligência) da conexão aberta
+        # Modo conversa: (modelo, inteligência) rápidos em vigor na conexão, ou None se ela está no
+        # modelo escolhido pelo usuário; e a inteligência que estava em vigor antes da troca.
+        self._quick_live: tuple[str, str] | None = None
+        self._base_effort = ""
+        self._base_model = ""
+        self._effort_moved = False  # a inteligência da conexão foi trocada e precisa voltar
+        self._model_moved = False  # idem para o modelo
+        self._quick_off = False  # esta versão do Claude Code não aceitou a troca: não tenta de novo
         # O Claude Code está mesmo no modo automático? Só ele sabe se a conta e o modelo têm o modo:
         # None até ele dizer. Com False, quem cuida do modo automático é o mascote.
         self._native: bool | None = None
@@ -202,6 +210,9 @@ class ClaudeBackend(Backend):
         self._free.set()
         client, self._client = self._client, None
         self._connected = None
+        self._quick_live = None
+        self._base_effort = self._base_model = ""
+        self._effort_moved = self._model_moved = False
         self._native = None
         if client is not None:
             try:
@@ -221,6 +232,10 @@ class ClaudeBackend(Backend):
         elif model != previous[0]:
             await self._client.set_model(model if model and model != "default" else None)
             self._connected = (model, effort)
+            # A conexão está no modelo novo: o rápido já não vale, e o de antes dele já não é o do usuário.
+            # A inteligência do modo conversa, se foi trocada, continua em vigor e ainda precisa voltar.
+            self._quick_live = None
+            self._base_model = ""
 
     async def set_auto(self, auto: bool) -> None:
         await super().set_auto(auto)
@@ -267,6 +282,64 @@ class ClaudeBackend(Backend):
 
         return stream()
 
+    async def _control(self, request: dict) -> dict:
+        """Um pedido de controle ao Claude Code para o qual o SDK ainda não tem método."""
+        reply = await self._client._query._send_control_request(request)
+        return reply if isinstance(reply, dict) else {}
+
+    async def _set_effort(self, effort: str) -> None:
+        """Troca a inteligência da conexão aberta, só nesta sessão: nada é gravado nas configurações
+        do usuário."""
+        await self._control({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}})
+
+    async def _profile(self) -> None:
+        """Deixa a conexão no modelo e na inteligência desta mensagem.
+
+        Fala curta do modo conversa vai para ``quick``, mais rápido; o resto, para o modelo escolhido
+        pelo usuário. A troca é feita na conexão aberta e leva centésimos de segundo; reabrir a conexão
+        custaria mais de um segundo, que é o que o modo conversa quer evitar.
+        """
+        want = None if self._quick_off else self.quick
+        if want == self._quick_live and (want is not None or not (self._model_moved or self._effort_moved)):
+            return
+        if want is not None:
+            try:
+                if self._quick_live is None:
+                    # O modelo e a inteligência em vigor, para devolver depois. Com o modelo "padrão", só
+                    # o Claude Code sabe qual é: pode vir das configurações do usuário, não da conta.
+                    applied = (await self._control({"subtype": "get_settings"})).get("applied") or {}
+                    if not self._effort_moved:  # já trocada, ela não é a do usuário: vale a guardada antes
+                        self._base_effort = str(applied.get("effort") or "")
+                    self._base_model = str(applied.get("model") or "")
+                # Sem saber para onde voltar, a inteligência fica como está.
+                if want[1] and self._base_effort and self._base_effort != want[1]:
+                    await self._set_effort(want[1])
+                    self._effort_moved = True
+                self._model_moved = True
+                await self._client.set_model(want[0])
+                self._quick_live = want
+                return
+            except Exception as exc:
+                # O Claude Code não aceitou: a mensagem segue no modelo escolhido, e não se tenta de novo. Se
+                # foi só o limite de uso da conta naquele instante, a próxima fala curta tenta outra vez.
+                print(f"[claude] modelo rápido do modo conversa: {exc}", file=sys.stderr)
+                self._quick_off = "429" not in str(exc) and "rate limit" not in str(exc).lower()
+        try:
+            if self._model_moved:
+                chosen = self.model if self.model and self.model != "default" else ""
+                await self._client.set_model(chosen or self._base_model or None)
+                self._model_moved = False
+            if self._effort_moved:
+                await self._set_effort(self._base_effort)
+                self._effort_moved = False
+            self._quick_live = None
+        except Exception as exc:
+            # Não deu para voltar: reabre a conexão, que nasce com o modelo e a inteligência do usuário.
+            print(f"[claude] volta ao modelo escolhido: {exc}", file=sys.stderr)
+            self.resume = self.session_id
+            await self.close()
+            await self.connect()
+
     async def turn(self, text: str, images: list[bytes]) -> tuple[bool, str]:
         await self._quiet()
         try:
@@ -278,6 +351,7 @@ class ClaudeBackend(Backend):
             await self.reset()
             self.host.tool(NO_MEMORY)
             await self.connect()
+        await self._profile()
         state = _Turn()
         try:
             await self._client.query(self._message(text, images) if images else text)
