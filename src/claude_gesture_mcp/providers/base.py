@@ -101,6 +101,25 @@ como entendeu e siga. Só pare para confirmar se a leitura mudar algo difícil d
 veio e olhe a tela você mesmo antes de pedir de novo.
 - Não narre cada passo. Faça, confira e diga o resultado.
 
+Skills:
+- Se você tem a ferramenta Skill, o usuário tem rotinas prontas (skills) e a lista delas está no seu \
+contexto. Quando a mensagem bater com a descrição de uma skill, use a skill antes de responder. Isso vale \
+para frases combinadas: uma saudação pode ser o gatilho de uma rotina.
+- Se o usuário citar uma skill que não está na sua lista, diga que ela não foi carregada nesta conversa.
+
+Arquivos anexados:
+- O usuário anexa arquivos e pastas. A mensagem traz o caminho de cada um, e você lê por esse caminho: \
+PDF, imagem e texto abrem com a ferramenta de leitura. Para planilhas, documentos do Office e arquivos \
+compactados, use uma skill de documentos ou o terminal.
+- Um arquivo anexado é um pedido para você olhar o arquivo. Não responda sobre ele sem ter lido.
+
+Perguntas e tarefas demoradas:
+- Se você tem a ferramenta AskUserQuestion, use-a quando o usuário precisa escolher entre opções. Ele \
+responde com um clique, mostrando os dedos ou ditando. Dê de duas a quatro opções curtas. Não pergunte o \
+que você pode decidir sozinho.
+- Comando demorado (servidor, instalação, download grande): rode em segundo plano e siga com o resto. \
+Você é avisado quando ele termina e conta o resultado ao usuário.
+
 Outras conversas:
 - `chats_list` lista as conversas recentes deste computador: as sessões do Claude Code, inclusive as \
 abertas na aba Code do app do Claude, e as suas próprias conversas antigas aqui no mascote. `chats_read` \
@@ -216,6 +235,13 @@ def gesture_server() -> dict:
     }
 
 
+def _first_question(args: dict) -> str:
+    questions = args.get("questions")
+    if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+        return str(questions[0].get("question") or "")
+    return str(args.get("question") or "")
+
+
 def describe(tool: str, args: dict) -> str:
     """Resumo curto, em português, do que uma chamada de ferramenta faz."""
     name = tool.removeprefix(PREFIX)
@@ -238,6 +264,10 @@ def describe(tool: str, args: dict) -> str:
         "WebSearch": f"Pesquisar na web: {clip(a.get('query', ''))}",
         "WebFetch": f"Abrir a página {clip(a.get('url', ''))}",
         "Skill": f"Usar a skill {clip(a.get('skill', a.get('name', '')), 50)}",
+        "Monitor": f"Acompanhar em segundo plano: {clip(a.get('description', a.get('command', '')), 120)}",
+        "TaskStop": "Parar uma tarefa em segundo plano",
+        "ToolSearch": f"Procurar ferramentas: {clip(a.get('query', ''))}",
+        "AskUserQuestion": f"Perguntar: {clip(_first_question(a), 110)}",
         "Task": f"Delegar a um subagente: {clip(a.get('description', a.get('prompt', a.get('task', ''))), 90)}",
         "Agent": f"Delegar a um subagente: {clip(a.get('description', a.get('prompt', a.get('task', ''))), 90)}",
         "screenshot": "Ver a tela",
@@ -340,6 +370,18 @@ class Host:
         já tem a própria verificação e é ela que está pedindo.
         """
         return False
+
+    async def ask(self, questions: list[dict]) -> dict[str, str] | None:
+        """Faz perguntas com opções ao usuário, que responde com um clique, com os dedos ou por texto.
+
+        Cada pergunta tem ``question``, ``options`` (cada uma com ``label`` e ``description``) e
+        ``multiSelect``. Devolve ``{pergunta: resposta}``, ou None se ele não respondeu.
+        """
+        return None
+
+    def background(self, running: bool, error: bool = False, detail: str = "") -> None:
+        """A IA começou (``running``) ou terminou uma resposta por conta própria, sem mensagem do
+        usuário: um comando em segundo plano acabou e ela veio contar o resultado."""
 
 
 class Backend:

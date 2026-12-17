@@ -47,12 +47,12 @@ from PySide6.QtGui import (  # noqa: E402
     QShortcut,
 )
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-    QSizePolicy, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit, QProgressBar,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import screen as screen_mod  # noqa: E402
-from . import __version__, shortcuts, stt, system, ui, updater, win32_input  # noqa: E402
+from . import __version__, attachments, shortcuts, stt, system, ui, updater, win32_input  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -276,6 +276,76 @@ def _repolish(widget: QWidget) -> None:
     widget.style().polish(widget)
 
 
+class FlowLayout(QLayout):
+    """Põe os itens lado a lado e passa para a linha de baixo quando a largura acaba (os anexos do chat)."""
+
+    def __init__(self, parent: QWidget | None = None, gap: int = 0) -> None:
+        super().__init__(parent)
+        self._items: list = []
+        self._gap = gap
+
+    def addItem(self, item) -> None:  # noqa: N802 (nome do Qt)
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._arrange(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._arrange(rect, apply=True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+
+    def _arrange(self, rect: QRect, apply: bool) -> int:
+        """Distribui os itens em ``rect`` e devolve a altura que eles ocupam."""
+        margins = self.contentsMargins()
+        area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x, y, row = area.x(), area.y(), 0
+        for item in self._items:
+            hint = item.sizeHint()
+            width = min(hint.width(), max(1, area.width()))
+            if x > area.x() and x + width > area.x() + area.width():
+                x, y, row = area.x(), y + row + self._gap, 0
+            if apply:
+                item.setGeometry(QRect(x, y, width, hint.height()))
+            x += width + self._gap
+            row = max(row, hint.height())
+        return y + row - rect.y() + margins.bottom()
+
+
+def short_name(label: str, limit: int = 26) -> str:
+    """Encurta o nome de um anexo sem perder a extensão: "medição-de-outu….pdf"."""
+    if len(label) <= limit:
+        return label
+    stem, extension = os.path.splitext(label)
+    if 0 < len(extension) <= 6:
+        return stem[:limit - len(extension) - 1] + "…" + extension
+    return label[:limit - 1] + "…"
+
+
 class ElideLabel(QLabel):
     """Uma linha só, na largura que o layout der: o que não cabe termina em reticências."""
 
@@ -319,6 +389,7 @@ class InputEdit(QPlainTextEdit):
     escaped = Signal()
     focus_changed = Signal(bool)
     image_pasted = Signal(QImage)  # uma imagem colada ou solta no campo: vira anexo
+    files_dropped = Signal(list)  # arquivos e pastas colados ou soltos no campo: viram anexos
 
     def __init__(self, pixels: int) -> None:
         super().__init__()
@@ -371,17 +442,27 @@ class InputEdit(QPlainTextEdit):
                     found.append(image)
         return found
 
+    @staticmethod
+    def _files(source) -> list[str]:
+        """Os arquivos e pastas que vêm na área de transferência ou no arrasto, fora as imagens."""
+        if source.hasImage() or not source.hasUrls():
+            return []
+        paths = [url.toLocalFile() for url in source.urls() if url.isLocalFile()]
+        return [path for path in paths if path and not path.lower().endswith(PICTURES)]
+
     def canInsertFromMimeData(self, source) -> bool:
-        return bool(self._pictures(source)) or super().canInsertFromMimeData(source)
+        return bool(self._pictures(source) or self._files(source)) or super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source) -> None:
         # Um print colado com Ctrl+V vira anexo. Sem isto o campo, que é só de texto, o descartava calado.
-        pictures = self._pictures(source)
-        if not pictures:
+        pictures, files = self._pictures(source), self._files(source)
+        if not pictures and not files:
             super().insertFromMimeData(source)
             return
         for image in pictures:
             self.image_pasted.emit(image)
+        if files:  # um PDF, uma planilha, uma pasta: a IA recebe o caminho e lê por ele
+            self.files_dropped.emit(files)
 
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
@@ -1378,6 +1459,9 @@ class Companion(QWidget):
         self.voice_on = settings.mascot_speak_replies
 
         self._approvals: list[tuple[int, str]] = []
+        # Perguntas com opções que a IA fez e esperam a resposta: cada uma tem o id do pedido, as
+        # perguntas, qual está na tela, as respostas já dadas e as opções marcadas (múltipla escolha).
+        self._questions: list[dict] = []
         self._attachments: list[dict] = []
         self._stream: ClaudeText | None = None
         self._stream_msg: dict | None = None
@@ -1452,6 +1536,8 @@ class Companion(QWidget):
         self.chat.tool_used.connect(self._on_tool)
         self.chat.permission_requested.connect(self._on_permission)
         self.chat.permission_closed.connect(self._on_permission_closed)
+        self.chat.question_requested.connect(self._on_question)
+        self.chat.question_closed.connect(self._on_question_closed)
         self.chat.turn_finished.connect(self._on_turn_finished)
         self.chat.busy_changed.connect(self._on_busy)
         self.chat.session_changed.connect(self._on_session)
@@ -1590,6 +1676,20 @@ class Companion(QWidget):
         self.approval.hide()
         chat_box.addWidget(self.approval)
 
+        self.question = QFrame()  # pergunta da IA com opções: clique, dedos ou resposta escrita
+        self.question.setObjectName("approval")
+        question_box = QVBoxLayout(self.question)
+        question_box.setContentsMargins(S(12), S(10), S(12), S(10))
+        question_box.setSpacing(S(6))
+        self.question_text = QLabel("")
+        self.question_text.setWordWrap(True)
+        question_box.addWidget(self.question_text)
+        self.question_options = QVBoxLayout()
+        self.question_options.setSpacing(S(4))
+        question_box.addLayout(self.question_options)
+        self.question.hide()
+        chat_box.addWidget(self.question)
+
         # ---- compositor: anexos, texto e, embaixo, o + à esquerda; modelo, microfone e enviar à direita
         self.composer = Composer()
         self.composer.setObjectName("composer")
@@ -1597,10 +1697,8 @@ class Companion(QWidget):
         composer_box.setContentsMargins(S(8), S(9), S(8), S(8))
         composer_box.setSpacing(S(7))
         self.attach_row = QWidget()
-        self.attach_box = QHBoxLayout(self.attach_row)
+        self.attach_box = FlowLayout(self.attach_row, S(5))  # muitos anexos quebram em linhas
         self.attach_box.setContentsMargins(S(4), 0, 0, 0)
-        self.attach_box.setSpacing(S(5))
-        self.attach_box.addStretch(1)
         self.attach_row.hide()
         composer_box.addWidget(self.attach_row)
         self.input = InputEdit(S(13))
@@ -1608,6 +1706,7 @@ class Companion(QWidget):
         self.input.intercept = self._slash_key
         self.input.submitted.connect(self._send)
         self.input.image_pasted.connect(self.attach_image)
+        self.input.files_dropped.connect(self.attach_files)
         self.input.escaped.connect(lambda: self._set_panel(False))
         self.input.textChanged.connect(self._update_send)
         self.input.textChanged.connect(self._update_slash)
@@ -1799,12 +1898,15 @@ class Companion(QWidget):
                                      "enviar na hora."),
                 (_key(s.hotkey_chat), "Abre o <b>chat</b> com o cursor no campo de texto."),
                 (_key(s.hotkey_annotate), "<b>Marca a tela</b>: arraste sobre o que interessa, comente e envie."),
-                (_key(s.hotkey_selection), "Anexa o <b>texto selecionado</b> em qualquer programa."),
+                (_key(s.hotkey_selection), "Anexa o <b>texto selecionado</b> em qualquer programa. No Explorador "
+                                           "de Arquivos, anexa os <b>arquivos selecionados</b>."),
                 ("Enter / Shift+Enter", "Envia a mensagem / quebra a linha."),
                 ("/", "Lista as <b>skills</b> e os comandos. As setas escolhem e o Enter confirma. "
                       "A mesma lista abre no botão +."),
-                ("Ctrl+V", "Com um print ou uma imagem copiada, <b>anexa a imagem</b> à mensagem. "
-                           "Também dá para arrastar um arquivo de imagem para o campo."),
+                ("Ctrl+V", "Com um print ou uma imagem copiada, <b>anexa a imagem</b> à mensagem. Arquivos "
+                           "copiados também viram anexos."),
+                ("Arrastar", "Solte no campo um <b>arquivo ou uma pasta</b> (PDF, planilha, documento) para "
+                             "anexar. O botão + também abre o seletor de arquivos."),
             ]),
             ("Janela", [
                 (_key(s.hotkey_mascot), "Mostra ou minimiza o mascote."),
@@ -2259,7 +2361,8 @@ class Companion(QWidget):
         s = self.settings
         menu = Popover(self, self.k, self.S(236))
         menu.row("Marcar a tela", self.start_annotation, "mark", _key(s.hotkey_annotate))
-        menu.row("Usar o texto selecionado", self.use_selection, "text", _key(s.hotkey_selection))
+        menu.row("Anexar arquivo", self.pick_files, "file")
+        menu.row("Usar a seleção", self.use_selection, "text", _key(s.hotkey_selection))
         menu.separator()
         menu.row("Skills", self._show_skills_menu, "spark", opens=True)
         return menu
@@ -2790,6 +2893,11 @@ class Companion(QWidget):
 
     def _send(self) -> None:
         text = self.input.toPlainText().strip()
+        if text and self._question() is not None:
+            # A IA está esperando uma resposta: o que foi escrito ou ditado vale como "outra resposta".
+            self.input.clear()
+            self._answer_question(text)
+            return
         if self.chat.busy or (not text and not self._attachments):
             return
         self._step_limited = False
@@ -2963,14 +3071,15 @@ class Companion(QWidget):
 
     # ------------------------------------------------------------- anexos ----
     def _refresh_attachments(self) -> None:
-        while self.attach_box.count() > 1:
+        while self.attach_box.count():
             _discard(self.attach_box.takeAt(0).widget())
         for index, item in enumerate(self._attachments):
-            label = item["label"] if len(item["label"]) <= 30 else item["label"][:29] + "…"
-            chip = self._text_button(f"📎 {label}   ✕", "attach",
-                                     lambda i=index: self._remove_attachment(i), "Clique para remover")
-            self.attach_box.insertWidget(self.attach_box.count() - 1, chip)
+            chip = self._text_button(f"📎 {short_name(item['label'])}   ✕", "attach",
+                                     lambda i=index: self._remove_attachment(i),
+                                     f"{item['label']}. Clique para remover")
+            self.attach_box.addWidget(chip)
         self.attach_row.setVisible(bool(self._attachments))
+        self.attach_row.updateGeometry()
         self._update_placeholder()
         self._update_send()
 
@@ -2989,13 +3098,47 @@ class Companion(QWidget):
         self._attachments.append({"label": label, "text": text, "images": images or [], "preview": preview})
         self._refresh_attachments()
 
-    def attach_image(self, image: QImage) -> None:
-        """Anexa uma imagem colada ou solta no campo de texto (um print, uma foto de erro)."""
+    def attach_image(self, image: QImage, source: str = "") -> None:
+        """Anexa uma imagem colada ou solta no campo de texto (um print, uma foto de erro). ``source``
+        é o caminho do arquivo, quando ela veio de um."""
         if image.isNull():
             return
         data, preview = plain_capture(image, self.settings.screenshot_max_edge)
-        text = f"Imagem colada pelo usuário ({image.width()}x{image.height()}). A imagem está anexada."
-        self.attach("Imagem colada", text, [data], preview)
+        size = f"{image.width()}x{image.height()}"
+        if source:
+            self.attach(os.path.basename(source), f"Imagem anexada por mim: {source} ({size}). A imagem está "
+                                                  "anexada.", [data], preview)
+            return
+        self.attach("Imagem colada", f"Imagem colada pelo usuário ({size}). A imagem está anexada.", [data], preview)
+
+    def pick_files(self) -> None:
+        """Abre o seletor de arquivos do Windows e anexa o que for escolhido."""
+        paths, _filter = QFileDialog.getOpenFileNames(self, "Anexar arquivos", os.path.expanduser("~"))
+        if paths:
+            self.attach_files(paths)
+
+    def attach_files(self, paths) -> None:
+        """Anexa arquivos e pastas. A IA recebe o caminho de cada um e lê por ele; uma imagem vai também
+        como imagem."""
+        paths = [str(path) for path in paths or [] if path]
+        added = 0
+        for path in paths[:attachments.MAX_FILES]:
+            if attachments.is_picture(path):
+                image = QImage(path)
+                if not image.isNull():
+                    self.attach_image(image, os.path.abspath(path))
+                    added += 1
+                    continue
+            note = attachments.describe(path)
+            if note is not None:
+                self.attach(*note)
+                added += 1
+        if added:
+            self.open_chat()
+        if len(paths) > attachments.MAX_FILES:
+            self._hint(f"Anexei os {attachments.MAX_FILES} primeiros. Para mais arquivos, anexe a pasta.")
+        elif not added:
+            self._hint("Não consegui abrir o que foi anexado.")
 
     # ---------------------------------------------------- marcar a tela ----
     def start_annotation(self, hands: bool = False) -> None:
@@ -3053,6 +3196,20 @@ class Companion(QWidget):
         def mark(selected: bool) -> str:
             return "Atual" if selected else ""
 
+        if page == "question":
+            question = self._question()
+            if question is None:
+                return "Pergunta", [{"label": "Nenhuma pergunta aberta", "enabled": False}]
+            multi = bool(question.get("multiSelect"))
+            picked = self._questions[0]["picked"]
+            items = [{"label": label, "value": "Marcada" if multi and label in picked else "", "stay": multi,
+                      "run": lambda label=label: self._pick_option(label)} for label, _ in self._question_options()]
+            if multi:
+                items.append({"label": "Confirmar", "run": self._confirm_question})
+            if len(items) < 4:  # com quatro opções, cada dedo é uma delas; recusar fica no painel
+                items.append({"label": "Não responder", "run": lambda: self._answer_question(None)})
+            title = " ".join(str(question["question"]).split())
+            return (title if len(title) <= 44 else title[:43] + "…"), items
         if page == "ai":
             chosen = chat.current_model()
             items = [{"label": "Modelo", "go": "models", "value": chosen.label if chosen is not None else ""}]
@@ -3156,6 +3313,7 @@ class Companion(QWidget):
             {"label": "Skills", "go": "skills"},
             {"label": "Minimizar o painel" if shown else "Abrir o painel", "run": lambda: self._set_panel(not shown)},
             {"label": "Ajustes", "go": "settings"},
+            {"label": "Anexar a seleção", "run": self.use_selection},
         ]
 
     def _menu_new_chat(self) -> None:
@@ -3175,6 +3333,8 @@ class Companion(QWidget):
             return
         if not self.isVisible():
             self.show()
+        if page == "root" and self._question() is not None:
+            page = "question"  # a IA espera uma resposta: a mão aberta abre as opções dela
         self._menu_path = [[page, 0]]
         self._finger.reset(blocked=4)  # a mão aberta que chamou o menu não escolhe a opção 4
         self._show_menu_page()
@@ -3439,8 +3599,21 @@ class Companion(QWidget):
         self._sync_geometry()
         self._happy_until = time.monotonic() + 1.0
 
+    @staticmethod
+    def _clipboard_files() -> list[str]:
+        """Os arquivos e pastas que estão na área de transferência. No Explorador de Arquivos, Ctrl+C
+        copia os arquivos selecionados, e não um texto."""
+        try:
+            mime = QGuiApplication.clipboard().mimeData()
+            if mime is None or not mime.hasUrls():
+                return []
+            return [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        except Exception:
+            return []
+
     def use_selection(self) -> None:
-        """Copia o texto selecionado no programa em foco e anexa ao chat."""
+        """Copia o que está selecionado no programa em foco e anexa ao chat: um texto, ou os arquivos
+        e pastas selecionados no Explorador de Arquivos."""
         tries = {"n": 0}
         user32 = ctypes.windll.user32
 
@@ -3473,14 +3646,18 @@ class Companion(QWidget):
                 selected = system.clipboard_get().strip()
             except Exception:
                 selected = ""
+            files = self._clipboard_files()
             if before:
                 try:
                     system.clipboard_set(before)  # devolve o que estava na área de transferência
                 except Exception:
                     pass
             self.open_chat()
+            if files:
+                self.attach_files(files)
+                return
             if not selected:
-                self._hint("Não achei texto selecionado. Selecione o texto e tente de novo.")
+                self._hint("Não achei texto nem arquivo selecionado. Selecione e tente de novo.")
                 return
             clipped = selected[:12000]
             label = "Texto: " + " ".join(clipped.split())
@@ -3567,6 +3744,132 @@ class Companion(QWidget):
             self.approval.hide()
             if self._approvals:
                 QTimer.singleShot(400, lambda: self._approvals and self._show_approval())
+
+    # ------------------------------------------------- perguntas da IA ----
+    def _on_question(self, request_id: int, questions) -> None:
+        items = [q for q in questions or [] if isinstance(q, dict) and str(q.get("question") or "").strip()]
+        if not items:
+            self.chat.answer(request_id, None)
+            return
+        self._questions.append({"id": request_id, "items": items, "index": 0, "answers": {}, "picked": []})
+        if len(self._questions) == 1:
+            self._show_question()
+
+    def _question(self) -> dict | None:
+        """A pergunta que está na tela, ou None se a IA não espera resposta."""
+        if not self._questions:
+            return None
+        entry = self._questions[0]
+        return entry["items"][entry["index"]] if entry["index"] < len(entry["items"]) else None
+
+    def _question_options(self) -> list[tuple[str, str]]:
+        """As opções da pergunta na tela: (rótulo, descrição)."""
+        found = []
+        for option in (self._question() or {}).get("options") or []:
+            label = str((option.get("label") if isinstance(option, dict) else option) or "").strip()
+            if label:
+                found.append((label, str(option.get("description") or "") if isinstance(option, dict) else ""))
+        return found
+
+    def _fill_question(self) -> None:
+        entry, question = self._questions[0], self._question()
+        while self.question_options.count():
+            _discard(self.question_options.takeAt(0).widget())
+        multi = bool(question.get("multiSelect"))
+        total = len(entry["items"])
+        count = f" ({entry['index'] + 1} de {total})" if total > 1 else ""
+        hint = "Escolha uma ou mais opções" if multi else "Escolha uma opção"
+        hint += ", ou escreva ou dite outra resposta."
+        if self.engine.running:
+            hint += " Com a mão: os dedos escolhem."
+        self.question_text.setText(
+            f"<span style='color:{ui.MUTED}'>O {html.escape(self.chat.label)} pergunta{count}:</span><br>"
+            f"<b>{html.escape(str(question['question']))}</b><br>"
+            f"<span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>{hint}</span>")
+        for number, (label, description) in enumerate(self._question_options(), start=1):
+            marked = label in entry["picked"]
+            text = f"{'☑' if marked else '☐'}  {label}" if multi else f"{number}.  {label}"
+            self.question_options.addWidget(self._text_button(
+                text, "primary" if marked else "ghost", lambda label=label: self._pick_option(label), description))
+        if multi:
+            self.question_options.addWidget(self._text_button(
+                "Confirmar", "primary", self._confirm_question, "Envia as opções marcadas"))
+        self.question_options.addWidget(self._text_button(
+            "Não responder", "ghost", lambda: self._answer_question(None), "A IA segue sem a sua resposta"))
+        self._show_page(PAGE_CHAT)
+        self.question.show()
+
+    def _show_question(self) -> None:
+        question = self._question()
+        if question is None:
+            return
+        self._fill_question()
+        self.show()
+        self._set_panel(True)
+        self.raise_()
+        beep("warn")
+        if self.voice_on:
+            self._speak(str(question["question"]))
+        if self.engine.running and self._overlay is None and not self._capturing:
+            self.open_gesture_menu("question")  # os dedos escolhem a opção
+
+    def _pick_option(self, label: str) -> None:
+        """Uma opção escolhida, por clique ou pelos dedos. Na múltipla escolha, marca ou desmarca."""
+        question = self._question()
+        if question is None:
+            return
+        if not question.get("multiSelect"):
+            self._answer_question(label)
+            return
+        picked = self._questions[0]["picked"]
+        if label in picked:
+            picked.remove(label)
+        else:
+            picked.append(label)
+        self._fill_question()
+
+    def _confirm_question(self) -> None:
+        if self._question() is None:
+            return
+        picked = self._questions[0]["picked"]
+        if not picked:
+            self._hint("Marque ao menos uma opção, ou escreva outra resposta.")
+            return
+        self._answer_question(", ".join(picked))
+
+    def _answer_question(self, answer: str | None) -> None:
+        """Registra a resposta e passa para a próxima pergunta; depois da última, entrega tudo à IA.
+        ``None`` = o usuário não quis responder."""
+        question = self._question()
+        if question is None:
+            return
+        entry = self._questions[0]
+        if answer is None:
+            entry["index"] = len(entry["items"])  # nada mais a perguntar deste pedido
+            self.question.hide()
+            self._on_tool("✕ Pergunta sem resposta")
+            self.chat.answer(entry["id"], None)
+            return
+        entry["answers"][str(question["question"])] = answer
+        entry["picked"] = []
+        entry["index"] += 1
+        self._on_tool(f"Você respondeu: {answer}")
+        if entry["index"] < len(entry["items"]):
+            self._show_question()
+            return
+        self.question.hide()
+        self.chat.answer(entry["id"], dict(entry["answers"]))
+
+    def _on_question_closed(self, request_id: int) -> None:
+        was_first = bool(self._questions) and self._questions[0]["id"] == request_id
+        self._questions = [entry for entry in self._questions if entry["id"] != request_id]
+        if not was_first:
+            return
+        self.question.hide()
+        if self._menu_path and self._menu_path[0][0] == "question":
+            self.close_gesture_menu()
+        if self._questions:
+            QTimer.singleShot(300, lambda: self._questions and self._show_question())
 
     # ------------------------------------------------------------ microfone ----
     def _set_mic_state(self, state: str) -> None:

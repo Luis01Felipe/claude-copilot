@@ -65,6 +65,8 @@ class FakeChat(QObject):
     tool_used = Signal(str)
     permission_requested = Signal(int, str, str)
     permission_closed = Signal(int)
+    question_requested = Signal(int, object)
+    question_closed = Signal(int)
     turn_finished = Signal(bool, str)
     busy_changed = Signal(bool)
     session_changed = Signal(str)
@@ -103,6 +105,7 @@ class FakeChat(QObject):
         self.images: list[list[bytes]] = []
         self.resets = 0
         self.resolved: list[tuple] = []
+        self.answered: list[tuple] = []  # (id, respostas) de cada pergunta respondida
         self.interrupted = 0
 
     def set_auto(self, auto: bool) -> None:
@@ -128,6 +131,10 @@ class FakeChat(QObject):
     def resolve(self, request_id: int, allow: bool, always: bool = False) -> None:
         self.resolved.append((request_id, allow, always))
         self.permission_closed.emit(request_id)
+
+    def answer(self, request_id: int, answers) -> None:
+        self.answered.append((request_id, answers))
+        self.question_closed.emit(request_id)
 
     def reset(self, resume=None, provider=None) -> None:
         self.resets += 1
@@ -288,9 +295,9 @@ def main() -> None:
     menu.close()
     menu = window._attach_menu()
     labels = menu.labels()
-    check("botão + do compositor oferece marcar a tela, texto selecionado e skills",
-          len(labels) == 3 and "Marcar a tela" in labels[0] and "texto selecionado" in labels[1]
-          and labels[2] == "Skills", str(labels))
+    check("botão + do compositor oferece marcar a tela, anexar arquivo, a seleção e skills",
+          len(labels) == 4 and "Marcar a tela" in labels[0] and labels[1] == "Anexar arquivo"
+          and "Usar a seleção" in labels[2] and labels[3] == "Skills", str(labels))
     menu.open_at(window.btn_attach, above=True)
     pump(0.15)
     shot("0c-anexar", menu)
@@ -752,8 +759,99 @@ def main() -> None:
     dropped = QMimeData()
     dropped.setUrls([QUrl.fromLocalFile(path), QUrl.fromLocalFile(os.path.join(TMP, "config.json"))])
     window.input.insertFromMimeData(dropped)
-    check("arquivo de imagem solto no campo também vira anexo; outros arquivos não", len(window._attachments) == 2)
+    pump(0.2)
+    check("arquivo de imagem solto no campo vira anexo de imagem, e o outro arquivo vira anexo pelo caminho",
+          [item["label"] for item in window._attachments] == ["Imagem colada", "Imagem colada", "config.json"]
+          and not window._attachments[2]["images"]
+          and os.path.join(TMP, "config.json") in window._attachments[2]["text"],
+          str([item["label"] for item in window._attachments]))
+    window._remove_attachment(2)
     window._remove_attachment(1)
+
+    # ---- arquivos anexados: a IA recebe o caminho e lê por ele
+    docs = os.path.join(TMP, "anexos")
+    os.makedirs(os.path.join(docs, "obra"), exist_ok=True)
+    report = os.path.join(docs, "medição.pdf")
+    with open(report, "wb") as fh:
+        fh.write(b"%PDF-1.7\n" + b"0" * 4000)
+    notes = os.path.join(docs, "notas.txt")
+    with open(notes, "w", encoding="utf-8") as fh:
+        fh.write("Concretagem da laje 3 na sexta.")
+    sheet = os.path.join(docs, "orçamento.xlsx")
+    with open(sheet, "wb") as fh:
+        fh.write(b"PK" + b"\x00" * 100)
+    kept = len(window._attachments)
+    window.attach_files([report, notes, sheet, os.path.join(docs, "obra"), os.path.join(docs, "sumiu.pdf")])
+    pump(0.2)
+    added = window._attachments[kept:]
+    check("PDF, texto, planilha e pasta viram anexos; o caminho que não existe é ignorado",
+          [item["label"] for item in added] == ["medição.pdf", "notas.txt", "orçamento.xlsx", "Pasta: obra"],
+          str([item["label"] for item in added]))
+    check("o anexo de PDF leva o caminho, o tipo e o tamanho, e manda ler antes de responder",
+          report in added[0]["text"] and "PDF" in added[0]["text"] and "4 KB" in added[0]["text"]
+          and "Leia o arquivo" in added[0]["text"], added[0]["text"])
+    check("arquivo de texto pequeno já vai com o conteúdo", "Concretagem da laje 3 na sexta." in added[1]["text"])
+    check("planilha do Excel avisa que precisa de skill ou terminal para abrir",
+          "planilha do Excel" in added[2]["text"] and "skill de documentos" in added[2]["text"], added[2]["text"])
+    check("os anexos de arquivo aparecem acima do campo", not window.attach_row.isHidden())
+    chips = [window.attach_box.itemAt(i).widget() for i in range(window.attach_box.count())]
+    check("com muitos anexos, os nomes continuam legíveis e passam para a linha de baixo",
+          len(chips) == len(window._attachments) and all(chip.width() >= chip.sizeHint().width() for chip in chips)
+          and len({chip.y() for chip in chips}) > 1 and "orçamento.xlsx" in chips[-2].text()
+          and max(chip.geometry().right() for chip in chips) <= window.attach_row.width(),
+          str([(chip.text(), chip.width(), chip.sizeHint().width(), chip.y()) for chip in chips]))
+    check("nome comprido de anexo é encurtado sem perder a extensão",
+          companion_module.short_name("medição-de-outubro-da-torre-norte-revisão-3.pdf") == "medição-de-outubro-da….pdf"
+          and companion_module.short_name("notas.txt") == "notas.txt")
+    shot("2c-anexos-arquivo")
+    for _ in added:
+        window._remove_attachment(kept)
+    class PickedFiles:  # o seletor de arquivos do Windows, já com a escolha feita
+        @staticmethod
+        def getOpenFileNames(*_args, **_kwargs):
+            return [report, path], ""
+
+    real_dialog, companion_module.QFileDialog = companion_module.QFileDialog, PickedFiles
+    try:
+        window.pick_files()
+    finally:
+        companion_module.QFileDialog = real_dialog
+    pump(0.2)
+    added = window._attachments[kept:]
+    check("“Anexar arquivo” do botão + anexa o que foi escolhido; imagem vai como imagem",
+          [item["label"] for item in added] == ["medição.pdf", "erro.png"] and len(added[1]["images"]) == 1
+          and path in added[1]["text"], str([item["label"] for item in added]))
+    for _ in added:
+        window._remove_attachment(kept)
+    many = []
+    for index in range(12):
+        many.append(os.path.join(docs, f"folha-{index}.dwg"))
+        with open(many[-1], "wb") as fh:
+            fh.write(b"AC1032")
+    window.attach_files(many)
+    pump(0.2)
+    check("mais de dez arquivos de uma vez: anexa os dez primeiros e sugere a pasta",
+          len(window._attachments) - kept == 10 and "pasta" in window.mic_hint.full().lower(), window.mic_hint.full())
+    for _ in range(10):
+        window._remove_attachment(kept)
+    # A seleção do Explorador de Arquivos: o atalho e o gesto anexam os arquivos selecionados.
+    saved = (companion_module.system.clipboard_get, companion_module.system.clipboard_set, companion_module.win32_input.press_combo,
+             companion_module._modifiers_down, window._clipboard_files)
+    companion_module.system.clipboard_get = lambda: ""
+    companion_module.system.clipboard_set = lambda _text: None
+    companion_module.win32_input.press_combo = lambda _combo: None
+    companion_module._modifiers_down = lambda: False
+    window._clipboard_files = lambda: [sheet]
+    try:
+        window.use_selection()
+        pump(0.6)
+    finally:
+        (companion_module.system.clipboard_get, companion_module.system.clipboard_set, companion_module.win32_input.press_combo,
+         companion_module._modifiers_down, window._clipboard_files) = saved
+    check("“Usar a seleção” com arquivos selecionados no Explorador anexa os arquivos",
+          [item["label"] for item in window._attachments[kept:]] == ["orçamento.xlsx"],
+          str([item["label"] for item in window._attachments]))
+    window._remove_attachment(kept)
     window._send()
     pump(0.2)
     check("a imagem colada vai para a IA junto com a mensagem",
@@ -909,8 +1007,12 @@ def main() -> None:
         """O Windows e o Qt dizem a mesma coisa sobre onde a janela está?"""
         ratio, g = window.devicePixelRatioF(), window.geometry()
         left, top, right, bottom = companion_module._window_rect(int(window.winId()))
+        asked = swaps[-1]
+        # Na posição vale 1 pixel de folga: com a tela em 125%, o canto da janela pode cair em meio pixel,
+        # e o Qt e a troca arredondam cada um para um lado.
         return (abs((right - left) - g.width() * ratio) <= 1 and abs((bottom - top) - g.height() * ratio) <= 1
-                and (right - left, bottom - top) == swaps[-1][1:3] and (left, top) == swaps[-1][3:5])
+                and (right - left, bottom - top) == asked[1:3]
+                and abs(left - asked[3]) <= 1 and abs(top - asked[4]) <= 1)
 
     companion_module._cloak, companion_module._present = spy_cloak, spy_present
     try:
@@ -971,6 +1073,99 @@ def main() -> None:
     pump(0.2)
     chat.auto = False
     chat.resolved.clear()
+
+    # ------------------------------------------------------------ perguntas da IA
+    def option_buttons() -> list:
+        box = window.question_options
+        return [box.itemAt(i).widget() for i in range(box.count())]
+
+    def option_texts() -> list[str]:
+        return [button.text() for button in option_buttons()]
+
+    def press(text: str) -> None:
+        next(button for button in option_buttons() if button.text() == text).click()
+        pump(0.2)
+
+    formato = {"question": "Qual formato do relatório?", "header": "Formato", "multiSelect": False,
+               "options": [{"label": "PDF", "description": "Para imprimir"},
+                           {"label": "Planilha", "description": "Para editar"}]}
+    chat.busy = True
+    chat.question_requested.emit(21, [formato])
+    pump(0.2)
+    check("a pergunta da IA aparece no painel, com uma opção por botão",
+          window.question.isVisible() and "Qual formato do relatório?" in window.question_text.text()
+          and option_texts() == ["1.  PDF", "2.  Planilha", "Não responder"], str(option_texts()))
+    shot("3b-pergunta")
+    press("2.  Planilha")
+    check("o clique numa opção responde à IA",
+          chat.answered == [(21, {"Qual formato do relatório?": "Planilha"})], str(chat.answered))
+    check("respondida, a pergunta some e a escolha fica na conversa",
+          not window.question.isVisible() and window._question() is None
+          and window.chat_data["messages"][-1]["items"][-1] == "Você respondeu: Planilha",
+          str(window.chat_data["messages"][-1]))
+
+    sent = len(chat.sent)
+    chat.question_requested.emit(22, [formato])
+    pump(0.2)
+    window.input.setPlainText("Em Word, por favor")
+    window._send()
+    pump(0.2)
+    check("escrever ou ditar no campo vale como outra resposta, mesmo com a IA ocupada",
+          chat.answered[-1] == (22, {"Qual formato do relatório?": "Em Word, por favor"})
+          and len(chat.sent) == sent and window.input.toPlainText() == "", str(chat.answered[-1]))
+
+    etapas = {"question": "Quais etapas entram?", "multiSelect": True,
+              "options": [{"label": "Fundação"}, {"label": "Estrutura"}, {"label": "Acabamento"}]}
+    chat.question_requested.emit(23, [etapas, formato])
+    pump(0.2)
+    check("pergunta de múltipla escolha tem caixas de marcar e o botão Confirmar; várias perguntas são numeradas",
+          option_texts() == ["☐  Fundação", "☐  Estrutura", "☐  Acabamento", "Confirmar", "Não responder"]
+          and "(1 de 2)" in window.question_text.text(), f"{option_texts()} {window.question_text.text()}")
+    press("Confirmar")
+    check("confirmar sem marcar nada pede ao menos uma opção",
+          window._question() is etapas and "Marque ao menos uma" in window.mic_hint.full(), window.mic_hint.full())
+    press("☐  Fundação")
+    press("☐  Acabamento")
+    press("☐  Estrutura")
+    press("☑  Estrutura")
+    check("clicar marca e desmarca as opções",
+          option_texts()[:3] == ["☑  Fundação", "☐  Estrutura", "☑  Acabamento"], str(option_texts()))
+    shot("3c-pergunta-multipla")
+    press("Confirmar")
+    check("depois da primeira resposta vem a segunda pergunta, e a IA ainda espera",
+          "(2 de 2)" in window.question_text.text() and option_texts()[0] == "1.  PDF" and chat.answered[-1][0] == 22,
+          window.question_text.text())
+    press("1.  PDF")
+    check("as respostas de todas as perguntas vão juntas para a IA",
+          chat.answered[-1] == (23, {"Quais etapas entram?": "Fundação, Acabamento", "Qual formato do relatório?": "PDF"}),
+          str(chat.answered[-1]))
+
+    chat.question_requested.emit(24, [formato])
+    pump(0.2)
+    press("Não responder")
+    check("“Não responder” avisa a IA de que não houve resposta",
+          chat.answered[-1] == (24, None) and not window.question.isVisible(), str(chat.answered[-1]))
+
+    chat.question_requested.emit(25, [formato])
+    chat.question_requested.emit(26, [etapas])
+    pump(0.2)
+    check("duas perguntas ao mesmo tempo: a primeira fica na tela e a segunda espera",
+          "Qual formato" in window.question_text.text() and len(window._questions) == 2)
+    chat.question_closed.emit(25)  # a IA foi parada, ou o prazo da pergunta acabou
+    pump(0.6)
+    check("pergunta fechada pela IA some, e a próxima aparece",
+          window.question.isVisible() and "Quais etapas" in window.question_text.text()
+          and len(window._questions) == 1, window.question_text.text())
+    chat.question_closed.emit(26)
+    pump(0.2)
+    check("sem pergunta aberta, o que é digitado volta a ser mensagem",
+          not window.question.isVisible() and window._question() is None)
+    chat.question_requested.emit(27, [])
+    pump(0.2)
+    check("pergunta vazia é devolvida sem resposta, sem abrir o cartão",
+          chat.answered[-1] == (27, None) and not window.question.isVisible())
+    chat.busy = False
+    chat.answered.clear()
 
     # ------------------------------------------- gestos (câmera e mão simuladas)
     script.hands = [hand(OPEN)]
@@ -1280,13 +1475,67 @@ def main() -> None:
     choose("thumbs_down")
     check("polegar para baixo na primeira página fecha o menu", window._gmenu is None)
 
+    # ---- pergunta da IA respondida só com a mão
+    hands_before, script.hands = script.hands, []
+    pump(0.3)
+    check("os gestos estão ligados para a pergunta por dedos", window.engine.running)
+    chat.busy = True
+
+    def take_over() -> None:
+        # O menu que a IA abriu já contou quadros no relógio de verdade: o teste recomeça no relógio dele.
+        window._hand_timer.stop()
+        window._finger.reset()
+        window._menu_seen = None
+
+    chat.question_requested.emit(31, [formato])
+    pump(0.3)
+    take_over()
+    check("com os gestos ligados, a pergunta da IA abre o menu de gestos com as opções",
+          window._gmenu is not None and window._gmenu.heading.text() == "Qual formato do relatório?"
+          and labels() == ["PDF", "Planilha", "Não responder"], f"{labels()}")
+    if shots:
+        window._gmenu.grab().save(str(shots / "8c-menu-pergunta.png"))
+    choose("thumbs_down")
+    check("polegar para baixo fecha o menu, e a pergunta continua no painel",
+          window._gmenu is None and window.question.isVisible() and not chat.answered)
+    reopen()
+    check("a mão aberta, com uma pergunta esperando, abre as opções dela e não o menu geral",
+          labels() == ["PDF", "Planilha", "Não responder"], str(labels()))
+    choose("victory")
+    check("dois dedos escolhem a segunda opção e respondem à IA",
+          chat.answered == [(31, {"Qual formato do relatório?": "Planilha"})] and window._gmenu is None,
+          str(chat.answered))
+    chat.question_requested.emit(32, [etapas, formato])
+    pump(0.3)
+    take_over()
+    check("na múltipla escolha, o quarto número confirma",
+          labels() == ["Fundação", "Estrutura", "Acabamento", "Confirmar"], str(labels()))
+    choose("pointing")
+    choose("three")
+    check("os dedos marcam as opções e o menu continua aberto",
+          window._gmenu is not None and window._gmenu.rows[1].value.text() == "Marcada"
+          and window._gmenu.rows[2].value.text() == "" and window._gmenu.rows[3].value.text() == "Marcada",
+          f"{labels()} {window._questions[0]['picked'] if window._questions else None} {chat.answered}")
+    choose("four")
+    pump(0.3)
+    take_over()
+    check("confirmar pelos dedos passa para a pergunta seguinte, ainda no menu de gestos",
+          window._gmenu is not None and labels() == ["PDF", "Planilha", "Não responder"], str(labels()))
+    choose("three")
+    check("“Não responder” pelos dedos encerra o pedido sem resposta",
+          chat.answered[-1] == (32, None) and window._gmenu is None, str(chat.answered[-1]))
+    chat.busy = False
+    chat.answered.clear()
+    script.hands = hands_before
+
     reopen("four")
     check("quatro dedos passam para as próximas opções",
           labels() == ["Conversas", "Skills", "Minimizar o painel", "Mais opções"]
           and window._gmenu.part.text() == "2 de 3", f"{labels()} {window._gmenu.part.text()}")
     choose("open_palm")
     check("a mão aberta vale como quatro dedos",
-          labels() == ["Ajustes", "Mais opções"] and window._gmenu.part.text() == "3 de 3", str(labels()))
+          labels() == ["Ajustes", "Anexar a seleção", "Mais opções"] and window._gmenu.part.text() == "3 de 3",
+          str(labels()))
     choose("four")
     check("depois da última parte, o menu volta para a primeira", window._gmenu.part.text() == "1 de 3")
     window.close_gesture_menu()

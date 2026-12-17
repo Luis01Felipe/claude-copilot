@@ -77,6 +77,16 @@ SKILL_SPEC = {
     "description": "Carrega as instruções de uma skill pelo nome. Use antes de fazer a tarefa que a skill cobre.",
     "parameters": _schema({"skill": {"type": "string", "description": "Nome da skill"}}, ["skill"]),
 }
+ASK_SPEC = {
+    "name": "AskUserQuestion",
+    "description": "Pergunta algo ao usuário com opções prontas. Ele responde com um clique, com os dedos ou "
+                   "ditando outra resposta. Use quando ele precisa escolher; não para o que você pode decidir.",
+    "parameters": _schema({
+        "question": {"type": "string", "description": "A pergunta, em uma frase"},
+        "options": {"type": "array", "items": {"type": "string"}, "description": "De duas a quatro opções curtas"},
+        "multiple": {"type": "boolean", "description": "true se ele pode marcar mais de uma opção"},
+    }, ["question", "options"]),
+}
 AGENT_SPEC = {
     "name": "Agent",
     "description": "Entrega uma subtarefa a um subagente com contexto próprio e devolve só o resultado. "
@@ -86,6 +96,30 @@ AGENT_SPEC = {
         "prompt": {"type": "string", "description": "A tarefa completa, com tudo o que o subagente precisa saber"},
     }, ["description", "prompt"]),
 }
+
+
+def questions(args: dict) -> list[dict]:
+    """As perguntas de uma chamada a AskUserQuestion, no formato que a interface mostra.
+
+    Aceita a forma simples deste projeto (``question``, ``options``, ``multiple``) e a do Claude Code
+    (``questions``, cada uma com ``options`` de ``label`` e ``description``)."""
+    raw = args.get("questions")
+    items = raw if isinstance(raw, list) and raw else [args]
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        text = " ".join(str(item.get("question") or "").split())
+        options = []
+        for option in item.get("options") or []:
+            label = str(option.get("label") if isinstance(option, dict) else option or "").strip()
+            if label:
+                described = str(option.get("description") or "") if isinstance(option, dict) else ""
+                options.append({"label": label, "description": described})
+        if text:
+            out.append({"question": text, "header": str(item.get("header") or ""), "options": options,
+                        "multiSelect": bool(item.get("multiSelect") or item.get("multiple"))})
+    return out[:4]
 
 
 def clip(text: str, size: int = MAX_OUTPUT) -> str:
