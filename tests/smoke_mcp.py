@@ -122,7 +122,7 @@ async def run(args) -> None:
             init = await session.initialize()
             check("initialize", True, f"servidor {init.server_info.name} {init.server_info.version}")
             tools = (await session.list_tools()).tools
-            check("list_tools", len(tools) == 31, f"{len(tools)} ferramentas")
+            check("list_tools", len(tools) == 34, f"{len(tools)} ferramentas")
 
             res = await session.call_tool("screen_info", {})
             info = text_of(res)
@@ -226,6 +226,13 @@ async def run(args) -> None:
             check("system_info", "CPU" in text_of(res) and "Memória" in text_of(res))
             res = await session.call_tool("speech_voices", {})
             check("speech_voices", not is_error(res), text_of(res).replace("\n", "; ")[:120])
+            res = await session.call_tool("chats_list", {"limit": 3})
+            listed = "\n".join(c.text for c in res.content if getattr(c, "text", None))
+            check("chats_list responde pelo servidor", not res.is_error and "onversa" in listed, listed[:120])
+            res = await session.call_tool("chats_read", {"chat": "claude:nao-existe-00000000"})
+            missing = "\n".join(c.text for c in res.content if getattr(c, "text", None))
+            check("chats_read com id desconhecido avisa em vez de falhar", not res.is_error and "Não achei" in missing,
+                  missing[:120])
             res = await session.call_tool("control_status", {})
             status = text_of(res)
             check("control_status", "liberado" in status,

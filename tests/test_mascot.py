@@ -1408,6 +1408,60 @@ def main() -> None:
     check("uma falha de verdade continua aparecendo como falha, com o motivo",
           last["role"] == "note" and last["text"] == "O chat falhou: a rede caiu", last["text"])
 
+    # ---- login vencido: aviso em português, link para entrar e a mensagem de volta no campo
+    opened: list = []
+    real_popen, real_cli = companion_module.subprocess.Popen, companion_module.claude_cli
+    found_cli = real_cli()
+    check("o Claude Code que o chat usa é achado neste computador",
+          found_cli is not None and os.path.isfile(found_cli), str(found_cli))
+    companion_module.subprocess.Popen = lambda argv, **kwargs: opened.append((argv, kwargs))
+    companion_module.claude_cli = lambda: r"C:\Programas\Claude Code\claude.exe"
+    window.input.setPlainText("abra o gmail e o github nesta janela")
+    window._send()
+    chat.busy = False
+    chat.busy_changed.emit(False)
+    chat.turn_finished.emit(True, companion_module.LOGIN_NEEDED)
+    pump(0.3)
+    last = window.chat_data["messages"][-1]
+    check("com o login vencido, o painel explica em português e oferece entrar de novo",
+          last["role"] == "note" and "login do Claude Code venceu" in last["text"] and "falhou" not in last["text"]
+          and companion_module.LOGIN_LINK in last["text"], last["text"])
+    check("a mensagem que a IA não recebeu volta para o campo",
+          window.input.toPlainText() == "abra o gmail e o github nesta janela", window.input.toPlainText())
+    reopen()
+    check("com o login vencido, a primeira opção do menu de gestos é entrar no Claude",
+          labels()[0] == "Entrar no Claude", str(labels()))
+    choose("pointing")
+    check("um dedo abre o login num terminal",
+          len(opened) == 1 and opened[0][0] == ["cmd.exe", "/k", r"C:\Programas\Claude Code\claude.exe", "auth", "login"]
+          and opened[0][1].get("creationflags") == companion_module.subprocess.CREATE_NEW_CONSOLE and window._gmenu is None,
+          str(opened))
+    window._open_link(companion_module.LOGIN_LINK)
+    check("o link Entrar de novo abre o mesmo login", len(opened) == 2)
+    sent = len(chat.sent)
+    window._send()
+    check("depois de entrar, reenviar a mensagem limpa o aviso de login",
+          len(chat.sent) == sent + 1 and chat.sent[-1].startswith("abra o gmail") and not window._login_needed)
+    chat.finish("Pronto, abri os dois.")
+    pump(0.2)
+    reopen()
+    check("com o login em dia, o menu volta a oferecer pausar a IA", labels()[0] == "Pausar a IA", str(labels()))
+    window.close_gesture_menu()
+    companion_module.claude_cli = lambda: None
+    window._open_login()
+    check("sem o Claude Code no computador, o mascote diz o comando em vez de abrir um terminal vazio",
+          len(opened) == 2 and companion_module.LOGIN_COMMAND in window.chat_data["messages"][-1]["text"])
+    window.attach("Captura da tela", "[anexo]")
+    window._send()
+    chat.busy = False
+    chat.busy_changed.emit(False)
+    chat.turn_finished.emit(True, companion_module.LOGIN_NEEDED)
+    pump(0.2)
+    check("quando a mensagem era só um anexo, o aviso não promete o texto de volta no campo",
+          "voltou para o campo" not in window.chat_data["messages"][-1]["text"] and not window.input.toPlainText())
+    window._login_needed = False
+    companion_module.subprocess.Popen, companion_module.claude_cli = real_popen, real_cli
+
     # ---- atualização automática: conferir, avisar, instalar e contar o resultado
     updater = companion_module.updater
     Found, Release = updater.Found, updater.Release

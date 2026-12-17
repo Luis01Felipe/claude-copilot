@@ -23,7 +23,7 @@ os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca 
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import __version__, ipc, ui, updater  # noqa: E402
+from claude_gesture_mcp import __version__, history, ipc, ui, updater  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
@@ -400,6 +400,165 @@ def test_auto_and_context() -> None:
           Settings().chat_max_steps >= 200, str(Settings().chat_max_steps))
 
 
+def test_history() -> None:
+    logs = os.path.join(TMP, "history-logs")
+    root = Path(TMP) / "claude-projects"
+    now = time.time()
+
+    def row(kind: str, content, when: str = "2026-12-16T18:00:00.000Z", entry: str = "claude-desktop", **extra) -> dict:
+        return dict({"type": kind, "message": {"role": kind, "content": content}, "timestamp": when,
+                     "entrypoint": entry, "cwd": "C:\\Projetos\\api-obras", "isSidechain": False}, **extra)
+
+    def session(folder: str, name: str, rows: list, age: float, pad: int = 0) -> Path:
+        path = root / folder / f"{name}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            for index, item in enumerate(rows):
+                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+                if index == 0 and pad:  # sessão grande: o meio do arquivo é resultado de ferramenta
+                    junk = json.dumps(row("user", [{"type": "tool_result", "content": "x" * 4000}]))
+                    for _ in range(pad // len(junk)):
+                        fh.write(junk + "\n")
+        os.utime(path, (now - age, now - age))
+        return path
+
+    session("C--Projetos-api-obras", "aaaa1111-0000-4000-8000-000000000001", [
+        row("user", "Monte a coleção de testes do orquestrador <system-reminder>lembrete interno</system-reminder>"),
+        row("assistant", [{"type": "thinking", "thinking": "raciocínio que não deve aparecer"},
+                          {"type": "text", "text": "Coleção montada. Falta rodar o pedido de teste."},
+                          {"type": "tool_use", "name": "Bash", "input": {"command": "segredo-do-comando"}}]),
+        row("user", [{"type": "tool_result", "content": "saída enorme da ferramenta"}]),
+        row("assistant", [{"type": "text", "text": "resposta de subagente"}], isSidechain=True),
+        row("user", "aviso do aplicativo", isMeta=True),
+        row("user", "resumo da compactação", isCompactSummary=True),
+        {"type": "custom-title", "customTitle": "Testes do orquestrador", "sessionId": "x"},
+        row("user", "Pode rodar"),
+        row("assistant", [{"type": "text", "text": "Rode o item Pedido ao Orquestrador no Postman e me diga o status."}],
+            when="2026-12-16T18:30:00.000Z"),
+    ], age=60)
+    session("C--Projetos-site", "bbbb2222-0000-4000-8000-000000000002", [
+        row("user", "Ajuste o rodapé do site institucional", entry="cli", cwd="C:\\Projetos\\site"),
+        row("assistant", [{"type": "text", "text": "Rodapé ajustado."}], entry="cli", cwd="C:\\Projetos\\site"),
+        {"type": "ai-title", "aiTitle": "Rodapé do site", "sessionId": "y"},
+    ], age=7200)
+    session("C--Users-x", "cccc3333-0000-4000-8000-000000000003", [
+        row("user", "conversa aberta por um programa", entry="sdk-py"),
+    ], age=30)
+    session("C--Users-x", "dddd4444-0000-4000-8000-000000000004", [
+        row("user", "sessão que pertence a uma conversa do mascote"),
+        row("assistant", [{"type": "text", "text": "ok"}]),
+    ], age=40)
+    big = session("C--Projetos-grande", "eeee5555-0000-4000-8000-000000000005", [
+        row("user", "Primeira mensagem de uma sessão longa sobre fundações"),
+        row("assistant", [{"type": "text", "text": "Estaca " + "muito longa " * 400 + "fim do laudo."}]),
+        row("user", "Qual é a carga da estaca E12?"),
+        row("assistant", [{"type": "text", "text": "A carga da estaca E12 é 85 tf."}]),
+    ], age=600, pad=3 * 1024 * 1024)
+    (root / "C--Projetos-grande" / "sub").mkdir()
+    (root / "C--Projetos-grande" / "sub" / "agent-1.jsonl").write_text(
+        json.dumps(row("user", "arquivo de subagente, fora da lista")) + "\n", encoding="utf-8")
+
+    store = ChatStore(logs)
+    old = store.new()
+    old["messages"] += [{"role": "user", "text": "Qual é o prazo da medição de março?", "attachments": ["Captura da tela"]},
+                        {"role": "tool", "text": "Tirar captura"},
+                        {"role": "claude", "text": "O prazo da medição de março é 05/04/2026."},
+                        {"role": "note", "text": "aviso do aplicativo"}]
+    old["session_id"] = "dddd4444-0000-4000-8000-000000000004"
+    store.save(old)
+
+    sessions = history.claude_sessions(root)
+    ids = [item["id"] for item in sessions]
+    check("as sessões do Claude Code vêm da mais recente para a mais antiga, sem as abertas por programas",
+          ids == ["claude:dddd4444-0000-4000-8000-000000000004", "claude:aaaa1111-0000-4000-8000-000000000001",
+                  "claude:eeee5555-0000-4000-8000-000000000005", "claude:bbbb2222-0000-4000-8000-000000000002"], str(ids))
+    first = next(item for item in sessions if item["id"].startswith("claude:aaaa"))
+    check("o título, a pasta e a origem da sessão saem do arquivo",
+          (first["title"], first["project"], first["origin"]) == ("Testes do orquestrador", "api-obras", "app do Claude"),
+          str(first))
+    other = next(item for item in sessions if item["id"].startswith("claude:bbbb"))
+    check("o título dado pela IA e a sessão do terminal são reconhecidos",
+          (other["title"], other["origin"]) == ("Rodapé do site", "Claude Code no terminal"), str(other))
+    large = next(item for item in sessions if item["id"].startswith("claude:eeee"))
+    check("sem título, vale o começo da primeira mensagem", large["title"].startswith("Primeira mensagem de uma sessão longa"))
+
+    listed = history.listing(logs, root=root)
+    lines = [line for line in listed.splitlines() if line[:1].isdigit()]
+    check("a lista junta as conversas do mascote e as do Claude, sem repetir a sessão que é do mascote",
+          len(lines) == 4 and lines[0].startswith("1. mascote:") and "dddd4444" not in listed
+          and "prazo da medição" in lines[0], listed)
+    check("cada linha traz o id, a origem, o título e a pasta",
+          "claude:aaaa1111-0000-4000-8000-000000000001 | app do Claude | “Testes do orquestrador” | pasta api-obras"
+          in listed, listed)
+    check("a lista avisa que as conversas da aba Chat não ficam no computador", "aba Chat" in listed)
+    only = history.listing(logs, "claude", root=root)
+    check("dá para pedir só uma das fontes", "mascote:" not in only and only.count("claude:") == 3, only)
+    check("o filtro procura no título e na pasta",
+          history.listing(logs, query="RODAPÉ", root=root).count("claude:") == 1
+          and history.listing(logs, query="api-obras", root=root).count("claude:") == 2
+          and (other["project"], large["project"]) == ("site", "api-obras"))
+    check("sem resultado, a lista indica a busca dentro das conversas",
+          "chats_search" in history.listing(logs, query="nada disso", root=root))
+
+    read = history.reading(logs, "claude:aaaa1111-0000-4000-8000-000000000001", 12, root=root)
+    check("ler uma sessão traz o que o usuário e o Claude escreveram, em ordem",
+          read.index("Monte a coleção") < read.index("Coleção montada") < read.index("Pode rodar")
+          < read.index("Rode o item Pedido ao Orquestrador") and read.count("[Usuário") == 2 and read.count("[Claude") == 2,
+          read)
+    check("raciocínio, ferramentas, subagentes, avisos internos e resumos ficam de fora",
+          not any(text in read for text in ("raciocínio", "segredo-do-comando", "saída enorme", "subagente",
+                                            "lembrete interno", "aviso do aplicativo", "resumo da compactação")), read)
+    check("o registro vem marcado como contexto, não como instrução", "só aja sobre o que está escrito" in read)
+    check("as mensagens trazem o dia e a hora", "· 16/12 " in read, read)
+    last = history.reading(logs, "claude:aaaa1111-0000-4000-8000-000000000001", 1, root=root)
+    check("pedir uma mensagem só traz a última", "Rode o item" in last and "Coleção montada" not in last, last)
+
+    start = time.perf_counter()
+    tail = history.reading(logs, "claude:eeee5555-0000-4000-8000-000000000005", 2, root=root)
+    check("numa sessão de vários megabytes, as últimas mensagens saem do fim do arquivo",
+          "85 tf" in tail and "carga da estaca E12?" in tail and "Primeira mensagem" not in tail
+          and time.perf_counter() - start < 2, f"{time.perf_counter() - start:.2f} s")
+    whole = history.reading(logs, "claude:eeee5555-0000-4000-8000-000000000005", 10, root=root)
+    check("pedindo mais do que cabe no fim, a leitura volta no arquivo até achar",
+          "Primeira mensagem" in whole and whole.count("[Claude") == 2, whole[:200])
+    check("mensagem longa é encurtada, mantendo o começo e o fim",
+          "[…]" in whole and "fim do laudo." in whole and len(whole) < 4000, str(len(whole)))
+    check("o arquivo de teste é mesmo grande", big.stat().st_size > 3 * 1024 * 1024)
+
+    found = history.reading(logs, "claude:eeee5555-0000-4000-8000-000000000005", 5, "estaca e12", root=root)
+    check("a busca dentro de uma sessão ignora maiúsculas e traz só as mensagens com o termo",
+          found.count("[Usuário") == 1 and found.count("[Claude") == 1 and "Primeira mensagem" not in found, found)
+    check("busca sem resultado diz que não achou",
+          "nenhuma mensagem com “guindaste”" in history.reading(logs, "claude:eeee5555-0000-4000-8000-000000000005", 5,
+                                                              "guindaste", root=root))
+
+    mine = history.reading(logs, f"mascote:{old['id']}", 12, root=root)
+    check("ler uma conversa do mascote traz o usuário e a IA, com os anexos citados",
+          "[Usuário]" in mine and "[IA]" in mine and "05/04/2026" in mine and "[anexos: Captura da tela]" in mine
+          and "Tirar captura" not in mine and "aviso do aplicativo" not in mine, mine)
+
+    check("id que não existe, id com caminho e id sem fonte são recusados com uma dica",
+          "Não achei" in history.reading(logs, "claude:ffff0000-0000-4000-8000-000000000009", root=root)
+          and "Não achei" in history.reading(logs, "claude:../../aaaa1111", root=root)
+          and "Não achei" in history.reading(logs, "mascote:../../config", root=root)
+          and "chats_list" in history.reading(logs, "aaaa1111", root=root))
+    check("o caminho de uma sessão só é achado pelo id exato",
+          history.find_session("aaaa1111-0000-4000-8000-000000000001", root) is not None
+          and history.find_session("*", root) is None and history.find_session("..\\x", root) is None)
+
+    hits = history.searching(logs, "medição", root=root)
+    check("procurar um assunto acha a conversa do mascote e mostra o trecho",
+          f"mascote:{old['id']}" in hits and "05/04/2026" in hits, hits)
+    hits = history.searching(logs, "orquestrador", root=root)
+    check("procurar um assunto acha a sessão do Claude",
+          "claude:aaaa1111-0000-4000-8000-000000000001" in hits and "Pedido ao Orquestrador" in hits, hits)
+    check("termo curto demais não dispara a busca", "3 letras" in history.searching(logs, "ab", root=root))
+    check("busca sem resultado diz isso", "Nenhuma conversa recente" in history.searching(logs, "guindaste", root=root))
+    check("pasta de sessões que não existe não é erro",
+          history.claude_sessions(Path(TMP) / "nao-existe") == []
+          and "Nenhuma conversa" in history.listing(os.path.join(TMP, "sem-logs"), root=Path(TMP) / "nao-existe"))
+
+
 def test_updater() -> None:
     import shutil
     import subprocess
@@ -709,7 +868,7 @@ def test_ipc() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_auto_and_context, test_updater, test_ipc):
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_auto_and_context, test_history, test_updater, test_ipc):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()
