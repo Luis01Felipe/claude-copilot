@@ -34,6 +34,7 @@
   "chat_skills": true,
   "chat_auto": false,
   "chat_max_steps": 250,
+  "chat_history": true,
   "chat_user_mcps": false,
   "skill_dirs": "",
   "mcp_config": "",

@@ -20,7 +20,7 @@ O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **L
 São duas peças que funcionam juntas ou separadas:
 
 - **Mascote.** Janela com chat próprio, seletor de IA e de modelo, skills, microfone, voz, marcações na tela, histórico de conversas e o painel dos gestos.
-- **Servidor MCP `claude-gesture`.** Dá ao app do Claude e ao Claude Code 31 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz e gestos.
+- **Servidor MCP `claude-gesture`.** Dá ao app do Claude e ao Claude Code 34 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz, gestos e leitura das outras conversas.
 
 Projeto independente, sem vínculo com a Anthropic.
 
@@ -36,6 +36,8 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Agir no computador** | A IA vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
 | **Modo automático** | Em **Permissões**, no botão do modelo. A IA age sem perguntar a cada passo. No Claude, a verificação de segurança do Claude Code aprova ou barra cada ação. Nas outras IAs, o mascote ainda confirma o que é difícil de desfazer. |
 | **Tarefas longas** | A IA dá até 250 passos por mensagem. Ao chegar no limite, ela para para você conferir o andamento. **Continuar de onde parei** segue a mesma conversa. Ajuste em `chat_max_steps`. |
+| **Outras conversas** | A IA lista, lê e pesquisa as conversas antigas do mascote e as sessões do Claude Code deste computador, inclusive as da aba Code do app do Claude. Peça "faça o que o Claude pediu no outro chat". Desligue com `chat_history`. |
+| **Login vencido** | Se o login do Claude Code vencer, o mascote avisa em português. **Entrar de novo** abre o login num terminal, e a sua mensagem volta para o campo. |
 | **Atualização automática** | Ao abrir, o mascote confere as releases do GitHub. Se saiu uma versão nova, ele instala, atualiza as dependências e reabre. O servidor MCP usa a mesma pasta e é atualizado junto. Desligue em **Ajustes > Atualizar sozinho**. |
 | **Contexto do sistema** | A IA sabe que roda integrada ao Windows, em que monitor o mascote está e qual janela você estava usando. "Esta tela" é a tela do mascote. |
 | **Gestos** | Comandam só o mascote, nunca o mouse. Moldura com as duas mãos abre a marcação da tela: a moldura escolhe a região e você dita o comentário, sem mouse nem teclado. Passar a mão aberta leva o mascote para a outra tela. Indicador + mínimo liga o microfone. A mão aberta parada abre o menu de gestos: os dedos escolhem entre parar a IA, nova conversa, modelo, permissões, conversas e ajustes. Responda ao Claude com joinha ou polegar para baixo. |
@@ -165,6 +167,7 @@ src/claude_gesture_mcp/
                     localtools.py, skills.py e mcpclient.py dão ferramentas, skills e MCPs aos modelos locais
   launch.py         abre o mascote sem janela de terminal
   chats.py          conversas guardadas em logs/chats
+  history.py        leitura das outras conversas (mascote e sessões do Claude Code) para a IA
   stt.py            microfone: fim de fala e transcrição com Whisper local
   annotate.py       marcar e comentar regiões da tela
   mascot.py, ui.py  desenho do mascote, tema e ícones

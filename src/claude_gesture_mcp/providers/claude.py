@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import sys
 
 from ..config import Settings
 from .base import (
-    AUTO_ALLOW, NO_MEMORY, PREFIX, SERVER_NAME, STEP_LIMIT, Backend, Catalog, describe, gesture_server, Host,
-    ModelInfo, ProviderStatus, SkillInfo, system_prompt,
+    AUTO_ALLOW, LOGIN_NEEDED, NO_MEMORY, PREFIX, SERVER_NAME, STEP_LIMIT, Backend, Catalog, describe,
+    gesture_server, Host, ModelInfo, ProviderStatus, SkillInfo, system_prompt,
 )
 
 # Ferramentas do Claude Code oferecidas ao chat. "Agent" são os subagentes; "Skill", as skills.
@@ -192,6 +193,7 @@ class ClaudeBackend(Backend):
             await self.connect()
         error, detail = False, ""
         limited = False  # parou no limite de passos
+        logged_out = False  # o login do Claude Code venceu
 
         def remember(session_id) -> None:
             # Guarda a conversa assim que o Claude Code diz qual é. Se a resposta cair no meio, mesmo
@@ -217,6 +219,9 @@ class ClaudeBackend(Backend):
                             and not message.parent_tool_use_id):
                         self.host.delta(delta.get("text", ""))
                 elif isinstance(message, AssistantMessage):
+                    if getattr(message, "error", None) == "authentication_failed":
+                        logged_out = True  # o texto desta mensagem é o erro em inglês: o mascote explica melhor
+                        continue
                     inner = bool(getattr(message, "parent_tool_use_id", None))  # mensagem de um subagente
                     for block in message.content:
                         if isinstance(block, TextBlock) and block.text.strip():
@@ -230,6 +235,8 @@ class ClaudeBackend(Backend):
                     elif message.is_error:
                         error = True
                         detail = str(message.result or "; ".join(map(str, message.errors or [])) or message.subtype)
+                        if logged_out or login_problem(detail):
+                            logged_out, detail = True, LOGIN_NEEDED
                     if self._native:  # no modo automático, quem barrou foi a verificação de segurança
                         for denial in message.permission_denials or []:
                             if isinstance(denial, dict) and denial.get("tool_name"):
@@ -239,7 +246,9 @@ class ClaudeBackend(Backend):
             self.resume = self.session_id  # reconecta na próxima mensagem, mantendo a memória
             await self.close()
             raise
-        if limited:  # a próxima mensagem retoma a mesma conversa, com a contagem de passos zerada
+        if limited or logged_out:
+            # A próxima mensagem abre o Claude Code de novo e retoma a mesma conversa: com a contagem de
+            # passos zerada, ou já com o login refeito.
             self.resume = self.session_id
             await self.close()
         return error, detail
@@ -294,11 +303,20 @@ def parse_catalog(info: dict, with_skills: bool = True) -> Catalog:
     return Catalog(models, skills, str(account.get("subscriptionType") or ""))
 
 
+_LOGIN = re.compile(r"failed to authenticate|claude auth login|invalid api key|not logged in|"
+                    r"authentication_error|oauth token|please run /login", re.I)
+
+
+def login_problem(text: str) -> bool:
+    """True quando a mensagem de erro do Claude Code diz que é preciso entrar de novo na conta."""
+    return bool(_LOGIN.search(text or ""))
+
+
 def friendly(exc: BaseException) -> str:
     name = type(exc).__name__
     if name == "CLINotFoundError":
         return "O Claude Code não foi encontrado para o chat."
     text = str(exc).strip() or name
-    if "login" in text.lower() or "auth" in text.lower() or "401" in text:
-        return "O Claude Code não está logado. Rode `claude` num terminal e faça login."
+    if login_problem(text) or "login" in text.lower() or "auth" in text.lower() or "401" in text:
+        return LOGIN_NEEDED
     return text[:300]

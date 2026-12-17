@@ -77,6 +77,8 @@ class Settings:
     # Quantos passos (chamadas ao modelo) a IA dá numa mesma mensagem antes de parar para você conferir
     # o andamento. Ao parar, "continue" segue de onde parou. 0 = sem limite.
     chat_max_steps: int = 250
+    # A IA pode ler as outras conversas deste computador (as do mascote e as sessões do Claude Code).
+    chat_history: bool = True
     skill_dirs: str = ""
     # Claude: carrega também os servidores MCP e conectores da sua conta do Claude Code. Dá mais
     # ferramentas, mas cada conversa começa com um contexto bem maior e gasta mais do plano.

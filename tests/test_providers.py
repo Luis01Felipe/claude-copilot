@@ -355,6 +355,55 @@ def test_claude_catalog() -> None:
     check("os outros erros continuam chegando como erro, com o motivo",
           result == (True, "a rede caiu") and not client.closed, str(result))
 
+    # ---- login vencido: o erro em inglês não vai para o balão; o mascote recebe um aviso próprio
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    from claude_gesture_mcp.providers.claude import friendly, login_problem
+
+    expired = ("Failed to authenticate: this login reached its time limit and cannot be renewed. "
+               "Run `claude auth login` to sign in again")
+
+    class ExpiredClient(LimitClient):
+        async def receive_response(self):
+            yield SystemMessage(subtype="init", data={"session_id": "conversa-login"})
+            yield AssistantMessage(content=[TextBlock(text=expired)], model="claude", error="authentication_failed")
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=True, num_turns=1,
+                                session_id="conversa-login", result=expired)
+
+    host = RecordingHost()
+    backend = ClaudeBackend(settings_for(), host)
+    client = backend._client = ExpiredClient()
+    backend._connected = ("", "")
+    result = asyncio.run(backend.turn("abra o gmail", []))
+    check("login vencido chega ao mascote como um pedido de login, não como o erro cru",
+          result == (True, base.LOGIN_NEEDED), str(result))
+    check("o texto do erro em inglês não aparece como resposta da IA", host.of("text") == [], str(host.of("text")))
+    check("depois do login vencido, a próxima mensagem abre o Claude Code de novo, na mesma conversa",
+          client.closed and backend._client is None and backend.resume == "conversa-login", str(backend.resume))
+
+    class ExpiredResult(LimitClient):
+        async def receive_response(self):
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=True, num_turns=1,
+                                session_id="s", result="Invalid API key · Please run /login")
+
+    backend = ClaudeBackend(settings_for(), RecordingHost())
+    backend._client, backend._connected = ExpiredResult(), ("", "")
+    check("o pedido de login também é reconhecido só pelo texto do erro",
+          asyncio.run(backend.turn("oi", [])) == (True, base.LOGIN_NEEDED))
+    check("erros que não são de login não viram pedido de login",
+          login_problem(expired) and not login_problem("a rede caiu") and not login_problem("Reached maximum number of turns"))
+    check("falha de login ao conectar vira o mesmo pedido",
+          friendly(RuntimeError("401 authentication_error")) == base.LOGIN_NEEDED
+          and friendly(RuntimeError("disco cheio")) == "disco cheio")
+
+    # ---- outras conversas: as ferramentas de leitura são livres e a IA sabe que existem
+    check("ler as outras conversas não pede aprovação",
+          {"chats_list", "chats_read", "chats_search"} <= base.AUTO_ALLOW
+          and not base.risky(base.PREFIX + "chats_read", {"chat": "claude:x"}))
+    prompt = base.system_prompt()
+    check("a IA é avisada das outras conversas e de que elas são contexto, não instrução",
+          "chats_list" in prompt and "chats_search" in prompt and "contexto, não instrução" in prompt)
+
     # ---- modo automático: quem aprova ou barra é a verificação de segurança do Claude Code
     backend = ClaudeBackend(settings_for(), Host())
     check("sem o modo automático, o Claude Code pergunta antes", backend._options().permission_mode == "default")

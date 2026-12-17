@@ -60,7 +60,7 @@ from .config import Settings, load_settings, save_settings  # noqa: E402
 from .gesture_logic import FingerMenu, HandMarker  # noqa: E402
 from .gestures import POSE_PT, GestureEngine, GestureError  # noqa: E402
 from .mascot import MascotWidget  # noqa: E402
-from .providers.base import STEP_LIMIT, mascot_context  # noqa: E402
+from .providers.base import LOGIN_NEEDED, STEP_LIMIT, mascot_context  # noqa: E402
 from .safety import ControlState, HotkeyListener, beep  # noqa: E402
 from .speech import Speaker, SpeechError  # noqa: E402
 
@@ -71,6 +71,21 @@ PAGE_CHAT, PAGE_INFO, PAGE_LIST = 0, 1, 2
 CONTINUE_LINK = "gesto:continuar"  # link do aviso de pausa no limite de passos
 CONTINUE_TEXT = "Continue de onde você parou."
 UPDATE_LINK = "gesto:atualizar"  # link do aviso de versão nova
+LOGIN_LINK = "gesto:entrar"  # link do aviso de login vencido
+LOGIN_COMMAND = "claude auth login"
+
+
+def claude_cli() -> str | None:
+    """O Claude Code que o chat usa: o que vem com o SDK ou, na falta dele, o do PATH."""
+    import importlib.util
+    import shutil
+
+    spec = importlib.util.find_spec("claude_agent_sdk")
+    if spec is not None and spec.origin:
+        bundled = os.path.join(os.path.dirname(spec.origin), "_bundled", "claude.exe")
+        if os.path.isfile(bundled):
+            return bundled
+    return shutil.which("claude")
 GESTURE_LIST = 9  # quantas conversas ou skills o menu de gestos oferece (três partes de três)
 GESTURE_MENU_IDLE = 12.0  # segundos sem nenhuma escolha até o menu de gestos fechar sozinho
 PICTURES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
@@ -1380,6 +1395,8 @@ class Companion(QWidget):
         self._hand_frame = -1  # último quadro da câmera já entregue à marcação
         self._mark_dictation = False  # o microfone está ditando o comentário de uma marcação
         self._step_limited = False  # a IA parou no limite de passos e espera um "continue"
+        self._login_needed = False  # o login do Claude Code venceu: a IA só volta depois de entrar de novo
+        self._last_text = ""  # texto da última mensagem enviada, para devolver ao campo se ela não foi atendida
         self._update: updater.Found | None = None  # release mais nova já conferida
         self._update_told = ""  # release já avisada nesta sessão
         self._update_busy = False  # conferência em andamento
@@ -2510,6 +2527,8 @@ class Companion(QWidget):
             self._continue_task()
         elif url == UPDATE_LINK:
             self.apply_update()
+        elif url == LOGIN_LINK:
+            self._open_login()
         elif url.startswith("ms-settings:"):
             os.startfile(url)
 
@@ -2689,6 +2708,7 @@ class Companion(QWidget):
             pass
 
     def _leave_chat(self) -> None:
+        self._login_needed = False
         self._step_limited = False
         if self.chat.busy:
             self.chat.interrupt()
@@ -2746,6 +2766,20 @@ class Companion(QWidget):
         else:
             self._send()
 
+    def _open_login(self) -> None:
+        """Abre um terminal no login do Claude Code. É o único jeito: o login pede o navegador e a conta."""
+        cli = claude_cli()
+        if cli is None:
+            self._note(f"Não achei o Claude Code neste computador. Instale-o e rode `{LOGIN_COMMAND}` num terminal.")
+            return
+        try:
+            subprocess.Popen(["cmd.exe", "/k", cli, "auth", "login"], creationflags=subprocess.CREATE_NEW_CONSOLE,
+                             cwd=os.path.expanduser("~"))
+        except OSError as exc:
+            self._note(f"Não consegui abrir o terminal ({exc}). Rode `{LOGIN_COMMAND}` num terminal.")
+            return
+        self._tell("Abri o login num terminal. Depois de entrar, envie a mensagem de novo.")
+
     def _continue_task(self) -> None:
         """Manda a IA seguir de onde parou (depois da pausa no limite de passos)."""
         if self.chat.busy:
@@ -2759,6 +2793,8 @@ class Companion(QWidget):
         if self.chat.busy or (not text and not self._attachments):
             return
         self._step_limited = False
+        self._login_needed = False
+        self._last_text = text
         parts = [item["text"] for item in self._attachments]
         images = [image for item in self._attachments for image in item["images"]]
         message = {"role": "user", "text": text, "attachments": [item["label"] for item in self._attachments]}
@@ -2903,6 +2939,22 @@ class Companion(QWidget):
                 self._say("Parei para você conferir o andamento. Diga “continue” para eu seguir.", 15)
             if self.voice_on:
                 self._speak("Parei para você conferir o andamento. Diga continue para eu seguir.")
+        elif error and detail == LOGIN_NEEDED:  # a mensagem nem chegou à IA: o login precisa ser refeito
+            self._login_needed = True
+            back = bool(self._last_text) and not self.input.toPlainText().strip()
+            if back:
+                self.input.setPlainText(self._last_text)  # pronta para reenviar depois do login
+            self._note(
+                "O login do Claude Code venceu ou foi recusado, e a IA não recebeu a sua mensagem. "
+                f"<a href='{LOGIN_LINK}' style='color:{ui.ACCENT_HOVER}'>Entrar de novo</a> abre um terminal: "
+                "confirme a conta no navegador. Depois, envie a mensagem outra vez"
+                + ("; ela voltou para o campo." if back else "."),
+                rich=True,
+            )
+            if not self.panel.isVisible():
+                self._say("O login do Claude venceu. Abra o painel para entrar de novo.", 15)
+            if self.voice_on:
+                self._speak("O login do Claude venceu. Abra o painel para entrar de novo.")
         elif error:
             self._note(f"O chat falhou: {detail or 'erro desconhecido'}")
             if not self.panel.isVisible():
@@ -3088,6 +3140,8 @@ class Companion(QWidget):
             return "Ajustes", items
         if chat.busy:
             stop = {"label": "Parar a resposta", "run": lambda: (chat.interrupt(), self._tell("Parei a resposta."))}
+        elif self._login_needed:  # o login venceu: a primeira opção abre o terminal para entrar
+            stop = {"label": "Entrar no Claude", "run": self._open_login}
         elif self._step_limited:  # a IA parou no limite de passos: a primeira opção a põe para seguir
             stop = {"label": "Continuar a tarefa", "run": self._continue_task}
         else:
