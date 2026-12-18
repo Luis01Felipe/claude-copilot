@@ -2664,14 +2664,15 @@ class Companion(QWidget):
         index = self.settings.camera_index
         return names[index] if 0 <= index < len(names) else f"Câmera {index + 1}"
 
-    def _show_camera_menu(self) -> None:
+    def _show_camera_menu(self) -> Popover:
         menu = Popover(self, self.k, self.S(264))
         menu.title("Câmera dos gestos")
         for index, name in enumerate(self.cameras(fresh=True)):
-            menu.row(name, lambda _value, index=index: self.set_camera(index), "camera",
+            menu.row(name, lambda index=index: self.set_camera(index), "camera",
                      selected=index == self.settings.camera_index, keep_open=False)
         menu.note("A troca vale na hora, mesmo com os gestos ligados.")
         self._open_popover(menu, self.btn_menu, align_right=True)
+        return menu
 
     def set_camera(self, index: int) -> None:
         """Troca a câmera dos gestos e grava a escolha. Abrir a câmera nova leva um instante: fica numa
