@@ -1,6 +1,6 @@
 [project]
 name = "claude-gesture-mcp"
-version = "1.9.1"
+version = "1.9.2"
 description = "Copiloto de mesa para o Claude no Windows: mascote com chat, voz e gestos, e um servidor MCP com tela, mouse, teclado, processos e câmera."
 readme = "README.md"
 license = "Apache-2.0"

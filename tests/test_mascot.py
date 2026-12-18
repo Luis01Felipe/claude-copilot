@@ -26,6 +26,7 @@ with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as _fh:
     json.dump({"log_dir": TMP}, _fh)
 
 import mediapipe as mp  # noqa: E402
+import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal  # noqa: E402
 from PySide6.QtGui import QColor, QEnterEvent, QImage, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
@@ -1982,8 +1983,18 @@ def main() -> None:
     check("Ajustes do painel tem a linha Câmera com a câmera em uso",
           any(row.text == "Câmera" and row.value.startswith("Câmera do") for row in panel_menu.rows))
     panel_menu.close()
-    window.set_camera(0)
+    camera_menu = window._show_camera_menu()
+    pump(0.1)
+    check("a lista de câmeras do painel marca a câmera em uso",
+          [row.text for row in camera_menu.rows] == ["Câmera da mesa", "Câmera do notebook"]
+          and [row.selected for row in camera_menu.rows] == [False, True])
+    camera_menu.rows[0].clicked.emit()
     pump(0.3)
+    check("clicar numa câmera da lista do painel troca a câmera e grava a escolha",
+          switched == [1, 0] and window.settings.camera_index == 0 and saved_settings().camera_index == 0
+          and not shiboken6.isValid(camera_menu), str(switched))
+    told = window.mic_hint.full() + " " + window.balloon.text()
+    check("o mascote avisa a câmera nova", "Câmera dos gestos: Câmera da mesa" in told, told)
     if real_switch is not None:
         window.camera.switch = real_switch
     choose("four")
