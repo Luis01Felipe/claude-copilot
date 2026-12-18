@@ -25,7 +25,7 @@ os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca 
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import __version__, attachments, history, ipc, talk, ui, updater  # noqa: E402
+from claude_gesture_mcp import __version__, attachments, history, ipc, mcpservers, talk, ui, updater  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
@@ -429,6 +429,113 @@ def test_name() -> None:
     check("a IA recebe o nome dado pelo usuário", "“Eric Jr”" in context and "Atenda por ele" in context, context)
     check("sem nome, nada entra no contexto", "nome" not in base.mascot_context({}).lower())
     check("o nome tem um valor padrão no config", Settings().mascot_name == "")
+
+
+def test_look() -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from claude_gesture_mcp import look, mascot
+    from claude_gesture_mcp.look import Look
+
+    check("a aparência padrão é o coral de olhos redondos, sem acessório",
+          Look() == Look("coral", "redondos", "") and Look.of("", "", "") == Look())
+    check("nomes da tela e sem acento são aceitos", Look.of("Lilás", "OVAIS", "Óculos") == Look("lilas", "ovais", "oculos"))
+    check("valor desconhecido volta ao padrão", Look.of("roxo-neon", "estrelas", "chapéu") == Look())
+    check("uma cor livre #RRGGBB é aceita", Look.of("#4f8bd0").color == "#4F8BD0"
+          and Look.of("#12345").color == "coral")
+    check("o padrão grava vazio no config, como o nome",
+          Look().config() == {"mascot_color": "", "mascot_eyes": "", "mascot_accessory": ""})
+    check("a aparência escolhida grava as três chaves",
+          Look("azul", "grandes", "bone").config()
+          == {"mascot_color": "azul", "mascot_eyes": "grandes", "mascot_accessory": "bone"})
+    check("todo tema usa cor, olhos e acessório que existem",
+          all(c in look.COLORS and e in look.EYES and a in look.ACCESSORIES for _n, c, e, a in look.THEMES.values()))
+    check("cada tema se reconhece e o padrão é o Clássico",
+          all(Look.theme_look(key).theme() == key for key in look.THEMES) and Look().theme() == "classico")
+    check("a linha do menu mostra o tema ou, fora dele, a cor",
+          Look.theme_look("dj").summary() == "DJ" and Look("azul").summary() == "Azul"
+          and Look("#ABCDEF").summary() == "#ABCDEF")
+    said = Look("azul", "ovais", "oculos").describe()
+    check("a IA recebe a aparência numa frase curta", said == "corpo azul, olhos ovais, de óculos, tema Estudioso",
+          said)
+
+    # ---- pedidos por voz
+    base_look = Look()
+    asks = {
+        "fica azul": Look("azul"), "Fica roxo!": Look("lilas"), "ok, vira verde": Look("verde"),
+        "muda sua cor pra mostarda": Look("mostarda"), "pinta de cinza": Look("grafite"),
+        "põe óculos": Look(accessory="oculos"), "coloca o boné": Look(accessory="bone"),
+        "bota uma gravata borboleta": Look(accessory="gravata"), "fica de fone": Look(accessory="fone"),
+        "olhos grandes": Look(eyes="grandes"), "faz os olhos pontinhos": Look(eyes="pontinhos"),
+        "usa o tema DJ": Look.theme_look("dj"), "tema formal.": Look.theme_look("formal"),
+    }
+    wrong = {text: look.request(text, base_look) for text, want in asks.items() if look.request(text, base_look) != want}
+    check("pedidos curtos mudam a parte certa da aparência", not wrong, str(wrong))
+    check("“tira o fone” tira o acessório que está em uso",
+          look.request("tira o fone", Look(accessory="fone")) == Look()
+          and look.request("tira o acessório", Look(accessory="bone")) == Look())
+    check("tirar o que não está usando não muda nada",
+          look.request("tira os óculos", Look(accessory="bone")) == Look(accessory="bone"))
+    check("frases sobre outra coisa não mudam a aparência",
+          all(look.request(text, base_look) is None for text in (
+              "fica azul o botão do site", "põe o arquivo na pasta", "como fica o azul do logo?", "que horas são",
+              "coloca o fone no volume máximo e toca uma música", "olhos", "")))
+
+    # ---- contraste do rosto com qualquer cor
+    check("contraste WCAG: preto e branco dão 21", round(look.contrast("#FFFFFF", "#000000")) == 21)
+    check("corpo com contraste suficiente não ganha contorno no rosto",
+          all(Look(key).face_edge() == "" for key in ("coral", "azul", "verde", "lilas", "grafite"))
+          and Look("#101010").face_edge() == "")
+    edges = {color: Look(color).face_edge() for color in ("mostarda", "#FFFFFF", "#FFF6EC", "#F5E663", "#BDF5D0")}
+    check("corpo claro ganha um contorno que lê bem contra o rosto",
+          all(edge and look.contrast(edge, look.FACE) >= look.EDGE_MIN for edge in edges.values()), str(edges))
+
+    # ---- desenho (numa imagem, sem janela)
+    def paint(draw) -> QImage:
+        image = QImage(120, 120, QImage.Format.Format_ARGB32)
+        image.fill(QColor(mascot.FACE))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        draw(painter)
+        painter.end()
+        return image
+
+    def ink(image: QImage, x: int, y: int) -> bool:
+        return image.pixelColor(x, y).lightness() < 90
+
+    round_eyes = paint(lambda p: mascot.draw_eyes(p, 1.0, "idle", "redondos"))
+    dots = paint(lambda p: mascot.draw_eyes(p, 1.0, "idle", "pontinhos"))
+    tall = paint(lambda p: mascot.draw_eyes(p, 1.0, "idle", "ovais"))
+    big = paint(lambda p: mascot.draw_eyes(p, 1.0, "idle", "grandes"))
+    check("olhos redondos têm 6 de raio; pontinhos são menores", ink(round_eyes, 50, 62) and not ink(dots, 50, 63))
+    check("olhos ovais são estreitos e altos", not ink(tall, 50, 62) and ink(tall, 45, 68) and not ink(round_eyes, 45, 69))
+    check("olhos grandes passam dos redondos", ink(big, 45, 69) and ink(big, 51, 62))
+    happy = [paint(lambda p, s=s: mascot.draw_eyes(p, 1.0, "happy", s)) for s in look.EYES]
+    check("as expressões (feliz, dormindo, erro) são iguais em todos os estilos",
+          all(image == happy[0] for image in happy[1:]))
+    plain = paint(lambda p: mascot.draw_accessory(p, ""))
+    glasses = paint(lambda p: mascot.draw_accessory(p, "oculos"))
+    cap = paint(lambda p: mascot.draw_accessory(p, "bone"))
+    bow = paint(lambda p: mascot.draw_accessory(p, "gravata"))
+    phones = paint(lambda p: mascot.draw_accessory(p, "fone"))
+    check("sem acessório nada é desenhado", not ink(plain, 58, 60))
+    check("os óculos têm a ponte entre os olhos", ink(glasses, 58, 60))
+    check("o boné fica no alto da cabeça, a gravata abaixo do rosto e o fone dos lados",
+          ink(cap, 58, 24) and ink(bow, 50, 92) and ink(phones, 12, 66) and ink(phones, 104, 66))
+
+    # ---- config e contexto
+    defaults = Settings()
+    check("a aparência tem valores padrão vazios no config",
+          (defaults.mascot_color, defaults.mascot_eyes, defaults.mascot_accessory) == ("", "", ""))
+    save_settings({"mascot_color": "verde", "mascot_eyes": "ovais", "mascot_accessory": "fone"})
+    check("a aparência gravada volta ao abrir", Look.from_settings(load_settings()) == Look("verde", "ovais", "fone"))
+    save_settings({"mascot_color": "", "mascot_eyes": "", "mascot_accessory": ""})
+    context = base.mascot_context({"look": Look("azul").describe()})
+    check("a IA recebe a aparência e como o usuário a muda", "Sua aparência na tela: corpo azul" in context
+          and "Ajustes > Aparência" in context, context)
+    check("sem aparência, nada entra no contexto", "aparência" not in base.mascot_context({}).lower())
 
 
 def test_yes_no() -> None:
@@ -1411,6 +1518,27 @@ def test_recorder_talk() -> None:
     check("com a interrupção desligada, o microfone fica fechado enquanto o mascote fala",
           outcome == "listen" and left is None and opened == [] and events == [], f"{outcome} {len(opened)}")
 
+    # O mascote para de falar no meio da resposta (pensando, usando ferramentas): o microfone fecha logo,
+    # em vez de ficar aberto até a resposta acabar.
+    closed_while_pending: list = []
+
+    def quiet_midway(stream, _events) -> str:
+        if stream.reads < 10:
+            return "playing"
+        if stream.closed:
+            closed_while_pending.append(True)
+            return "done"
+        return "pending"
+
+    real_idle, stt.Recorder.GUARD_IDLE = stt.Recorder.GUARD_IDLE, 0.1
+    try:
+        outcome, left, heard, events, opened = guard([0.0005] * 4000, quiet_midway)
+    finally:
+        stt.Recorder.GUARD_IDLE = real_idle
+    check("com o mascote calado no meio da resposta, a vigia fecha o microfone",
+          outcome == "listen" and left is None and len(opened) == 1 and closed_while_pending == [True],
+          f"{outcome} aberto={len(opened)} fechado={closed_while_pending}")
+
     # ---- a gravação inteira: vigia, ouve, transcreve
     class Heard:
         def __init__(self) -> None:
@@ -1594,10 +1722,80 @@ def test_speaker_pause() -> None:
     check("depois disso a voz segue funcionando", time.monotonic() - began < 15)
 
 
+def test_mcp_servers() -> None:
+    """Aba MCPs: o que se pode colar, as mensagens de erro, a máscara dos segredos e o arquivo do mascote."""
+    parse = mcpservers.parse_pasted
+    full = parse('{"mcpServers": {"fs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/x"]}}}')
+    check("aceita {\"mcpServers\": {...}}", full == {"fs": {"type": "stdio", "command": "npx", "args": [
+        "-y", "@modelcontextprotocol/server-filesystem", "C:/x"], "env": {}}}, str(full))
+    check("aceita um servidor solto com nome", list(parse('{"meu server": {"command": "uvx", "args": ["duckdb-mcp"]}}')) == ["meu-server"])
+    bare = parse('{"command": "npx", "args": ["-y", "@upstash/context7-mcp@latest"]}')
+    check("servidor sem nome ganha o nome do pacote", list(bare) == ["context7"], str(list(bare)))
+    added = parse("""claude mcp add-json -s user github '{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer abc"}}'""")
+    check("aceita o comando claude mcp add-json", added == {"github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/",
+                                                                       "headers": {"Authorization": "Bearer abc"}}}, str(added))
+    check("aceita o formato do VS Code", list(parse('{"servers": {"a": {"command": "a.exe"}}}')) == ["a"])
+    check("aceita só \"nome\": {...}, sem as chaves de fora", list(parse('"b": {"command": "b.exe"},')) == ["b"])
+    check("url terminada em /sse usa SSE", parse('{"s": {"url": "http://localhost:9/sse"}}')["s"]["type"] == "sse")
+    check("url sem tipo usa HTTP (como no LM Studio)", parse('{"h": {"url": "https://mcp.exemplo.com/mcp"}}')["h"]["type"] == "http")
+
+    def error(text: str) -> str:
+        try:
+            parse(text)
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    check("campo vazio pede para colar", error("  ") == "Cole a configuração do servidor no campo.")
+    check("JSON quebrado diz o que falta e onde", "falta uma vírgula" in error('{"a": {"command": "x" "args": []}}')
+          and "linha 1" in error('{"a": {"command": "x" "args": []}}'), error('{"a": {"command": "x" "args": []}}'))
+    check("sem command nem url, explica", "falta \"command\"" in error('{"a": {"args": []}}'), error('{"a": {"args": []}}'))
+    check("args que não é lista, explica", "precisa ser uma lista" in error('{"a": {"command": "x", "args": "y"}}'))
+    check("nome do servidor do mascote é recusado", "próprio mascote" in error('{"claude-gesture": {"command": "x"}}'))
+    check("url sem http é recusada", "http://" in error('{"a": {"url": "ftp://x"}}'))
+    check("barra invertida sozinha ganha dica de caminho", "barra invertida" in error('{"a": {"command": "C:\\x"}}'.replace("\\\\", "\\")))
+
+    entry = {"type": "stdio", "command": "npx", "args": ["-y", "pkg", "--api-key", "sk-live-123", "--token=abc", "ghp_1234567890abcdefghijklmnop"],
+             "env": {"API_KEY": "chave-muito-secreta"}}
+    line = mcpservers.command_line(entry)
+    check("o comando mostra o programa e esconde os segredos dos argumentos",
+          line == "npx -y pkg --api-key ••• --token=••• •••", line)
+    check("as variáveis aparecem só pelo nome", mcpservers.secrets_line(entry) == "Variáveis: API_KEY=•••")
+    remote = {"type": "http", "url": "https://u:senha@mcp.exemplo.com/mcp?api_key=xyz&modo=1", "headers": {"Authorization": "Bearer tok-987654321"}}
+    shown = mcpservers.command_line(remote)
+    check("o endereço esconde senha e valores da query", shown == "HTTP https://•••@mcp.exemplo.com/mcp?api_key=•••&modo=•••", shown)
+    check("cabeçalhos aparecem só pelo nome", mcpservers.secrets_line(remote) == "Cabeçalhos: Authorization: •••")
+    scrubbed = mcpservers.scrub("falhou com chave-muito-secreta e tok-987654321 em https://u:senha@mcp.exemplo.com/mcp?api_key=xyz",
+                                {**entry, **remote})
+    check("mensagens de erro saem sem os valores", "secreta" not in scrubbed and "987654321" not in scrubbed
+          and "xyz" not in scrubbed and "senha" not in scrubbed, scrubbed)
+
+    own = os.path.join(TMP, "mcp-own", "mcp.json")
+    settings = Settings(mcp_config=own)
+    real_files = mcpservers.external_files
+    other = os.path.join(TMP, "lmstudio-mcp.json")
+    Path(other).write_text(json.dumps({"mcpServers": {"web": {"url": "https://mcp.exemplo.com/mcp"}}}), encoding="utf-8")
+    mcpservers.external_files = lambda: [(mcpservers.LMSTUDIO, "LM Studio", other)]
+    try:
+        path = mcpservers.add_servers(settings, parse('{"fs": {"command": "npx", "args": ["-y", "fs"], "env": {"K": "v"}}}'))
+        stored = json.loads(Path(own).read_text(encoding="utf-8"))
+        check("colar grava no arquivo do mascote, no formato do app do Claude",
+              path == own and stored == {"mcpServers": {"fs": {"command": "npx", "args": ["-y", "fs"], "env": {"K": "v"}}}}, str(stored))
+        check("o colado fica ligado no config.json", load_settings().mcp_enabled.get("fs") == "on")
+        names = {server.name: mcpservers.is_enabled(settings, server) for server in mcpservers.discover(settings)}
+        check("os dos outros programas vêm desligados", names == {"fs": True, "web": False}, str(names))
+        check("o servidor de fora não é removido daqui", mcpservers.remove_server(settings, "web") is False)
+        check("remover tira do arquivo e do config.json", mcpservers.remove_server(settings, "fs")
+              and json.loads(Path(own).read_text(encoding="utf-8"))["mcpServers"] == {}
+              and "fs" not in load_settings().mcp_enabled)
+    finally:
+        mcpservers.external_files = real_files
+
+
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_yes_no, test_memory,
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_memory,
                  test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
-                 test_talk, test_recorder_talk, test_speaker_pause):
+                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

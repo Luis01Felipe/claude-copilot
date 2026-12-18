@@ -30,6 +30,7 @@ Projeto independente, sem vínculo com a Anthropic.
 | :--- | :--- |
 | **Chat no canto da tela** | Texto, respostas ao vivo, histórico de conversas que a IA retoma com a memória. As respostas aparecem formatadas: títulos, listas, tabelas, tarefas, citações e blocos de código com a linguagem e o botão **Copiar**. Cada resposta terminada ganha um **Copiar** próprio. |
 | **Nome do mascote** | Dê um nome ao seu mascote em **Ajustes > Nome**, na tela vazia ou dizendo "vou te chamar de Eric Jr". O nome aparece no painel, no campo de texto e nos pedidos, e a IA passa a atender por ele. Pelo menu de gestos, **Ajustes > Nome** abre o ditado. |
+| **Aparência do mascote** | Em **Ajustes > Aparência**, escolha a cor do corpo (coral, azul, verde, lilás, mostarda ou grafite), os olhos (redondos, grandes, ovais ou pontinhos) e um acessório (óculos, boné, fone ou gravata). Os temas prontos combinam os três: Clássico, Estudioso, Esportivo, DJ e Formal. A prévia mostra cada escolha na hora. Pelo menu de gestos, **Ajustes > Aparência** escolhe com os dedos. Dá para pedir também: "fica azul", "põe óculos", "tira o boné", "olhos grandes", "tema DJ". A aparência vale no rosto dos avisos e no ícone da janela. A luz do peito não muda: ela mostra o estado dos gestos. A aparência fica no `config.json` (`mascot_color`, `mascot_eyes`, `mascot_accessory`), e `mascot_color` aceita também uma cor `#RRGGBB`. |
 | **Avisos legíveis** | Quando algo falha, o painel mostra um aviso em português no lugar do erro técnico: o que houve, o que fazer e um botão que resolve, como **Tentar de novo**, **Entrar de novo** ou **Compactar**. O erro original fica em **Ver detalhes**. Pelo menu de gestos, a primeira opção depois de uma falha é **Tentar de novo**. |
 | **IA, modelo e inteligência** | O botão do modelo, no campo de texto, lista os modelos que a sua conta ou a sua máquina têm. As linhas **Inteligência**, **Permissões** e **IA**, no fim da lista, trocam o nível de inteligência, o modo de permissões e a IA. |
 | **Skills** | A IA usa uma skill sozinha quando a mensagem bate com a descrição dela, inclusive frases combinadas. Digite `/` no campo de texto para ver as skills e os comandos da IA em uso. No Claude, a lista traz os comandos do Claude Code que funcionam sem terminal, como `/compact`, `/context`, `/goal` e `/recap`. As setas escolhem e o Enter confirma. A mesma lista abre em **+ > Skills**. Escolha uma e complete o pedido. |
@@ -66,7 +67,7 @@ O mascote procura as IAs instaladas e mostra só as que encontra. A lista de mod
 Com o Ollama e o LM Studio, o mascote acrescenta o que falta ao modelo local:
 
 - **Ferramentas.** PowerShell, leitura e edição de arquivos, busca e as ferramentas de tela, mouse e teclado deste projeto.
-- **MCPs.** Liste outros servidores em `mcp.json`, na pasta do projeto, no formato `{"mcpServers": {"nome": {"command": "...", "args": []}}}`.
+- **MCPs.** Os servidores MCP que você já usa no Claude Code, no app do Claude e no LM Studio aparecem na aba **MCPs** (em **Ajustes > MCPs dos modelos locais**), desligados até você ligar. Para um servidor novo, cole o JSON dele na aba: vale `{"mcpServers": {...}}`, `{"nome": {...}}` ou o comando `claude mcp add-json`. Servidores por programa local (`command`) e por endereço (`url`, HTTP ou SSE) funcionam. Pelo menu de gestos, **Ajustes > MCPs dos modelos locais** liga e desliga cada um com os dedos.
 - **Skills.** Pastas com `SKILL.md` em `skills/`, `~/.claude/skills`, `~/.codex/skills` e `~/.agents/skills`.
 - **Contexto.** O começo da conversa vira um resumo quando o contexto enche. O comando `/compact` faz isso na hora.
 - **Subagentes.** O modelo delega uma tarefa a um subagente, que devolve só o relatório.
@@ -134,6 +135,7 @@ Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. 
 - **O que sai da máquina.** Capturas de tela, fotos da webcam pedidas pelo Claude, arquivos lidos, saídas de comandos, marcações e texto selecionado entram na conversa e são enviados ao serviço da IA em uso (Anthropic no Claude, OpenAI no Codex). Com o Ollama e o LM Studio, a conversa fica na sua máquina. Não deixe na tela dados que você não pode compartilhar. Siga a política de segurança da informação da sua empresa.
 - **O que fica na máquina.** O vídeo da câmera e o áudio do microfone são processados localmente (MediaPipe e Whisper) e não são gravados. As conversas do mascote ficam em `logs/chats`, a memória das conversas com modelos locais em `logs/local_sessions` e os fatos que a IA guardou em `logs/memoria.md`, sem criptografia.
 - **Navegador.** Com o navegador do Chrome ligado, a IA vê as páginas abertas no seu Chrome, inclusive as com login. O que ela lê entra na conversa.
+- **Servidores MCP.** Um servidor MCP é um programa que roda no seu computador, com o seu usuário. Ligue só os que você conhece. Antes de ativar um servidor colado, a aba **MCPs** mostra o comando que ele vai rodar. Valores de `env`, cabeçalhos e chaves no endereço aparecem mascarados (`•••`) na tela e nos avisos, mas ficam gravados como texto no `mcp.json` do mascote. Um servidor com endereço na internet recebe o que a IA mandar para ele.
 - **Aprovação.** Comandos que alteram algo, edições de arquivo, cliques e digitação pedem a sua aprovação. Leia o pedido antes de permitir.
 - **Modo automático.** Vem desligado. Ligado, a IA age sem pedir aprovação a cada passo. Use quando confiar na tarefa, e pause com `Ctrl+Alt+F12` se algo sair do esperado.
 - **Contexto.** Cada mensagem leva o monitor em que o mascote está e o título da janela que você estava usando.
@@ -174,6 +176,8 @@ Inclui as suítes que movem o mouse e digitam numa janela de teste. Essas rodam 
 src/claude_gesture_mcp/
   server.py         ferramentas MCP e instruções para o Claude
   companion.py      janela do mascote (dona da câmera e dos gestos enquanto aberta)
+  mcppage.py        aba MCPs do painel: servidores dos modelos locais, colar JSON, ligar e desligar
+  mcpservers.py     onde estão os servidores MCP, quais estão ligados, formato colado e máscara dos segredos
   chat.py           chat do mascote: escolhe a IA, o modelo e a inteligência, e cuida das aprovações
   providers/        uma IA por arquivo: claude.py, codex.py e local.py (Ollama e LM Studio)
                     localtools.py, skills.py e mcpclient.py dão ferramentas, skills e MCPs aos modelos locais
@@ -188,6 +192,8 @@ src/claude_gesture_mcp/
   errors.py         avisos de problema: traduz o erro da IA em título, frase e ações (lógica pura)
   memory.py         memória do mascote: fatos guardados pela IA em logs/memoria.md
   mascot.py, ui.py  desenho do mascote, tema e ícones
+  look.py           aparência do mascote: cores, olhos, acessórios, temas e pedidos por voz (lógica pura)
+  appearance.py     Ajustes > Aparência: a prévia ao vivo e as escolhas
   shortcuts.py      atalhos do Windows: menu Iniciar, área de trabalho e abrir com o Windows
   gesture_logic.py  gestos do copiloto: moldura, passar a mão e poses (lógica pura)
   gestures.py       câmera -> MediaPipe -> lógica -> eventos para o mascote

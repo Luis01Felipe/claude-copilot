@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,12 +27,12 @@ with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as _fh:
 
 import mediapipe as mp  # noqa: E402
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QEnterEvent, QImage, QTextCursor  # noqa: E402
+from PySide6.QtGui import QColor, QEnterEvent, QImage, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from claude_gesture_mcp import companion as companion_module  # noqa: E402
-from claude_gesture_mcp import ipc, shortcuts, stt  # noqa: E402
+from claude_gesture_mcp import ipc, mcpservers, shortcuts, stt, ui  # noqa: E402
 from claude_gesture_mcp.chat import describe  # noqa: E402
 from claude_gesture_mcp.companion import ClaudeText, ClickFrame, Companion  # noqa: E402
 from claude_gesture_mcp.config import Settings  # noqa: E402
@@ -273,6 +274,101 @@ def main() -> None:
     pump(0.2)
     check("clique de novo expande", window.panel.isVisible() and window.height() > small.height())
     check("canto inferior direito não se move ao expandir", window.frameGeometry().bottomRight() == anchor)
+
+    check("o mascote não chama o teclado virtual nem a barrinha de digitação por voz do Windows",
+          QApplication.testAttribute(Qt.ApplicationAttribute.AA_DisableNativeVirtualKeyboard))
+
+    # ---- o quadro de passagem ao abrir o painel: o mascote sobre fundo transparente, nunca num quadrado
+    snap = companion_module._snapshot(window.mascot)
+    last = (snap.width() - 1, snap.height() - 1)
+    check("o retrato do mascote tem os cantos transparentes",
+          all(snap.pixelColor(x, y).alpha() == 0 for x, y in ((0, 0), (last[0], 0), (0, last[1]), last))
+          and any(snap.pixelColor(x, snap.height() // 2).alpha() == 255 for x in range(snap.width())),
+          str(snap.pixelColor(0, 0).name(QColor.NameFormat.HexArgb)))
+    frames: list = []
+    real_present = companion_module._present
+
+    def keep_frame(hwnd, image, x, y):
+        frames.append(image.copy())
+        return real_present(hwnd, image, x, y)
+
+    companion_module._present = keep_frame
+    try:
+        window.mascot.clicked.emit()
+        pump(0.2)
+        window.mascot.clicked.emit()
+        pump(0.2)
+    finally:
+        companion_module._present = real_present
+    spot, ratio = window._mascot_spot, window.devicePixelRatioF()
+    opening = frames[-1] if frames else None
+    if opening is not None and spot is not None:
+        left = opening.width() - round(spot.x() * ratio)
+        top = opening.height() - round(spot.y() * ratio)
+        check("ao abrir o painel, o quadro de passagem não pinta fundo em volta do mascote",
+              opening.pixelColor(left + 1, top + 1).alpha() == 0 and opening.pixelColor(0, 0).alpha() == 0,
+              opening.pixelColor(left + 1, top + 1).name(QColor.NameFormat.HexArgb))
+    else:
+        check("ao abrir o painel, a troca de quadro passa pelo retrato transparente", False, f"{len(frames)} quadros")
+
+    # ---- cabeçalho: título e linha de estado, em várias escalas
+    real_state, real_snapshot = window.state, window.engine.snapshot_state
+
+    def gestures_on():
+        state = dict(real_snapshot())
+        state.update(running=True, show_preview=False, pose="open", status="Gestos ligados", error=None,
+                     fingers=None, color="green")
+        return state
+
+    old_title, old_name = window.chat_data.get("title") or "", window.settings.mascot_name
+    long_title = "Ação: índice da planilha de medições do bloco C, com fórmulas e gráficos"
+    for scale in (min(companion_module.SCALES), 1.0, max(companion_module.SCALES)):
+        window.set_scale(scale)
+        pump(0.2)
+        window.settings.mascot_name = "Ícaro Gesto da Silva Júnior"[:24]
+        window._refresh()
+        pump(0.05)
+        alone = (window.header.height(), window.title.geometry())
+        heights = {"só o título": alone[0]}
+        for name, change in (("gestos ligados", lambda: setattr(window.engine, "snapshot_state", gestures_on)),
+                             ("IA pausada", lambda: setattr(window, "state", types.SimpleNamespace(paused=True)))):
+            change()
+            window._refresh()
+            pump(0.05)
+            heights[name] = window.header.height()
+            title, status = window.title.geometry(), window.status.geometry()
+            check(f"{scale}: com {name}, título e estado não se sobrepõem e cabem no cabeçalho",
+                  window.status.isVisible() and status.top() >= title.bottom() + 1
+                  and window.titles.height() <= window.header.height()
+                  and title.height() + status.height() <= window.titles.height(), f"{title} {status}")
+            window.engine.snapshot_state, window.state = real_snapshot, real_state
+        window._refresh()
+        pump(0.05)
+        check(f"{scale}: a linha de estado aparecer ou sumir não muda a altura do cabeçalho",
+              len(set(heights.values())) == 1 and window.header.height() == alone[0], str(heights))
+        metrics = window.title.fontMetrics()
+        top, bottom = companion_module.ink_margins(metrics)
+        margins = window.title.contentsMargins()
+        check(f"{scale}: acentos e pernas das letras do título não são cortados",
+              (margins.top(), margins.bottom()) == (top, bottom)
+              and window.title.height() >= metrics.height() + top + bottom
+              and window.title.height() >= metrics.tightBoundingRect(companion_module.INK_SAMPLE).height(),
+              f"altura {window.title.height()}, tinta {metrics.tightBoundingRect(companion_module.INK_SAMPLE)}")
+        check(f"{scale}: o nome de 24 letras cabe inteiro", window.title.text() == window.title.full(),
+              window.title.text())
+        window.chat_data["title"] = long_title
+        window._refresh()
+        pump(0.05)
+        check(f"{scale}: o título longo termina em reticências e a dica mostra ele inteiro",
+              window.title.text().endswith("…") and window.title.toolTip() == long_title
+              and metrics.horizontalAdvance(window.title.text()) <= window.title.contentsRect().width(),
+              window.title.text())
+        window.chat_data["title"] = old_title
+    window.settings.mascot_name = old_name  # antes de voltar a escala: a montagem nova já sai com o nome certo
+    window.set_scale(1.0)
+    pump(0.2)
+    window._refresh()
+    shot("0a-cabecalho")
 
     check("conversa vazia mostra a tela de boas-vindas", window._empty is not None and window._empty.isVisible())
     check("enviar fica desligado sem texto", not window.btn_send.isEnabled())
@@ -723,6 +819,77 @@ def main() -> None:
           window.settings.mascot_name == "Tobias" and not window._name_dictation and chat.sent[-1] != "Tobias")
     window.set_name("")
     check("nome vazio volta ao padrão", window.mascot_name() == "Gesto" and window.settings.mascot_name == "")
+
+    # ------------------------------------------------------------- aparência
+    from claude_gesture_mcp import errors, mascot as mascot_module
+    from claude_gesture_mcp.appearance import LookPicker
+    from claude_gesture_mcp.look import Look
+
+    def pixel_of(widget, x: float, y: float) -> QColor:
+        """A cor do mascote num ponto do desenho (coordenadas sem escala)."""
+        widget._timer.stop()
+        image = widget.grab().toImage()
+        ratio = image.devicePixelRatio()
+        return image.pixelColor(round(x * widget.scale * ratio), round(y * widget.scale * ratio))
+
+    check("sem escolha, o mascote é o coral clássico", window.look == Look() and window.mascot.look == Look())
+    row = next(r for r in window._settings_menu().rows if r.text == "Aparência")
+    check("Ajustes tem a linha Aparência, com o tema atual", row.value == "Clássico", row.value)
+    window._show_look_menu()
+    pump(0.15)
+    picker = window._look_menu.findChild(LookPicker)
+    check("Ajustes > Aparência abre a prévia do mascote e as escolhas",
+          picker is not None and picker.preview.look == Look() and len(picker.swatches) == 6
+          and picker.buttons["theme"]["classico"].property("current") == "true")
+    picker.buttons["theme"]["dj"].click()
+    pump(0.1)
+    check("escolher um tema troca a prévia e o mascote na hora, e o menu continua aberto",
+          picker.preview.look == Look.theme_look("dj") and window.mascot.look == Look.theme_look("dj")
+          and window._look_menu.isVisible() and picker.buttons["theme"]["dj"].property("current") == "true")
+    check("a aparência fica gravada no config.json", Look.from_settings(load_settings()) == Look.theme_look("dj"))
+    picker.swatches["azul"].click()
+    picker.buttons["eyes"]["grandes"].click()
+    picker.buttons["accessory"]["oculos"].click()
+    pump(0.1)
+    chosen = Look("azul", "grandes", "oculos")
+    check("cor, olhos e acessório mudam só a sua parte; fora de um tema, nenhum tema fica marcado",
+          window.look == chosen and not any(b.property("current") == "true" for b in picker.buttons["theme"].values())
+          and picker.swatches["azul"].current, str(window.look))
+    shot("10-aparencia", window._look_menu)
+    window._look_menu.close()
+    body = pixel_of(window.mascot, 58, 32)
+    check("o corpo do mascote fica azul", body.blue() > body.red() + 40, body.name())
+    check("o rosto dos avisos e o ícone usam a aparência escolhida", mascot_module.current_look() == chosen
+          and not QApplication.windowIcon().isNull())
+    window._problem(errors.Problem("network", "Sem internet", "A rede caiu.", [], "oops"))
+    pump(0.1)
+    card = window.view.findChildren(companion_module.ProblemCard)[-1]
+    face = card.face.pixmap().toImage()
+    edge = face.pixelColor(round(face.width() * 0.5), round(face.height() * 0.3))
+    check("o cartão de problema mostra o mascote azul", edge.blue() > edge.red() + 40, edge.name())
+    check("a IA sabe a aparência atual", "Sua aparência na tela: corpo azul, olhos grandes, de óculos"
+          in window._context(), window._context())
+    window.input.setPlainText("fica verde")
+    window._send()
+    pump(0.1)
+    check("dizer “fica verde” muda a cor já, e a frase segue para a IA responder",
+          window.look == Look("verde", "grandes", "oculos") and chat.sent[-1] == "fica verde", str(window.look))
+    chat.finish("Pronto, fiquei verde.")
+    window.input.setPlainText("tira os óculos")
+    window._send()
+    chat.finish("Tirei.")
+    window.input.setPlainText("coloca o fone e me diz as horas")
+    window._send()
+    chat.finish("São 10h.")
+    pump(0.1)
+    check("“tira os óculos” tira; frase longa sobre outra coisa não muda nada",
+          window.look == Look("verde", "grandes", ""), str(window.look))
+    window.set_look(Look("#FFFFFF"))
+    border = min(pixel_of(window.mascot, 25.5 + step * 0.25, 63).lightness() for step in range(13))
+    check("com um corpo branco, o rosto ganha contorno para não sumir", border < 200, str(border))
+    window.set_look(Look())
+    check("o Clássico volta ao padrão e grava vazio", window.look == Look()
+          and (load_settings().mascot_color, load_settings().mascot_accessory) == ("", ""))
 
     # ------------------------------------------------- abre como estava ao fechar
     window._set_panel(False)
@@ -1731,8 +1898,40 @@ def main() -> None:
     check("a atualização, os comandos e desligar os gestos ficam no fim dos ajustes",
           labels()[:3] == ["Atualização", "Comandos e atalhos", "Desligar os gestos"], str(labels()))
     choose("four")
-    check("navegador, nome e fechar o mascote são as últimas opções dos ajustes",
-          labels()[:3] == ["Navegador do Chrome", "Nome", "Fechar o mascote"], str(labels()))
+    check("navegador, nome e aparência vêm depois",
+          labels()[:3] == ["Navegador do Chrome", "Nome", "Aparência"], str(labels()))
+    choose("three")
+    check("Aparência pelos dedos mostra tema, cor, olhos e acessório, com o valor atual",
+          labels() == ["Tema", "Cor do corpo", "Olhos", "Acessório"] and window._gmenu.rows[1].value.text() == "Clássico",
+          str(labels()))
+    choose("pointing")
+    check("a lista de temas marca o atual", labels() == ["Clássico", "Estudioso", "Esportivo", "Mais opções"]
+          and window._gmenu.rows[1].value.text() == "Atual", str(labels()))
+    choose("three")
+    check("três dedos vestem o tema Esportivo e o menu fica aberto, já marcando o novo",
+          window.look == Look.theme_look("esportivo") and window._gmenu is not None
+          and window._gmenu.rows[3].value.text() == "Atual", str(window.look))
+    choose("thumbs_down")
+    check("voltando, a Aparência mostra o tema novo", window._gmenu.rows[1].value.text() == "Esportivo")
+    choose("victory")
+    check("a lista de cores vem em partes de três", labels() == ["Coral", "Azul", "Verde", "Mais opções"], str(labels()))
+    choose("four")
+    choose("pointing")
+    check("um dedo na segunda parte pinta de lilás, sem trocar olhos nem acessório",
+          window.look == Look("lilas", "grandes", "bone"), str(window.look))
+    if shots:
+        window._gmenu.grab().save(str(shots / "8c-menu-aparencia.png"))
+    choose("thumbs_down")
+    choose("four")
+    check("Acessório lista Nenhum primeiro", labels()[:3] == ["Nenhum", "Óculos", "Boné"], str(labels()))
+    choose("pointing")
+    check("Nenhum tira o boné", window.look == Look("lilas", "grandes", ""), str(window.look))
+    window.set_look(Look())
+    window.close_gesture_menu()
+    reopen("four", "four", "pointing", "four", "four", "four")
+    choose("four")
+    check("fechar o mascote fica na última parte dos ajustes", labels() == ["Fechar o mascote", "Mais opções"],
+          str(labels()))
     choose("four")
     choose("four")
     choose("four")
@@ -2477,6 +2676,116 @@ def main() -> None:
     del window.recorder.start
     window.speaker = real_speaker
     window._set_voice(voice_before)
+
+    # ---- aba MCPs: os servidores dos modelos locais, colar JSON, ligar e desligar, e o caminho pelos dedos
+    own_mcp = os.path.join(TMP, "mcp-mascote.json")
+    with open(own_mcp, "w", encoding="utf-8") as fh:
+        json.dump({"mcpServers": {"planilhas": {"command": "uvx", "args": ["planilhas-mcp"],
+                                                "env": {"PLANILHA_TOKEN": "segredo-da-planilha-9"}}}}, fh)
+    studio_mcp = os.path.join(TMP, "lmstudio-mcp.json")
+    with open(studio_mcp, "w", encoding="utf-8") as fh:
+        json.dump({"mcpServers": {"busca": {"url": "https://mcp.busca.exemplo/mcp?key=chave-da-busca-1"}}}, fh)
+    real_files = mcpservers.external_files
+    mcpservers.external_files = lambda: [(mcpservers.LMSTUDIO, "LM Studio", studio_mcp)]
+    settings.mcp_config, settings.mcp_enabled = own_mcp, {}
+    chat.provider = "ollama"
+    page = window.mcp_page
+    window.show_mcps()
+    pump(0.1)
+    check("a aba MCPs abre no painel e lista os servidores encontrados",
+          window.pages.currentIndex() == companion_module.PAGE_MCP and list(page.rows) == ["planilhas", "busca"],
+          str(list(page.rows)))
+    meta = {name: row[1].text() for name, row in page.rows.items()}
+    check("cada servidor diz de onde veio e se está ligado",
+          meta["planilhas"] == "Mascote  ·  Ligado" and meta["busca"] == "LM Studio  ·  Desligado", str(meta))
+    shown_text = " ".join(label.text() for label in page.findChildren(QLabel))
+    check("o endereço aparece com a chave mascarada", "chave-da-busca-1" not in shown_text
+          and "https://mcp.busca.exemplo/mcp?key=•••" in shown_text)
+    check("Ajustes leva à aba MCPs com o Ollama", "MCPs dos modelos locais" in window._settings_menu().labels())
+    reloads = chat.reloaded
+    busca_row = next(w for w in page.findChildren(ClickFrame) if w.property("server") == "busca")
+    busca_row.clicked.emit()
+    pump(0.05)
+    check("clicar no servidor liga, grava no config.json e reabre o modelo local",
+          load_settings().mcp_enabled.get("busca") == "on" and chat.reloaded == reloads + 1
+          and page.rows["busca"][1].text() == "LM Studio  ·  Ligado", page.rows["busca"][1].text())
+
+    page.field.setPlainText('{"novo": {"command": "npx" "args": []}}')
+    check("JSON com erro não grava nada e explica em português",
+          page.check() is False and page.error.isVisible() and "falta uma vírgula" in page.error.text()
+          and not page.review.isVisible(), page.error.text())
+    page.field.setPlainText("""claude mcp add-json arquivos '{"type":"stdio","command":"npx","args":["-y","@mcp/arquivos","--api-key","sk-abcdef123456"],"env":{"ARQ_TOKEN":"token-que-nao-aparece"}}'""")
+    check("JSON certo abre a conferência sem ativar ainda", page.check() is True and page.review.isVisible()
+          and "arquivos" not in json.load(open(own_mcp, encoding="utf-8"))["mcpServers"])
+    review = " ".join(label.text() for label in page.review.findChildren(QLabel))
+    check("a conferência mostra o comando, mascara os segredos e avisa que o servidor roda programas",
+          "Roda: npx -y @mcp/arquivos --api-key •••" in review and "ARQ_TOKEN=•••" in review
+          and "token-que-nao-aparece" not in review and "sk-abcdef123456" not in review
+          and "roda no seu computador" in review, review)
+    pump(0.1)
+    shot("mcp_conferir")
+    reloads = chat.reloaded
+    check("Ativar grava no arquivo do mascote e liga", page.activate() is True
+          and json.load(open(own_mcp, encoding="utf-8"))["mcpServers"]["arquivos"]["env"] == {"ARQ_TOKEN": "token-que-nao-aparece"}
+          and load_settings().mcp_enabled.get("arquivos") == "on" and "arquivos" in page.rows
+          and chat.reloaded == reloads + 1 and not page.review.isVisible() and page.field.toPlainText() == "")
+    check("o aviso de ativado diz em que arquivo gravou", "mcp-mascote.json" in page.info.text(), page.info.text())
+
+    mcpservers.set_status("planilhas", "ok", tools=3)
+    mcpservers.set_status("busca", "error", "não respondeu em 40 s")
+    page.update_status()
+    check("a lista mostra conectado, com as ferramentas, e o erro com o motivo",
+          page.rows["planilhas"][1].text().endswith("Conectado · 3 ferramentas")
+          and page.rows["busca"][1].text().endswith("Erro: não respondeu em 40 s")
+          and page.rows["planilhas"][0].color == ui.LIGHT and page.rows["busca"][0].color == ui.DANGER)
+    pump(0.1)
+    shot("mcp_lista")
+    remove = next(b for b in page.findChildren(companion_module.QToolButton) if b.objectName() == "delete"
+                  and b.parent() is not None and b.parent().property("server") == "arquivos")
+    remove.click()
+    check("o primeiro clique em remover só arma", "arquivos" in page.rows and remove.text() == "Remover?")
+    remove.click()
+    pump(0.05)
+    check("o segundo clique remove do arquivo do mascote",
+          "arquivos" not in page.rows and "arquivos" not in json.load(open(own_mcp, encoding="utf-8"))["mcpServers"])
+    check("os servidores de outros programas não têm botão de remover",
+          not any(b.objectName() == "delete" and b.parent().property("server") == "busca"
+                  for b in page.findChildren(companion_module.QToolButton) if b.parent() is not None))
+
+    window._show_page(companion_module.PAGE_CHAT)
+    window._set_panel(False)
+    script.hands = []  # gestos ligados (sem gestos, o menu fecha), sem mão à vista: o teste entrega as poses
+    window.engine.start(show_preview=False)
+    pump(0.5)
+    _title, root_items = window._menu_items("root")
+    check("o menu de gestos leva a Ajustes", any(item.get("go") == "settings" for item in root_items))
+    window.open_gesture_menu("settings")
+    window._hand_timer.stop()  # o teste entrega as poses
+    check("Ajustes, com um modelo local, tem os MCPs na segunda parte",
+          window._gmenu is not None and window._gmenu.heading.text() == "Ajustes")
+    choose("four")
+    check("os MCPs aparecem com quantos estão ligados", labels()[1] == "MCPs dos modelos locais"
+          and window._gmenu.rows[2].value.text() == "2 de 2", f"{labels()} {window._gmenu.rows[2].value.text()}")
+    choose("victory")
+    check("dois dedos abrem a lista dos servidores, com o estado de cada um",
+          labels() == ["planilhas", "busca", "Abrir a aba MCPs"]
+          and window._gmenu.rows[1].value.text() == "Conectado · 3", f"{labels()}")
+    choose("pointing")
+    check("um dedo desliga o servidor e o menu continua aberto",
+          load_settings().mcp_enabled.get("planilhas") == "off" and window._gmenu is not None
+          and window._gmenu.rows[1].value.text() == "Desligado", window._gmenu.rows[1].value.text() if window._gmenu else "")
+    choose("pointing")
+    check("um dedo de novo liga", load_settings().mcp_enabled.get("planilhas") == "on")
+    choose("three")
+    check("Abrir a aba MCPs mostra a aba no painel", window._gmenu is None and window.panel.isVisible()
+          and window.pages.currentIndex() == companion_module.PAGE_MCP)
+    window._show_page(companion_module.PAGE_CHAT)
+    window.engine.stop()
+    pump(0.3)
+    mcpservers.clear_status(["planilhas", "busca"])
+    mcpservers.external_files = real_files
+    settings.mcp_config, settings.mcp_enabled = "", {}
+    chat.provider = "claude"
 
     # A memória da conversa fica na IA que a criou: trocar no meio começa outra conversa.
     window._set_panel(True)

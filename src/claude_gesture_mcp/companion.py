@@ -43,8 +43,8 @@ from PySide6.QtCore import (  # noqa: E402
     QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (  # noqa: E402
-    QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
-    QShortcut,
+    QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen,
+    QPixmap, QRegion, QShortcut,
 )
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QPlainTextEdit, QProgressBar,
@@ -53,13 +53,17 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
+from . import mcpservers  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
 from .config import Settings, load_settings, save_settings  # noqa: E402
 from .gesture_logic import FingerMenu, HandMarker  # noqa: E402
 from .gestures import POSE_PT, GestureEngine, GestureError  # noqa: E402
-from .mascot import MascotWidget, face_pixmap  # noqa: E402
+from . import look as looks  # noqa: E402
+from .appearance import LookPicker  # noqa: E402
+from .mascot import MascotWidget, face_pixmap, icon_pixmap, set_look  # noqa: E402
+from .mcppage import LOCAL_PROVIDERS, McpPage  # noqa: E402
 from .richtext import ClaudeText  # noqa: E402
 from .providers.base import LOGIN_NEEDED, STEP_LIMIT, mascot_context  # noqa: E402
 from .safety import ControlState, HotkeyListener, beep  # noqa: E402
@@ -68,7 +72,7 @@ from .speech import Speaker, SpeechError  # noqa: E402
 NAME = talk.DEFAULT_NAME
 MIC_SETTINGS = "ms-settings:privacy-microphone"
 SCALES = (0.85, 1.0, 1.15, 1.3, 1.5)
-PAGE_CHAT, PAGE_INFO, PAGE_LIST = 0, 1, 2
+PAGE_CHAT, PAGE_INFO, PAGE_LIST, PAGE_MCP = 0, 1, 2, 3
 CONTINUE_LINK = "gesto:continuar"  # link do aviso de pausa no limite de passos
 CONTINUE_TEXT = "Continue de onde você parou."
 UPDATE_LINK = "gesto:atualizar"  # link do aviso de versão nova
@@ -210,6 +214,22 @@ def _present(hwnd: int, image: QImage, x: int, y: int) -> bool:
         gdi.DeleteDC(dc)
 
 
+def _snapshot(widget: QWidget) -> QImage:
+    """Retrato do widget sobre fundo transparente, em pixels reais.
+
+    ``QWidget.grab`` pinta antes o fundo da paleta (cinza-escuro) em todo widget que não é a própria
+    janela translúcida: usado como quadro de passagem, esse retrato mostrava o mascote dentro de um
+    quadrado preto por um instante ao abrir o painel.
+    """
+    ratio = widget.devicePixelRatioF()
+    image = QImage(max(1, round(widget.width() * ratio)), max(1, round(widget.height() * ratio)),
+                   QImage.Format.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.GlobalColor.transparent)
+    widget.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    return image
+
+
 def _monitor_at(x: int, y: int, monitors: list[dict]) -> dict | None:
     """O monitor, na numeração de `screenshot`, que contém o ponto (em pixels reais)."""
     for monitor in monitors:
@@ -333,8 +353,24 @@ def short_name(label: str, limit: int = 26) -> str:
     return label[:limit - 1] + "…"
 
 
+INK_SAMPLE = "ÁÂÃÇÉÊÍÓÔÕÚÀgjpqyç"  # as letras do português que mais sobem e descem
+
+
+def ink_margins(metrics: QFontMetrics) -> tuple[int, int]:
+    """Quanto o desenho das letras passa da altura da fonte, em cima e embaixo.
+
+    Algumas fontes (a Bahnschrift dos títulos é uma) desenham acentos e pernas de g e p fora da faixa
+    ascent + descent. Um rótulo da altura da fonte corta esses pedaços: estas folgas os devolvem.
+    """
+    ink = metrics.tightBoundingRect(INK_SAMPLE)
+    return max(0, -ink.top() - metrics.ascent()), max(0, ink.bottom() + 1 - metrics.descent())
+
+
 class ElideLabel(QLabel):
-    """Uma linha só, na largura que o layout der: o que não cabe termina em reticências."""
+    """Uma linha só, na largura que o layout der: o que não cabe termina em reticências.
+
+    A altura é a da fonte mais o que os acentos e as pernas das letras passam dela: nada sai cortado.
+    """
 
     def __init__(self, text: str = "") -> None:
         super().__init__()
@@ -355,18 +391,62 @@ class ElideLabel(QLabel):
 
     def sizeHint(self) -> QSize:
         self.ensurePolished()
-        return QSize(1, self.fontMetrics().height())
+        top, bottom = ink_margins(self.fontMetrics())
+        margins = self.contentsMargins()
+        return QSize(1, self.fontMetrics().height() + max(top, margins.top()) + max(bottom, margins.bottom()))
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._elide()
 
+    def _fit(self) -> None:
+        """Abre espaço em cima e embaixo para o que a fonte desenha fora da altura dela."""
+        top, bottom = ink_margins(self.fontMetrics())
+        margins = self.contentsMargins()
+        if (margins.top(), margins.bottom()) != (top, bottom):
+            self.setContentsMargins(margins.left(), top, margins.right(), bottom)
+        self._elide()
+
     def _elide(self) -> None:
         self.ensurePolished()
-        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(1, self.width())))
+        width = max(1, self.contentsRect().width())
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, width))
+
+
+class TitleBlock(QWidget):
+    """O título do painel e, embaixo, a linha de estado, que só aparece às vezes.
+
+    A altura é sempre a das duas linhas: a linha de estado aparecer ou sumir não muda o cabeçalho nem
+    empurra a conversa. Sozinho, o título fica no meio da altura, alinhado com os botões.
+    """
+
+    def __init__(self, title: ElideLabel, status: ElideLabel, indent: int) -> None:
+        super().__init__()
+        self.title, self.status = title, status
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(indent, 0, 0, 0)
+        box.setSpacing(0)
+        box.addStretch(1)
+        box.addWidget(title)
+        box.addWidget(status)
+        box.addStretch(1)
+
+    def sizeHint(self) -> QSize:
+        margins = self.layout().contentsMargins()
+        return QSize(1, self.title.sizeHint().height() + self.status.sizeHint().height()
+                     + margins.top() + margins.bottom())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
 
 
 class InputEdit(QPlainTextEdit):
@@ -1294,7 +1374,8 @@ class ProblemCard(QFrame):
         row.setContentsMargins(S(12), S(11), S(12), S(11))
         row.setSpacing(S(11))
         self.face = QLabel()
-        self.face.setPixmap(face_pixmap(message.get("mood") or "oops", S(34)))
+        self.mood = message.get("mood") or "oops"
+        self.face.setPixmap(face_pixmap(self.mood, S(34)))
         self.face.setFixedSize(S(34), S(34))
         row.addWidget(self.face, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
@@ -1524,6 +1605,9 @@ class Companion(QWidget):
     def __init__(self, settings: Settings, chat=None) -> None:
         super().__init__()
         self.settings = settings
+        self.look = looks.Look.from_settings(settings)
+        set_look(self.look)
+        self._apply_icon()
         self.state = ControlState(settings.claude_priority_seconds, settings.log_dir)
         self.camera = Camera(settings.camera_index, settings.camera_width, settings.camera_height)
         self.engine = GestureEngine(settings, self.camera, self.state)
@@ -1564,6 +1648,7 @@ class Companion(QWidget):
         self._mark_dictation = False  # o microfone está ditando o comentário de uma marcação
         self._name_dictation = False  # o microfone está ouvindo o nome novo do mascote
         self._name_menu: Popover | None = None
+        self._look_menu: Popover | None = None
         self._step_limited = False  # a IA parou no limite de passos e espera um "continue"
         self._login_needed = False  # o login do Claude Code venceu: a IA só volta depois de entrar de novo
         self._last_text = ""  # texto da última mensagem enviada, para devolver ao campo se ela não foi atendida
@@ -1613,6 +1698,10 @@ class Companion(QWidget):
         self._quitting = False
 
         self.setWindowTitle(self.mascot_name())
+        # Sem isto, um clique no campo de texto faz o Qt chamar o teclado virtual do Windows, e com ele
+        # pode vir o iniciador da digitação por voz: a barrinha escura com o microfone e "…" no canto da
+        # tela. O mascote tem o microfone dele; o do Windows só atrapalha.
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_DisableNativeVirtualKeyboard)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
@@ -1727,16 +1816,13 @@ class Companion(QWidget):
         header.setSpacing(S(2))
         self.btn_list = self._icon_button("menu", "Conversas guardadas", self._toggle_list)
         header.addWidget(self.btn_list)
-        titles = QVBoxLayout()
-        titles.setContentsMargins(S(4), 0, 0, 0)
-        titles.setSpacing(0)
         self.title = ElideLabel(self.mascot_name())
         self.title.setObjectName("title")
         self.status = ElideLabel("")
         self.status.setObjectName("status")
-        titles.addWidget(self.title)
-        titles.addWidget(self.status)
-        header.addLayout(titles, 1)
+        self.status.hide()  # só aparece com os gestos ligados, a IA pausada ou um erro dos gestos
+        self.titles = TitleBlock(self.title, self.status, S(4))
+        header.addWidget(self.titles, 1)
         self.btn_new = self._icon_button("newchat", "Nova conversa", self._new_chat)
         header.addWidget(self.btn_new)
         self.btn_menu = self._icon_button("sliders", "Ajustes: gestos, voz e tamanho", self._show_settings_menu)
@@ -1904,6 +1990,10 @@ class Companion(QWidget):
         scroll.setWidget(holder)
         list_box.addWidget(scroll, 1)
         self.pages.addWidget(list_page)
+
+        # ---- página dos servidores MCP dos modelos locais
+        self.mcp_page = McpPage(self, Switch, ClickFrame)
+        self.pages.addWidget(self.mcp_page)
 
         self.slash = SlashMenu(self.panel, self.k)
         self.slash.picked.connect(self._use_skill)
@@ -2194,7 +2284,7 @@ class Companion(QWidget):
             shot = self.grab().toImage()
             left, top = width - shot.width(), height - shot.height()
         elif self._mascot_spot is not None:
-            shot = self.mascot.grab().toImage()
+            shot = _snapshot(self.mascot)  # sem o fundo da paleta: o resto da janela fica transparente
             left = width - round(self._mascot_spot.x() * ratio)
             top = height - round(self._mascot_spot.y() * ratio)
         else:
@@ -2314,6 +2404,7 @@ class Companion(QWidget):
         menu = Popover(self, self.k, self.S(264))
         running = self.engine.running
         menu.row("Nome", self._show_name_menu, "name", value=short_name(self.mascot_name(), 16), opens=True)
+        menu.row("Aparência", self._show_look_menu, "palette", value=self.look.summary(), opens=True)
         menu.separator()
         menu.title("Gestos")
         menu.row("Gestos pela webcam", lambda _value: self._toggle_gestures(), "hand",
@@ -2334,6 +2425,8 @@ class Companion(QWidget):
                      sub="Mais ferramentas, mais uso do plano", checked=s.chat_user_mcps)
             menu.row("Navegador do Chrome", lambda value: self._set_chat_option("chat_browser", value), "globe",
                      sub="Pela extensão Claude in Chrome", checked=s.chat_browser)
+        else:
+            menu.row("MCPs dos modelos locais", self.show_mcps, "plug", sub="Ollama e LM Studio", opens=True)
         menu.row("Pausar a IA", lambda _value: self._toggle_pause(), "pause",
                  _key(s.hotkey_pause_claude), checked=self.state.paused)
         menu.separator()
@@ -2540,6 +2633,49 @@ class Companion(QWidget):
         self._happy_until = time.monotonic() + 1.5
         if not quiet:
             self._tell(f"Agora eu me chamo {name}." if name else f"Voltei a me chamar {NAME}.")
+
+    # ----------------------------------------------------------- aparência ----
+    def _show_look_menu(self) -> None:
+        """Ajustes > Aparência: o mascote em prévia e as escolhas, que já valem a cada clique."""
+        menu = Popover(self, self.k, self.S(272))
+        menu.title("Aparência")
+        picker = LookPicker(self.look, self.k, self.mascot.light)
+        picker.changed.connect(self.set_look)
+        menu.box.addWidget(picker)
+        menu.note("Dá para pedir também: “fica azul”, “põe óculos”, “tema DJ”.")
+        self._look_menu = menu
+        self._open_popover(menu, self.btn_menu, align_right=True)
+
+    def set_look(self, look: looks.Look) -> None:
+        """Troca a aparência do mascote: o corpo, o rosto dos avisos e o ícone da janela mudam na hora."""
+        look = looks.Look.of(look.color, look.eyes, look.accessory)
+        self.look = look
+        set_look(look)
+        changes = look.config()
+        for key, value in changes.items():
+            setattr(self.settings, key, value)
+        try:
+            save_settings(changes)
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
+        self.mascot.set_look(look)
+        for card in self.findChildren(ProblemCard):
+            card.face.setPixmap(face_pixmap(card.mood, card.face.width()))
+        self._apply_icon()
+        self._happy_until = time.monotonic() + 1.5
+
+    def _apply_icon(self) -> None:
+        """O ícone da janela e da barra de tarefas acompanha a aparência; o padrão usa o arquivo do app."""
+        app = QApplication.instance()
+        if app is None:
+            return
+        if self.look == looks.Look() and shortcuts.ICON.is_file():
+            app.setWindowIcon(QIcon(str(shortcuts.ICON)))
+            return
+        icon = QIcon()
+        for side in (16, 24, 32, 48, 64, 128, 256):
+            icon.addPixmap(icon_pixmap(side, self.look))
+        app.setWindowIcon(icon)
 
     def start_name_dictation(self) -> None:
         """Ditar o nome, sem teclado: o próximo texto do microfone vira o nome do mascote."""
@@ -2833,6 +2969,8 @@ class Companion(QWidget):
     def _show_page(self, page: int) -> None:
         if page == PAGE_LIST:
             self._render_list()
+        elif page == PAGE_MCP:
+            self.mcp_page.refresh()
         self.pages.setCurrentIndex(page)
         self._update_slash()
         self.btn_list.setProperty("active", "true" if page == PAGE_LIST else "false")
@@ -2842,6 +2980,11 @@ class Companion(QWidget):
     def show_commands(self) -> None:
         self._set_panel(True)
         self._show_page(PAGE_INFO)
+
+    def show_mcps(self) -> None:
+        """Abre a aba dos servidores MCP dos modelos locais."""
+        self._set_panel(True)
+        self._show_page(PAGE_MCP)
 
     def _open_link(self, url: str) -> None:
         if url == CONTINUE_LINK:
@@ -3205,6 +3348,9 @@ class Companion(QWidget):
         named = talk.naming(text)
         if named:  # "vou te chamar de Eric Jr": o nome muda já, e a mensagem segue para a IA responder
             self.set_name(named, quiet=True)
+        wanted = looks.request(text, self.look)
+        if wanted is not None and wanted != self.look:  # "fica azul": muda já, e a IA responde em seguida
+            self.set_look(wanted)
         attached = len(self._attachments)
         parts = [item["text"] for item in self._attachments]
         images = [image for item in self._attachments for image in item["images"]]
@@ -3365,6 +3511,7 @@ class Companion(QWidget):
         return mascot_context({**self._where, "window": title, "auto": self.chat.auto, "spoken": spoken,
                                "talk": talking, "gestures": self.engine.running, "voice": self.voice_on,
                                "name": talk.clean_name(self.settings.mascot_name),
+                               "look": "" if self.look == looks.Look() else self.look.describe(),
                                "memory": memory.context(self.settings.log_dir)})
 
     def _on_busy(self, busy: bool) -> None:
@@ -3710,6 +3857,49 @@ class Companion(QWidget):
             return "Tamanho da interface", [
                 {"label": f"{round(value * 100)}%", "value": mark(value == current),
                  "run": lambda value=value: self.set_scale(value)} for value in SCALES]
+        if page == "look":
+            current = self.look
+            return "Aparência", [
+                {"label": "Tema", "go": "look_theme", "value": looks.THEMES[current.theme()][0] if current.theme()
+                 else "Personalizado"},
+                {"label": "Cor do corpo", "go": "look_color", "value": current.color_name()},
+                {"label": "Olhos", "go": "look_eyes", "value": looks.EYES[current.eyes]},
+                {"label": "Acessório", "go": "look_accessory", "value": looks.ACCESSORIES[current.accessory]},
+            ]
+        if page.startswith("look_"):
+            current = self.look
+            kind = page[5:]
+            if kind == "theme":
+                options = {key: name for key, (name, *_rest) in looks.THEMES.items()}
+                chosen = current.theme()
+                title = "Tema"
+            else:
+                options = {"color": {key: name for key, (name, *_rest) in looks.COLORS.items()},
+                           "eyes": looks.EYES, "accessory": looks.ACCESSORIES}[kind]
+                chosen = getattr(current, kind)
+                title = {"color": "Cor do corpo", "eyes": "Olhos", "accessory": "Acessório"}[kind]
+
+            def choose(key: str, kind: str = kind) -> None:
+                if kind == "theme":
+                    self.set_look(looks.Look.theme_look(key))
+                else:
+                    values = {"color": self.look.color, "eyes": self.look.eyes, "accessory": self.look.accessory}
+                    values[kind] = key
+                    self.set_look(looks.Look(**values))
+
+            # a escolha já aparece no mascote: o menu fica aberto para comparar
+            return title, [{"label": name, "value": mark(key == chosen), "stay": True,
+                            "run": lambda key=key: choose(key)} for key, name in options.items()]
+        if page == "mcps":  # ligar e desligar os servidores MCP dos modelos locais com os dedos
+            found = self.mcp_page.servers()
+            items = [{"label": server.name, "stay": True,
+                      "value": mcpservers.short_status(s, server, chat.provider in LOCAL_PROVIDERS),
+                      "run": lambda name=server.name: self._tell(self.mcp_page.toggle(name))}
+                     for server in found]
+            if not found:
+                items.append({"label": "Nenhum servidor encontrado", "enabled": False})
+            items.append({"label": "Abrir a aba MCPs", "run": self.show_mcps})
+            return "MCPs dos modelos locais", items
         if page == "update":
             return "Atualização", [
                 {"label": "Atualizar sozinho", "value": on_off(s.auto_update), "stay": True,
@@ -3729,6 +3919,10 @@ class Companion(QWidget):
             if chat.provider == "claude":
                 items.append({"label": "MCPs da conta do Claude", "value": on_off(s.chat_user_mcps), "stay": True,
                               "run": lambda: self._set_chat_option("chat_user_mcps", not s.chat_user_mcps)})
+            else:
+                found = self.mcp_page.servers()
+                on = sum(mcpservers.is_enabled(s, server) for server in found)
+                items.append({"label": "MCPs dos modelos locais", "go": "mcps", "value": f"{on} de {len(found)}"})
             startup = shortcuts.exists("startup")
             items += [
                 {"label": "Abrir com o Windows", "value": on_off(startup), "stay": True,
@@ -3743,6 +3937,7 @@ class Companion(QWidget):
                               "run": lambda: self._set_chat_option("chat_browser", not s.chat_browser)})
             items += [
                 {"label": "Nome", "value": short_name(self.mascot_name(), 16), "run": self.start_name_dictation},
+                {"label": "Aparência", "go": "look", "value": self.look.summary()},
                 {"label": "Fechar o mascote", "run": self.quit},
             ]
             return "Ajustes", items

@@ -26,9 +26,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 TMP = tempfile.mkdtemp(prefix="cgm-providers-")
 os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
 
-from claude_gesture_mcp import launch, providers, shortcuts  # noqa: E402
+from claude_gesture_mcp import launch, mcpservers, providers, shortcuts  # noqa: E402
 from claude_gesture_mcp.config import Settings, load_settings  # noqa: E402
-from claude_gesture_mcp.providers import base, codex, local, localtools, skills  # noqa: E402
+from claude_gesture_mcp.providers import base, codex, local, localtools, mcpclient, skills  # noqa: E402
 from claude_gesture_mcp.providers.base import Host, describe  # noqa: E402
 from claude_gesture_mcp.providers.claude import ClaudeBackend, parse_catalog  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
@@ -1014,6 +1014,133 @@ def test_lmstudio() -> None:
         server.close()
 
 
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _wait_port(port: int, seconds: float = 30.0) -> bool:
+    import socket
+
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        with socket.socket() as sock:
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                return True
+        time.sleep(0.2)
+    return False
+
+
+async def _mcp_servers(server: FakeServer, port: int) -> None:
+    """Os modelos locais usam os servidores ligados na aba MCPs: os do mascote, os do Claude Code (com HTTP e
+    cabeçalho) e os do LM Studio; um servidor que não abre não derruba o chat."""
+    python = FAKE_MCP["claude-gesture"]["command"]
+    extra = str(ROOT / "tests" / "fake_mcp_extra.py")
+    folder = os.path.join(TMP, "mcp")
+    os.makedirs(folder, exist_ok=True)
+    own = os.path.join(folder, "mcp.json")
+    with open(own, "w", encoding="utf-8") as fh:
+        json.dump({"mcpServers": {"extra": {"command": python, "args": [extra],
+                                            "env": {"CHAVE_TESTE": "valor-secreto-42"}}}}, fh)
+    code = os.path.join(folder, "claude.json")
+    with open(code, "w", encoding="utf-8") as fh:
+        json.dump({"projects": {"C:/trabalho/obra": {"mcpServers": {
+            "remoto": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp", "headers": {"X-Chave": "segredo-123"}},
+            "quebrado": {"type": "stdio", "command": "programa-que-nao-existe-xyz", "args": [],
+                         "env": {"TOKEN": "nao-pode-aparecer-777"}},
+        }}}}, fh)
+    studio = os.path.join(folder, "lmstudio.json")
+    with open(studio, "w", encoding="utf-8") as fh:
+        json.dump({"mcpServers": {"extra": {"command": "npx", "args": ["outro"]}}}, fh)
+    real_files, real_gesture, real_configured = mcpservers.external_files, mcpclient.gesture_server, local.configured_servers
+    mcpservers.external_files = lambda: [(mcpservers.CLAUDE_CODE, "Claude Code", code),
+                                         (mcpservers.LMSTUDIO, "LM Studio", studio)]
+    mcpclient.gesture_server = lambda: dict(FAKE_MCP["claude-gesture"])  # o servidor de teste no lugar do real
+    local.configured_servers = mcpclient.configured_servers  # os outros testes trocam pela lista fixa
+    try:
+        settings = settings_for(ollama_host=server.url, mcp_config=own, mcp_enabled={})
+        found = {s.name: s for s in mcpservers.discover(settings)}
+        check("acha os servidores do mascote, do Claude Code e do LM Studio",
+              set(found) == {"extra", "remoto", "quebrado", "extra-lmstudio"}, str(sorted(found)))
+        check("cada um diz de onde veio", found["remoto"].source == "Claude Code · projeto obra"
+              and found["extra-lmstudio"].source == "LM Studio", found["remoto"].source)
+        check("só os do mascote vêm ligados", set(mcpclient.configured_servers(settings)) == {"claude-gesture", "extra"})
+        mcpservers.set_enabled(settings, "remoto", True)
+        mcpservers.set_enabled(settings, "quebrado", True)
+        check("ligar grava no config.json", load_settings().mcp_enabled == {"remoto": "on", "quebrado": "on"},
+              str(load_settings().mcp_enabled))
+
+        pool = mcpclient.McpPool(mcpclient.configured_servers(settings))
+        await pool.start()
+        keys = {tool.key for tool in pool.tools}
+        check("as ferramentas dos servidores ligados entram (stdio e HTTP)",
+              {"mcp__extra__soma", "mcp__remoto__soma", "mcp__claude-gesture__screenshot"} <= keys, str(sorted(keys)))
+        check("servidor que não abre fica com o motivo, sem derrubar os outros",
+              set(pool.errors) == {"quebrado"} and "não encontrado" in pool.errors["quebrado"], str(pool.errors))
+        check("o estado de cada um fica para a aba", mcpservers.status("extra") == ("ok", "", 2)
+              and mcpservers.status("quebrado")[0] == "error", str(mcpservers.status("extra")))
+        check("a lista mostra conectado e erro",
+              mcpservers.status_text(settings, found["extra"], True) == "Conectado · 2 ferramentas"
+              and mcpservers.status_text(settings, found["quebrado"], True).startswith("Erro: "))
+        text, _ = await pool.call("extra", "ambiente", {})
+        check("as variáveis de env chegam ao servidor", text == "chave recebida", text)
+        text, _ = await pool.call("remoto", "soma", {"a": 2, "b": 3})
+        check("servidor HTTP recebe os cabeçalhos e responde", text == "soma: 5", text)
+        check("o segredo do env não aparece no erro", "nao-pode-aparecer-777" not in str(pool.errors))
+        await pool.close()
+        check("fechar limpa o estado", mcpservers.status("extra") is None)
+
+        # ---- o Ollama usa o que está ligado; desligar reabre sem o servidor
+        host = RecordingHost({"mcp__remoto__soma": True})
+        backend = local.OllamaBackend(settings, host)
+        await backend.catalog()
+        backend.model = "qwen3:8b"
+        server.requests.clear()
+        server.plays = [[ollama_call("mcp__remoto__soma", {"a": 20, "b": 22}), {"done": True, "prompt_eval_count": 10}],
+                        ollama_say("Deu 42.")]
+        error, detail = await backend.turn("quanto é 20 + 22?", [])
+        check("turno do Ollama com ferramenta de MCP do Claude Code termina sem erro", not error, detail)
+        names = [tool["function"]["name"] for tool in server.requests[0]["body"]["tools"]]
+        check("o modelo local recebe as ferramentas dos servidores ligados",
+              {"mcp__extra__soma", "mcp__remoto__soma"} <= set(names), str(names))
+        back = [m["content"] for m in server.requests[1]["body"]["messages"] if m["role"] == "tool"]
+        check("o resultado do servidor MCP volta ao modelo", back == ["soma: 42"], str(back))
+        check("o servidor que não abriu vira aviso na conversa",
+              any("quebrado" in note and "nao-pode-aparecer-777" not in note for note in host.of("note")), str(host.of("note")))
+        first_pool = backend._pool
+        mcpservers.set_enabled(settings, "remoto", False)
+        mcpservers.set_enabled(settings, "quebrado", False)
+        server.plays = [ollama_say("ok")]
+        await backend.turn("oi", [])
+        names = [tool["function"]["name"] for tool in server.requests[-1]["body"]["tools"]]
+        check("desligar reabre a conexão sem o servidor", backend._pool is not first_pool
+              and "mcp__remoto__soma" not in names and "mcp__extra__soma" in names and not backend._pool.errors, str(names))
+        await backend.close()
+    finally:
+        mcpservers.external_files, mcpclient.gesture_server = real_files, real_gesture
+        local.configured_servers = real_configured
+
+
+def test_mcp_servers() -> None:
+    import subprocess
+
+    port = _free_port()
+    python = FAKE_MCP["claude-gesture"]["command"]
+    http = subprocess.Popen([python, str(ROOT / "tests" / "fake_mcp_extra.py"), "http", str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    server = FakeServer()
+    try:
+        check("servidor MCP HTTP de teste no ar", _wait_port(port))
+        asyncio.run(_mcp_servers(server, port))
+    finally:
+        server.close()
+        http.kill()
+
+
 async def _codex() -> None:
     log = os.path.join(TMP, "codex.jsonl")
     os.environ["FAKE_CODEX_LOG"] = log
@@ -1511,7 +1638,7 @@ def main() -> None:
     for test in (test_launch, test_registry, test_claude_catalog, test_claude_questions_and_background,
                  test_claude_quick_profile,
                  test_codex_parsing, test_skills, test_localtools,
-                 test_ollama, test_lmstudio, test_codex, test_chat_session):
+                 test_ollama, test_lmstudio, test_mcp_servers, test_codex, test_chat_session):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

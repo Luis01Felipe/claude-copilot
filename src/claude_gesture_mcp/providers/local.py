@@ -216,8 +216,13 @@ class LocalBackend(Backend):
 
     # ------------------------------------------------------------- conexão
     async def _start_pool(self) -> None:
+        servers = configured_servers(self.settings)
+        if self._pool is not None and self._pool.servers != servers:
+            # ligaram, desligaram, colaram ou removeram um servidor na aba MCPs: reabre com a lista nova
+            old, self._pool = self._pool, None
+            await old.close()
         if self._pool is None:
-            pool = McpPool(configured_servers(self.settings))
+            pool = McpPool(servers)
             await pool.start()
             self._pool = pool
             for name, error in pool.errors.items():
