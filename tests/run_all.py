@@ -83,9 +83,14 @@ def main() -> None:
             continue
         print(f"\n{'=' * 78}\n{name}  ({script} {' '.join(extra)})\n{'=' * 78}", flush=True)
         started = time.monotonic()
-        if group == "base" and not args.visible and hidden_desktop.available():
-            output, code = _hidden([sys.executable, str(TESTS / script), *extra], env, args.timeout)
-        else:
+        hidden = group == "base" and not args.visible and hidden_desktop.available()
+        if hidden:
+            try:
+                output, code = _hidden([sys.executable, str(TESTS / script), *extra], env, args.timeout)
+            except OSError as exc:  # sem área de trabalho oculta (máquina sem sessão de usuário): roda à vista
+                print(f"Área de trabalho oculta indisponível ({exc}); rodando à vista.", flush=True)
+                hidden = False
+        if not hidden:
             output, code = _visible([sys.executable, str(TESTS / script), *extra], env, args.timeout)
         lines = [line for line in output.splitlines() if line.strip()]
         shown = [line for line in lines if line.startswith("FALHA")] if code == 0 else lines[-60:]
