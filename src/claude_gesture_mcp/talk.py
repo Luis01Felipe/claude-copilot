@@ -367,6 +367,11 @@ _WH = re.compile(r"^(?:e\s+)?(?:qual|quais|onde|aonde|quando|como|por\s*que|porq
 _THAT = re.compile(r"^que\s+tal\b")
 
 
+_OPEN_ALTERNATIVE = re.compile(
+    r"\s*,?\s+ou\s+(?:(?:voce|vc|tu)\s+)?(?:(?:ainda\s+)?(?:quer|prefere|precisa|deseja|gostaria|acha|tem|ha)"
+    r"|(?:eu\s+)?(?:mudo|ajusto|altero|troco|refaco|mexo|corrijo|reviso)|falta|algo|alguma|mais)\b.*$")
+
+
 def yes_no_question(text: str) -> bool:
     """A resposta termina numa pergunta de sim ou não ("Posso enviar o rascunho?", "Quer que eu abra?")?
 
@@ -377,8 +382,11 @@ def yes_no_question(text: str) -> bool:
     if not body.endswith("?"):
         return False
     last = re.split(r"(?<=[.!?:])\s+|\n+", body)[-1]
-    said = plain(last).strip(" ¿?*_-—–\"'“”").replace(",", " ")
-    said = re.sub(r"^(?:e|entao|ok|certo|beleza|pronto|agora)\s+", "", said)
+    said = plain(last).strip(" ¿?*_-—–\"'“”")
+    said = re.sub(r"^(?:e|entao|ok|certo|beleza|pronto|agora)[\s,]+", "", said)
+    # "Posso enviar assim, ou você quer mudar algo?": a alternativa depois da vírgula só abre espaço para
+    # outra resposta. O joinha ainda quer dizer "pode enviar".
+    said = _OPEN_ALTERNATIVE.sub("", said).replace(",", " ").strip()
     if not said or len(said.split()) > 30:
         return False
     if _WH.match(said) and not _THAT.match(said):
@@ -386,6 +394,59 @@ def yes_no_question(text: str) -> bool:
     if re.search(r"\bou\b", said) and not re.search(r"\bou\s+nao\b", said):
         return False  # "envio agora ou depois?" é escolha; "posso enviar ou não?" ainda é sim ou não
     return True
+
+
+CHOICE_WORDS = 6  # cada lado de uma escolha "A ou B" tem no máximo isso de palavras
+_ARTICLE_FAMILIES = [{"o", "a", "os", "as"}, {"um", "uma", "uns", "umas"}, {"no", "na", "nos", "nas", "em"},
+                     {"do", "da", "dos", "das", "de"}, {"pelo", "pela", "pelos", "pelas", "por"},
+                     {"ao", "a", "aos", "as"}, {"com"}, {"para", "pra"}, {"sem"}]
+
+
+def _first_option(left: list[str], right: list[str]) -> list[str]:
+    """O pedaço do começo da pergunta que faz par com a segunda opção: em "Envio agora ou depois?",
+    "agora". Se a segunda opção começa com artigo ou preposição ("o longo"), volta até o mesmo tipo de
+    palavra ("o rascunho curto"); se não, pega tantas palavras quantas tem a segunda opção."""
+    first = plain(right[0])
+    family = next((group for group in _ARTICLE_FAMILIES if first in group), None)
+    if family is not None:
+        for start in range(len(left) - 1, -1, -1):
+            if plain(left[start]) in family:
+                return left[start:]
+    return left[-len(right):]
+
+
+def binary_choice(text: str) -> tuple[str, str] | None:
+    """As duas opções de uma pergunta de escolha no fim da resposta ("Envio agora ou depois?" dá
+    ("agora", "depois")), ou None. A pergunta de sim ou não e a que só abre uma saída ("..., ou prefere
+    que eu escolha?") não são escolha."""
+    if yes_no_question(text):
+        return None
+    body = re.sub(r"```.*?```", " ", str(text or ""), flags=re.S).rstrip()
+    body = re.sub(r"[\s*_`)\]\u2600-\u27bf\U0001F300-\U0001FAFF]+$", "", body)
+    if not body.endswith("?"):
+        return None
+    last = re.split(r"(?<=[.!?:])\s+|\n+", body)[-1].strip(" ¿?*_-—–\"'“”")
+    if _OPEN_ALTERNATIVE.search(plain(last)):
+        return None
+    parts = re.split(r"\s*,?\s+ou\s+", last, flags=re.IGNORECASE)
+    if len(parts) != 2:
+        return None  # nenhuma ou mais de duas opções
+    left_text, right_text = parts
+    left_text = re.sub(r"^(?:e|entao|ok|certo|beleza|pronto|agora)\s*,\s*", "", left_text.strip(), flags=re.I)
+    before = ""
+    if "," in left_text and left_text.rsplit(",", 1)[1].strip():
+        before, left_text = left_text.rsplit(",", 1)  # "Qual prefere, o azul ou o verde?"
+    left = left_text.strip(" ,;:-—–\"'“”").split()
+    right = right_text.strip(" ,;:-—–\"'“”.").split()
+    if not left or not right or len(right) > CHOICE_WORDS or plain(right[0]) in ("nao", "outro", "outra"):
+        return None
+    first = _first_option(left, right)
+    if len(first) > CHOICE_WORDS:
+        return None
+    before = before.rsplit(",", 1)[-1].strip()
+    if before and not _WH.match(plain(before)) and len(before.split()) <= len(first) + 1:
+        return None  # "A, B ou C?": uma lista com mais de duas opções
+    return " ".join(first), " ".join(right)
 
 
 NAME_MAX = 24

@@ -77,6 +77,23 @@ class Camera:
         self._thread = threading.Thread(target=self._reader, name="camera", daemon=True)
         self._thread.start()
 
+    def switch(self, index: int) -> None:
+        """Passa a usar outra câmera. Se ela estava aberta, a nova abre no lugar, sem parar quem a usa.
+        Se a nova não abrir, a anterior volta e o erro sobe."""
+        with self._lock:
+            if index == self.index:
+                return
+            old, self.index = self.index, index
+            if self._users == 0:
+                return
+            self._close()
+            try:
+                self._open()
+            except Exception:
+                self.index = old
+                self._open()
+                raise
+
     def _close(self) -> None:
         self._stop.set()
         thread = self._thread
@@ -148,3 +165,78 @@ class Camera:
             return frame.copy()
         finally:
             self.release()
+
+
+def list_cameras() -> list[str]:
+    """Os nomes das câmeras, na ordem dos números que o OpenCV usa (DirectShow). Vazio se não der para ler.
+
+    Roda numa thread própria: o COM do Windows é iniciado e encerrado só para esta leitura."""
+    import sys
+
+    if sys.platform != "win32":
+        return []
+    found: list[str] = []
+    worker = threading.Thread(target=_directshow_names, args=(found,), name="camera-list", daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    return list(found) if not worker.is_alive() else []
+
+
+def _directshow_names(found: list[str]) -> None:
+    import ctypes
+    import uuid
+    from ctypes import POINTER, byref, c_void_p, c_wchar_p, wintypes
+
+    def guid(text: str) -> ctypes.Array:
+        return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+    ole32, oleaut32 = ctypes.windll.ole32, ctypes.windll.oleaut32
+    def method(obj: c_void_p, index: int, *argtypes):
+        vtable = ctypes.cast(obj, POINTER(POINTER(c_void_p))).contents
+        return ctypes.WINFUNCTYPE(ctypes.c_long, c_void_p, *argtypes)(vtable[index])
+
+    def release(obj: c_void_p) -> None:
+        if obj:
+            method(obj, 2)(obj)
+
+    class Variant(ctypes.Structure):
+        _fields_ = [("vt", wintypes.USHORT), ("r1", wintypes.USHORT), ("r2", wintypes.USHORT),
+                    ("r3", wintypes.USHORT), ("value", c_void_p), ("extra", c_void_p)]
+
+    if ole32.CoInitializeEx(None, 0x2) < 0:  # COINIT_APARTMENTTHREADED
+        return
+    devenum = enum = None
+    try:
+        devenum = c_void_p()
+        if ole32.CoCreateInstance(guid("62BE5D10-60EB-11d0-BD3B-00A0C911CE86"), None, 1,
+                                  guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), byref(devenum)) != 0:
+            return
+        enum = c_void_p()
+        create = method(devenum, 3, c_void_p, POINTER(c_void_p), wintypes.DWORD)
+        if create(devenum, guid("860BB310-5D01-11d0-BD3B-00A0C911CE86"), byref(enum), 0) != 0 or not enum:
+            return  # 1 (S_FALSE): nenhuma câmera
+        nxt = method(enum, 3, wintypes.ULONG, POINTER(c_void_p), POINTER(wintypes.ULONG))
+        while True:
+            moniker, fetched = c_void_p(), wintypes.ULONG()
+            if nxt(enum, 1, byref(moniker), byref(fetched)) != 0 or not moniker:
+                break
+            bag = c_void_p()
+            name = ""
+            try:
+                bind = method(moniker, 9, c_void_p, c_void_p, c_void_p, POINTER(c_void_p))
+                if bind(moniker, None, None, guid("55272A00-42CB-11CE-8135-00AA004BB851"), byref(bag)) == 0:
+                    value = Variant()
+                    read = method(bag, 3, c_wchar_p, POINTER(Variant), c_void_p)
+                    if read(bag, "FriendlyName", byref(value), None) == 0 and value.vt == 8 and value.value:
+                        name = ctypes.wstring_at(value.value)
+                    oleaut32.VariantClear(byref(value))
+            finally:
+                release(bag)
+                release(moniker)
+            found.append(name or f"Câmera {len(found) + 1}")
+    except OSError:
+        pass
+    finally:
+        release(enum)
+        release(devenum)
+        ole32.CoUninitialize()

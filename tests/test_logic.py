@@ -320,14 +320,14 @@ def fired(steps) -> list:
 
 def test_open_palm_held_still_calls_the_menu_once():
     logic = CopilotLogic()
-    events, t = run(logic, lambda t: [hand(OPEN)], 0.6)
-    assert events == [], "a mão aberta precisa ficar parada quase um segundo"
+    events, t = run(logic, lambda t: [hand(OPEN)], 1.0)
+    assert events == [], "a mão aberta precisa ficar parada mais de um segundo: gesticular não abre o menu"
     res = logic.step([hand(OPEN)], t)
     assert "abrir o menu" in res.status, res.status
     events, t = run(logic, lambda t: [hand(OPEN)], 2.5, t)
     assert events == [("palm",)], "a mão que continua levantada não chama o menu de novo"
     events, t = run(logic, lambda t: [], 0.6, t)
-    events, t = run(logic, lambda t: [hand(OPEN)], 1.2, t)
+    events, t = run(logic, lambda t: [hand(OPEN)], 1.6, t)
     assert events == [("palm",)], "baixou e levantou de novo: chama outra vez"
 
 

@@ -59,7 +59,7 @@ POSE_HOLD_SECONDS = 0.7  # tempo segurando uma pose para ela virar comando
 POSE_GRACE_SECONDS = 0.15  # falha do detector no meio de uma pose segurada que ainda é perdoada
 POSE_RELEASE_SECONDS = 0.25  # tempo sem a pose para o mesmo comando poder valer de novo
 # Mão aberta parada: quanto tempo, e quanto ela pode tremer (em fração do quadro) sem deixar de contar.
-PALM_HOLD_SECONDS = 0.8
+PALM_HOLD_SECONDS = 1.2  # mais curto que isso, a mão que só gesticula na frente da câmera abria o menu
 PALM_TOLERANCE = 0.06
 # Menu de gestos: o número de dedos escolhe a opção. Quatro dedos e mão aberta valem o mesmo, porque
 # a câmera confunde o polegar. Polegar para baixo volta.
