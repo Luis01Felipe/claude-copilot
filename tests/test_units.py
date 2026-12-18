@@ -343,6 +343,210 @@ def test_describe() -> None:
     text = describe("mcp__claude-gesture__type_text", {"text": "olá"})
     check("texto digitado aparece no pedido de aprovação", "Digitar" in text and "olá" in text, text)
     check("ferramenta desconhecida ainda tem descrição", bool(describe("ferramenta_nova", {"a": 1})))
+    unknown = describe("ferramenta_nova", {"cidade": "Porto Alegre", "extra": {"a": 1}})
+    check("ferramenta desconhecida mostra os argumentos como texto, não como JSON",
+          unknown == "ferramenta nova (cidade: Porto Alegre, extra: 1 item)", unknown)
+
+
+def test_richtext() -> None:
+    from claude_gesture_mcp import richtext
+
+    pieces = richtext.split("Olá\n\n```python\nx = 1\n```\n\n> citação\n\n---\n\nFim")
+    check("o texto é cortado em texto, código, citação, linha e texto",
+          [p.kind for p in pieces] == ["text", "code", "quote", "rule", "text"], str([p.kind for p in pieces]))
+    check("o código guarda a linguagem e o conteúdo", pieces[1].lang == "python" and pieces[1].text == "x = 1")
+    growing = richtext.split("Veja:\n\n```js\nconst a = 1")
+    check("uma cerca aberta (resposta ainda chegando) já conta como código",
+          [p.kind for p in growing] == ["text", "code"] and growing[1].text == "const a = 1")
+    listed = richtext.split("1. Instale:\n   ```powershell\n   uv sync\n   ```\n2. Abra.")
+    check("código dentro de uma lista sai do recuo", any(p.kind == "code" and p.text == "uv sync" for p in listed),
+          str(listed))
+    check("linha de traços logo abaixo do texto continua no texto (é um título)",
+          [p.kind for p in richtext.split("Título\n---\nTexto")] == ["text"])
+    check("linha divisória no fim da resposta some", [p.kind for p in richtext.split("Fim\n\n---")] == ["text"])
+    code = 'x = "oi"  # nota\nreturn 42'
+    found = {code[start:start + size]: kind for start, size, kind in richtext.tokens(code, "python")}
+    check("o realce acha texto, comentário, número e palavra-chave",
+          found.get('"oi"') == "string" and found.get("# nota") == "comment" and found.get("42") == "number"
+          and found.get("return") == "word", str(found))
+    diff = "-velho\n+novo"
+    check("diff marca as linhas tiradas",
+          any(diff[s:s + n] == "-velho" and kind == "removed" for s, n, kind in richtext.tokens(diff, "diff")))
+    spans = richtext.tokens("a = [1, 'b']  # c", "python")
+    check("os trechos não se sobrepõem", all(s1 + n1 <= s2 for (s1, n1, _), (s2, _n, _k) in zip(spans, spans[1:])))
+    check("texto simples não ganha cor", richtext.tokens("qualquer coisa", "text") == [])
+
+
+def test_errors() -> None:
+    from claude_gesture_mcp import errors
+
+    def kind(raw: str) -> str:
+        return errors.explain(raw, "o Claude").kind
+
+    overloaded = errors.explain('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":'
+                                '"Overloaded"},"request_id":"req_011CW401abc"}', "o Claude")
+    check("529 em JSON vira servidores cheios, com tentar de novo",
+          overloaded.kind == "overloaded" and errors.RETRY in overloaded.actions and "{" not in overloaded.body
+          and "{" not in overloaded.title, str(overloaded))
+    check("o erro original fica nos detalhes", "overloaded_error" in overloaded.detail)
+    check("o 401 dentro do request_id não vira login vencido", overloaded.kind != "login")
+    check("muitos pedidos", kind('API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}') == "rate")
+    limit = errors.explain("Claude AI usage limit reached|1766070000", "o Claude")
+    check("limite do plano diz quando renova", limit.kind == "limit" and ":" in limit.body, limit.body)
+    check("limite em inglês com horário", "15:00" in errors.explain("5-hour limit reached ∙ resets 3pm").body)
+    check("conversa longa demais oferece compactar e começar outra",
+          errors.explain("prompt is too long: 210000 tokens > 200000 maximum").actions == [errors.COMPACT, errors.NEW])
+    check("resposta grande demais de ferramenta", kind("JSON message exceeded maximum buffer size of 1048576") == "buffer")
+    check("rede", kind("Connection error.") == "network")
+    check("Claude Code que fechou no meio", kind("Command failed with exit code 1") == "crash")
+    check("sem crédito", kind("Your credit balance is too low to access the Anthropic API") == "billing")
+    check("modelo que não existe", kind('API Error: 404 {"type":"error","error":{"type":"not_found_error",'
+                                        '"message":"model: claude-x"}}') == "model")
+    readable = errors.explain("O Ollama não respondeu em 60 s.", "o Ollama")
+    check("mensagem já legível em português vira o corpo do aviso", "não respondeu" in readable.body, str(readable))
+    raw = errors.explain('{"weird": true}')
+    check("JSON sem explicação vira um aviso genérico, sem JSON na tela", "{" not in raw.body and raw.detail, str(raw))
+    message = overloaded.message()
+    check("o aviso vira uma mensagem da conversa", message["role"] == "problem" and message["title"]
+          and message["actions"] == overloaded.actions)
+    old = errors.from_note("O chat falhou: a rede caiu", "o Claude")
+    check("a nota antiga “O chat falhou” vira aviso", old is not None and old.kind == "network")
+    check("outras notas continuam notas", errors.from_note("Conversa nova.", "o Claude") is None)
+
+
+def test_name() -> None:
+    check("o nome dito é reconhecido", talk.naming("vou te chamar de Eric Jr") == "Eric Jr")
+    check("com pontuação e começo de frase", talk.naming("A partir de agora seu nome é Bia, tá?") == "Bia")
+    check("“mude seu nome para”, e o resto da frase fica de fora",
+          talk.naming("mude seu nome para Tobias e me diz as horas") == "Tobias")
+    check("“vou te chamar de novo” não é nome", talk.naming("vou te chamar de novo mais tarde") == "")
+    check("“seu nome é bonito” não é nome", talk.naming("seu nome é bonito") == "")
+    check("nome com símbolos que quebram a tela é recusado", talk.naming("quero te chamar de <script>") == "")
+    check("nome longo demais é recusado", talk.naming("te chamo de Dona Maria da Silva Pereira Santos") == "")
+    check("o nome é limpo e cortado", talk.clean_name("  Eric   Jr.  ") == "Eric Jr"
+          and len(talk.clean_name("a" * 40)) == talk.NAME_MAX and talk.clean_name("{Bia}") == "Bia")
+    context = base.mascot_context({"name": "Eric Jr"})
+    check("a IA recebe o nome dado pelo usuário", "“Eric Jr”" in context and "Atenda por ele" in context, context)
+    check("sem nome, nada entra no contexto", "nome" not in base.mascot_context({}).lower())
+    check("o nome tem um valor padrão no config", Settings().mascot_name == "")
+
+
+def test_yes_no() -> None:
+    q = talk.yes_no_question
+    check("“Posso enviar o rascunho?” é pergunta de sim ou não", q("Escrevi o rascunho. Posso enviar o rascunho?"))
+    check("“Quer que eu abra?” também", q("Quer que eu abra o calendário?"))
+    check("com negrito e emoji no fim", q("Achei 3 arquivos. **Apago os três?** 👍"))
+    check("“posso enviar ou não?” ainda é sim ou não", q("Posso enviar ou não?"))
+    check("pergunta aberta não é", not q("Qual pasta você prefere?") and not q("O que você quer fazer?")
+          and not q("Como prefere?"))
+    check("pergunta de escolha não é", not q("Envio agora ou depois?"))
+    check("resposta sem pergunta não é", not q("Feito.") and not q(""))
+    check("pergunta dentro de um bloco de código não conta", not q("```py\nx?\n```\nFeito."))
+    check("vale a última pergunta", q("Qual pasta? Achei a Downloads. Uso essa?"))
+
+
+def test_memory() -> None:
+    from datetime import datetime
+
+    from claude_gesture_mcp import memory
+
+    folder = tempfile.mkdtemp(prefix="cgm-memoria-")
+    day = datetime(2026, 12, 18)
+    check("memória vazia no começo", memory.facts(folder) == [] and memory.context(folder) == "")
+    check("guardar um fato", memory.save(folder, "O servidor Atena só responde com a VPN ligada.", day) == "Guardado.")
+    check("o fato ganha a data", memory.facts(folder) == ["O servidor Atena só responde com a VPN ligada. (18/12/2026)"])
+    check("o mesmo fato não entra duas vezes",
+          memory.save(folder, "o servidor atena só responde com a VPN ligada.", day) == "Já estava guardado.")
+    for secret in ("senha: hunter2", "token = abc123", "cartão 4111 1111 1111 1111"):
+        try:
+            memory.save(folder, secret, day)
+            refused = False
+        except ValueError:
+            refused = True
+        check(f"segredo é recusado ({secret.split()[0]})", refused)
+    try:
+        memory.save(folder, "x" * (memory.MAX_FACT + 1), day)
+        long_refused = False
+    except ValueError:
+        long_refused = True
+    check("fato longo demais é recusado", long_refused)
+    memory.save(folder, "O navegador do dia a dia é o Vivaldi.", day)
+    check("o contexto traz os fatos em lista", memory.context(folder).count("\n- ") == 1
+          and "Vivaldi" in memory.context(folder))
+    check("o arquivo é texto legível", open(memory.path(folder), encoding="utf-8").read().startswith("# Memória"))
+    check("esquecer apaga pelo trecho", memory.forget(folder, "vivaldi") == ["O navegador do dia a dia é o Vivaldi. (18/12/2026)"]
+          and len(memory.facts(folder)) == 1)
+    for n in range(memory.MAX_FACTS + 5):
+        memory.save(folder, f"Fato número {n}.", day)
+    check("a memória guarda no máximo os fatos mais novos", len(memory.facts(folder)) == memory.MAX_FACTS
+          and memory.facts(folder)[-1].startswith(f"Fato número {memory.MAX_FACTS + 4}."))
+    check("o contexto respeita o tamanho", len(memory.context(folder, 300)) <= 300)
+    context = base.mascot_context({"memory": memory.context(folder, 200)})
+    check("a memória entra no bloco de contexto", "Memória" in context and "Fato número" in context)
+
+
+def test_browser_and_prompt() -> None:
+    prompt = base.system_prompt(browser=True)
+    check("com o navegador, o prompt ensina a usar o Claude in Chrome", "Claude in Chrome" in prompt
+          and "tabs_context_mcp" in prompt)
+    check("sem o navegador, o prompt não promete o que não existe",
+          "Claude in Chrome" not in base.system_prompt(browser=False))
+    check("o prompt põe linha de comando antes da tela", prompt.index("1. Linha de comando") < prompt.index("7. Por último, a tela"))
+    check("o prompt pede para olhar antes de perguntar", "Antes de perguntar, olhe" in prompt)
+    check("o prompt ensina a usar a memória", "memory_save" in prompt)
+    check("o navegador tem rótulo em português",
+          describe("mcp__claude-in-chrome__navigate", {"url": "https://example.com"}) == "Navegador: abrir https://example.com"
+          and describe("mcp__claude-in-chrome__computer", {"action": "left_click"}) == "Navegador: clicar"
+          and describe("mcp__claude-in-chrome__get_page_text", {}) == "Navegador: ler o texto da página")
+    check("trazer janela mostra o nome dela", describe("mcp__claude-gesture__window_focus", {"window": "Bloco de Notas"})
+          == "Trazer a janela “Bloco de Notas” para a frente")
+    check("memória tem rótulo", describe("mcp__claude-gesture__memory_save", {"fact": "usa Vivaldi"})
+          == "Guardar na memória: usa Vivaldi")
+    from claude_gesture_mcp.config import load_settings
+
+    saved = os.environ.get("CLAUDE_GESTURE_CONFIG")
+    folder = tempfile.mkdtemp(prefix="cgm-config-")
+    os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(folder, "config.json")
+    try:
+        with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as fh:
+            fh.write('{"mascot_position": [960, 516], "mascot_panel_open": false}')
+        loaded = load_settings()
+        check("o lugar salvo volta como lista de números", loaded.mascot_position == [960, 516]
+              and loaded.mascot_panel_open is False, repr(loaded.mascot_position))
+        with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as fh:
+            fh.write('{"mascot_position": "canto"}')
+        check("um lugar inválido é ignorado", load_settings().mascot_position == [])
+    finally:
+        if saved is None:
+            os.environ.pop("CLAUDE_GESTURE_CONFIG", None)
+        else:
+            os.environ["CLAUDE_GESTURE_CONFIG"] = saved
+    defaults = Settings()
+    check("navegador ligado por padrão e o lugar do mascote vazio",
+          defaults.chat_browser and defaults.mascot_position == [] and defaults.mascot_panel_open
+          and not defaults.mascot_gestures_on)
+
+
+WHICH_DESKTOP = """
+import ctypes
+user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+user32.GetThreadDesktop.restype = ctypes.c_void_p
+desk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+name = ctypes.create_unicode_buffer(256)
+user32.GetUserObjectInformationW(ctypes.c_void_p(desk), 2, name, 512, None)
+print("área de trabalho:", name.value)
+"""
+
+
+def test_hidden_desktop() -> None:
+    import hidden_desktop
+
+    code, output = hidden_desktop.run(
+        [sys.executable, "-c", WHICH_DESKTOP], dict(os.environ), 30)
+    check("um programa roda na área de trabalho oculta e devolve a saída",
+          code == 0 and "claude-gesture-testes" in output, output)
+    code, _output = hidden_desktop.run([sys.executable, "-c", "import time; time.sleep(30)"], dict(os.environ), 1)
+    check("tempo esgotado encerra o programa", code == -1)
 
 
 def test_attachments() -> None:
@@ -1391,7 +1595,8 @@ def test_speaker_pause() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_yes_no, test_memory,
+                 test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
                  test_talk, test_recorder_talk, test_speaker_pause):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:

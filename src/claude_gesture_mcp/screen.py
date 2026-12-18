@@ -8,6 +8,7 @@ para pixels físicos usando o quadro (``Frame``) da última captura.
 from __future__ import annotations
 
 import io
+import os
 import threading
 from dataclasses import dataclass
 
@@ -84,6 +85,16 @@ def monitor_rect(index: int | None) -> dict:
     return mons[index]
 
 
+def _fake_screen(left: int, top: int, width: int, height: int) -> Image.Image:
+    """Uma tela inventada, com degradê e faixas, para os testes rodarem onde não há tela para capturar.
+    Cada ponto depende da posição na área de trabalho: recortes da mesma região batem entre si."""
+    import numpy as np
+
+    ys, xs = np.mgrid[top:top + height, left:left + width]
+    pixels = np.stack([(xs // 4) % 256, (ys // 4) % 256, ((xs + ys) // 64 % 2) * 200 + 30], axis=-1)
+    return Image.fromarray(pixels.astype("uint8"), "RGB")
+
+
 def _scaled_size(w: int, h: int, max_edge: int) -> tuple[int, int]:
     longest = max(w, h)
     if max_edge <= 0 or longest <= max_edge:
@@ -93,6 +104,8 @@ def _scaled_size(w: int, h: int, max_edge: int) -> tuple[int, int]:
 
 
 def _grab(left: int, top: int, width: int, height: int) -> Image.Image:
+    if os.environ.get("CLAUDE_GESTURE_FAKE_SCREEN") == "1":  # testes numa área de trabalho oculta: sem tela
+        return _fake_screen(left, top, width, height)
     with mss.MSS() as sct:
         shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
     return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")

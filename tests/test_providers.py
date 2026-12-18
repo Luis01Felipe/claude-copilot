@@ -407,6 +407,44 @@ def test_claude_catalog() -> None:
     check("os outros erros continuam chegando como erro, com o motivo",
           result == (True, "a rede caiu") and not client.closed, str(result))
 
+    # ---- navegador do Claude in Chrome: ligado pelo --chrome; o que só lê roda sem perguntar
+    options = ClaudeBackend(settings_for(), RecordingHost())._options()
+    check("o chat do Claude liga o navegador do Chrome", options.extra_args == {"chrome": None})
+    check("ler a página e ver as abas não pede aprovação; clicar e navegar pede",
+          "mcp__claude-in-chrome__get_page_text" in options.allowed_tools
+          and "mcp__claude-in-chrome__tabs_context_mcp" in options.allowed_tools
+          and "mcp__claude-in-chrome__navigate" not in options.allowed_tools
+          and "mcp__claude-in-chrome__computer" not in options.allowed_tools)
+    check("ler uma página pública (WebFetch) não pede aprovação", "WebFetch" in options.allowed_tools)
+    check("o prompt do Claude fala do navegador", "Claude in Chrome" in options.system_prompt)
+    off = ClaudeBackend(settings_for(chat_browser=False), RecordingHost())._options()
+    check("desligado nos ajustes, o navegador some", off.extra_args == {}
+          and not any("claude-in-chrome" in tool for tool in off.allowed_tools)
+          and "Claude in Chrome" not in off.system_prompt)
+
+    # ---- erro da API que chega como resposta ("API Error: 529 {...}"): não vira balão, vira o motivo
+    from claude_agent_sdk import AssistantMessage as _Assistant
+    from claude_agent_sdk import TextBlock as _Text
+
+    overloaded = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+
+    class OverloadedClient(LimitClient):
+        async def receive_response(self):
+            yield SystemMessage(subtype="init", data={"session_id": "conversa-529"})
+            yield _Assistant(content=[_Text(text=overloaded)], model="claude", error="server_error")
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                                session_id="conversa-529", result=overloaded)
+
+    host = RecordingHost()
+    backend = ClaudeBackend(settings_for(), host)
+    backend._client = OverloadedClient()
+    backend._connected = ("", "")
+    result = asyncio.run(backend.turn("oi", []))
+    check("erro da API que chega como resposta não aparece como balão",
+          not any("API Error" in str(event) for event in host.events), str(host.events)[:200])
+    check("o erro da API vira o motivo do turno, mesmo com o resultado marcado como sucesso",
+          result == (True, overloaded), str(result))
+
     # ---- login vencido: o erro em inglês não vai para o balão; o mascote recebe um aviso próprio
     from claude_agent_sdk import AssistantMessage, TextBlock
 
@@ -675,7 +713,7 @@ def test_codex_parsing() -> None:
     check("ferramenta MCP do Codex usa o resumo do projeto", codex.summarize({
         "type": "mcpToolCall", "server": "claude-gesture", "tool": "screenshot", "arguments": {}}) == "Ver a tela")
     check("ferramenta de outro servidor MCP mostra servidor e nome",
-          describe("mcp__github__create_issue", {"title": "x"}).startswith("github: create_issue"))
+          describe("mcp__github__create_issue", {"title": "x"}) == "github: create issue (title: x)")
 
 
 def test_skills() -> None:

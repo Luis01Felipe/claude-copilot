@@ -57,6 +57,13 @@ class Settings:
     mascot_scale: float = 1.0
     mascot_panel_width: int = 400
     mascot_panel_height: int = 620
+    # Como o mascote estava ao fechar, para abrir do mesmo jeito: lugar na tela (canto de baixo, à direita,
+    # em pixels da área de trabalho; vazio = canto do monitor principal), painel aberto e gestos ligados.
+    mascot_position: list = field(default_factory=list)
+    mascot_panel_open: bool = True
+    mascot_gestures_on: bool = False
+    # O nome do seu mascote: aparece no painel e a IA atende por ele. Vazio = "Gesto".
+    mascot_name: str = ""
     # Fala as respostas do chat em voz alta (botão Voz).
     mascot_speak_replies: bool = True
 
@@ -83,6 +90,9 @@ class Settings:
     # Claude: carrega também os servidores MCP e conectores da sua conta do Claude Code. Dá mais
     # ferramentas, mas cada conversa começa com um contexto bem maior e gasta mais do plano.
     chat_user_mcps: bool = False
+    # O chat do Claude controla o Chrome (ou Edge) pela extensão Claude in Chrome: abre páginas, lê o texto
+    # delas, preenche formulários. Sem a extensão, nada muda.
+    chat_browser: bool = True
     # Modelos locais: servidores MCP extras, no formato {"mcpServers": {...}}. Vazio = <projeto>/mcp.json.
     mcp_config: str = ""
     # Endereço dos servidores locais. Vazio = o padrão (Ollama 127.0.0.1:11434, LM Studio 127.0.0.1:1234).
@@ -184,6 +194,10 @@ def load_settings() -> Settings:
                     value = float(value)
                 elif isinstance(default, dict):
                     value = {str(k): str(v) for k, v in dict(value).items()}
+                elif isinstance(default, list):
+                    if not isinstance(value, list):
+                        raise TypeError("não é uma lista")
+                    value = [int(v) for v in value]
                 else:
                     value = str(value)
             except (TypeError, ValueError):

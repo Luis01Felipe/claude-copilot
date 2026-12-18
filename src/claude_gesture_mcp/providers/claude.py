@@ -31,7 +31,11 @@ BUILTIN_TOOLS = ["Bash", "PowerShell", "Read", "Glob", "Grep", "Write", "Edit", 
                  "Monitor", "TaskStop", "ToolSearch", ASK_TOOL]
 # Rodam sem perguntar: só leem, ou param o que a própria IA iniciou. O subagente também: o que ele
 # fizer passa pela mesma aprovação.
-BUILTIN_AUTO = ["Read", "Glob", "Grep", "WebSearch", "Agent", "Task", "TaskStop", "ToolSearch"]
+BUILTIN_AUTO = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Agent", "Task", "TaskStop", "ToolSearch"]
+# O navegador da extensão Claude in Chrome (flag --chrome do Claude Code). Só o que lê roda sem perguntar.
+BROWSER_SERVER = "claude-in-chrome"
+BROWSER_READ = ["tabs_context_mcp", "read_page", "get_page_text", "find", "read_console_messages",
+                "read_network_requests", "list_connected_browsers"]
 # Comandos do Claude Code, com a descrição em português. Valem com as skills desligadas também.
 COMMANDS = {
     "compact": "Resume a conversa até aqui para liberar contexto",
@@ -105,6 +109,7 @@ class _Turn:
     detail: str = ""
     limited: bool = False  # parou no limite de passos
     logged_out: bool = False  # o login do Claude Code venceu
+    failed: str = ""  # erro da API que chegou como mensagem ("API Error: 529 ...")
 
 
 def _task_note(message) -> str:
@@ -170,13 +175,15 @@ class ClaudeBackend(Backend):
         user_config = s.chat_skills or s.chat_user_mcps
         return ClaudeAgentOptions(
             tools=list(BUILTIN_TOOLS) + ([SKILL_TOOL] if s.chat_skills else []),
-            allowed_tools=BUILTIN_AUTO + [PREFIX + name for name in sorted(AUTO_ALLOW)],
+            allowed_tools=BUILTIN_AUTO + [PREFIX + name for name in sorted(AUTO_ALLOW)]
+            + ([f"mcp__{BROWSER_SERVER}__{name}" for name in BROWSER_READ] if s.chat_browser else []),
+            extra_args={"chrome": None} if s.chat_browser else {},
             mcp_servers={SERVER_NAME: {"type": "stdio", **gesture_server()}},
             # Sem os MCPs do usuário, só o servidor deste projeto entra: o contexto fica dez vezes menor.
             strict_mcp_config=not s.chat_user_mcps,
             setting_sources=["user"] if user_config else [],
             skills="all" if s.chat_skills else None,
-            system_prompt=system_prompt(self.who),
+            system_prompt=system_prompt(self.who, browser=s.chat_browser),
             can_use_tool=self._can_use_tool,
             # No modo automático, a verificação de segurança do Claude Code aprova ou barra cada ação.
             # O que ela não consegue verificar vem perguntar ao usuário, em vez de ser recusado.
@@ -397,10 +404,15 @@ class ClaudeBackend(Backend):
                     and not message.parent_tool_use_id):
                 self.host.delta(delta.get("text", ""))
         elif isinstance(message, AssistantMessage):
+            inner = bool(getattr(message, "parent_tool_use_id", None))  # mensagem de um subagente
             if getattr(message, "error", None) == "authentication_failed":
                 state.logged_out = True  # o texto desta mensagem é o erro em inglês: o mascote explica melhor
                 return
-            inner = bool(getattr(message, "parent_tool_use_id", None))  # mensagem de um subagente
+            failure = _failure(message)
+            if failure:  # "API Error: 529 {...}" não é resposta: vira o motivo da falha, que o mascote traduz
+                if not inner:
+                    state.failed = failure
+                return
             for block in message.content:
                 if isinstance(block, TextBlock) and block.text.strip():
                     if not inner:  # do subagente, só o resultado interessa
@@ -412,9 +424,12 @@ class ClaudeBackend(Backend):
                 state.error, state.detail, state.limited = True, STEP_LIMIT, True
             elif message.is_error:
                 state.error = True
-                state.detail = str(message.result or "; ".join(map(str, message.errors or [])) or message.subtype)
-                if state.logged_out or login_problem(state.detail):
-                    state.logged_out, state.detail = True, LOGIN_NEEDED
+                state.detail = str(state.failed or message.result or "; ".join(map(str, message.errors or []))
+                                   or message.subtype)
+            elif state.failed:
+                state.error, state.detail = True, state.failed
+            if state.error and not state.limited and (state.logged_out or login_problem(state.detail)):
+                state.logged_out, state.detail = True, LOGIN_NEEDED
             if self._native:  # no modo automático, quem barrou foi a verificação de segurança
                 for denial in message.permission_denials or []:
                     if isinstance(denial, dict) and denial.get("tool_name"):
@@ -562,11 +577,22 @@ def login_problem(text: str) -> bool:
     return bool(_LOGIN.search(text or ""))
 
 
+def _failure(message) -> str:
+    """O texto de uma mensagem do Claude Code que é, na verdade, um erro da API."""
+    from claude_agent_sdk import TextBlock
+
+    text = " ".join(block.text.strip() for block in message.content if isinstance(block, TextBlock)).strip()
+    if getattr(message, "error", None):
+        return text or str(message.error)
+    return text if text.startswith("API Error") else ""
+
+
 def friendly(exc: BaseException) -> str:
     name = type(exc).__name__
     if name == "CLINotFoundError":
         return "O Claude Code não foi encontrado para o chat."
     text = str(exc).strip() or name
-    if login_problem(text) or "login" in text.lower() or "auth" in text.lower() or "401" in text:
+    # "401" só como número solto: dentro de um request_id ("req_0114011...") não é login vencido.
+    if login_problem(text) or re.search(r"\blogin\b|\bauth(?:entication)?\b|(?<![\w])401(?![\w])", text, re.I):
         return LOGIN_NEEDED
-    return text[:300]
+    return text[:2000]  # inteiro: o mascote tira o motivo de dentro do JSON, e um corte o quebraria
