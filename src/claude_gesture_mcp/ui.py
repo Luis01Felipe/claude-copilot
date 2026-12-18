@@ -189,7 +189,7 @@ QToolTip {{ background: #12161A; color: {TEXT}; border: 1px solid {BORDER}; padd
 
 ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
          "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power", "spark", "check", "plug",
-         "refresh", "forward", "down", "file", "copy", "name", "globe")
+         "refresh", "forward", "down", "file", "copy", "name", "globe", "palette")
 
 
 def stylesheet(scale: float) -> str:
@@ -291,6 +291,21 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
     elif name == "name":  # crachá com o nome
         p.drawRoundedRect(QRectF(4, 7.5, 16, 12), 2.5, 2.5)
         _lines(p, (12, 4.5, 12, 7.5), (7.5, 12, 16.5, 12), (9.5, 15.7, 14.5, 15.7))
+    elif name == "palette":  # paleta de pintor com três tintas
+        path = QPainterPath()
+        path.moveTo(12, 4.5)
+        path.cubicTo(6.5, 4.5, 4, 8.5, 4.5, 12.5)
+        path.cubicTo(5, 17, 9, 19.5, 12.5, 19.5)
+        path.cubicTo(14.5, 19.5, 14.6, 17.6, 13.6, 16.5)
+        path.cubicTo(12.6, 15.3, 13.6, 13.8, 15.2, 13.8)
+        path.lineTo(17, 13.8)
+        path.cubicTo(18.8, 13.8, 19.6, 12.6, 19.5, 11)
+        path.cubicTo(19.2, 7.2, 16, 4.5, 12, 4.5)
+        p.drawPath(path)
+        p.setBrush(c)
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, y in ((8.6, 11.5), (11, 8), (15, 8.6)):
+            p.drawEllipse(QPointF(x, y), 1.4, 1.4)
     elif name == "trash":
         _lines(p, (5, 7.5, 19, 7.5), (10, 4.5, 14, 4.5), (7, 7.5, 8, 19), (8, 19, 16, 19), (16, 19, 17, 7.5),
                (10.5, 10.5, 10.5, 16), (13.5, 10.5, 13.5, 16))

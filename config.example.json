@@ -23,6 +23,9 @@
 
   "mascot_enabled": true,
   "mascot_name": "",
+  "mascot_color": "",
+  "mascot_eyes": "",
+  "mascot_accessory": "",
   "mascot_speak_replies": true,
   "mascot_scale": 1.0,
   "mascot_panel_width": 400,
@@ -50,6 +53,7 @@
   "chat_user_mcps": false,
   "skill_dirs": "",
   "mcp_config": "",
+  "mcp_enabled": {},
   "ollama_host": "",
   "lmstudio_host": "",
   "local_context_tokens": 16384,

@@ -260,12 +260,17 @@ def mascot_context(info: dict) -> str:
     ``size`` (largura, altura), ``primary``, ``window`` (título da janela que o usuário estava usando),
     ``auto`` (modo de permissões), ``gestures``, ``voice``, ``spoken`` (a mensagem foi ditada), ``talk``
     (modo conversa: o usuário fala e ouve, sem ler a tela), ``name`` (o nome que o usuário deu ao
-    mascote) e ``memory`` (os fatos guardados com `memory_save`). O que faltar não entra.
+    mascote), ``look`` (a aparência dele na tela, numa frase) e ``memory`` (os fatos guardados com
+    `memory_save`). O que faltar não entra.
     """
     lines = []
     name = " ".join(str(info.get("name") or "").split())
     if name:
         lines.append(f"Seu nome, dado pelo usuário: “{name}”. Atenda por ele e fale de si com esse nome.")
+    look = " ".join(str(info.get("look") or "").split())
+    if look:
+        lines.append(f"Sua aparência na tela: {look}. O usuário muda em Ajustes > Aparência, pelo menu de gestos "
+                     "ou pedindo (“fica azul”, “põe óculos”, “tema DJ”); o app já aplica o pedido sozinho.")
     if info.get("spoken"):
         lines.append("Mensagem ditada por voz: pode ter erros de transcrição.")
     if info.get("talk"):

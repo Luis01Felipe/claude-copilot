@@ -64,6 +64,12 @@ class Settings:
     mascot_gestures_on: bool = False
     # O nome do seu mascote: aparece no painel e a IA atende por ele. Vazio = "Gesto".
     mascot_name: str = ""
+    # A aparência do mascote (Ajustes > Aparência). Cor do corpo: coral, azul, verde, lilas, mostarda,
+    # grafite ou uma cor "#RRGGBB"; olhos: redondos, grandes, ovais ou pontinhos; acessório: oculos, bone,
+    # fone, gravata ou vazio. Vazio = o padrão (coral, olhos redondos, sem acessório).
+    mascot_color: str = ""
+    mascot_eyes: str = ""
+    mascot_accessory: str = ""
     # Fala as respostas do chat em voz alta (botão Voz).
     mascot_speak_replies: bool = True
 
@@ -93,8 +99,12 @@ class Settings:
     # O chat do Claude controla o Chrome (ou Edge) pela extensão Claude in Chrome: abre páginas, lê o texto
     # delas, preenche formulários. Sem a extensão, nada muda.
     chat_browser: bool = True
-    # Modelos locais: servidores MCP extras, no formato {"mcpServers": {...}}. Vazio = <projeto>/mcp.json.
+    # Modelos locais: arquivo dos servidores MCP do mascote, no formato {"mcpServers": {...}}. Vazio =
+    # <projeto>/mcp.json. Os que você cola na aba MCPs ficam nele.
     mcp_config: str = ""
+    # Modelos locais: servidores MCP ligados ("on") e desligados ("off"), pelo nome. Os do arquivo do mascote
+    # vêm ligados; os encontrados no Claude Code, no app do Claude e no LM Studio vêm desligados.
+    mcp_enabled: dict = field(default_factory=dict)
     # Endereço dos servidores locais. Vazio = o padrão (Ollama 127.0.0.1:11434, LM Studio 127.0.0.1:1234).
     ollama_host: str = ""
     lmstudio_host: str = ""
