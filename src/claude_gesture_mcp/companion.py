@@ -55,7 +55,7 @@ from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
 from . import mcpservers  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
-from .camera import Camera  # noqa: E402
+from .camera import Camera, list_cameras  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
 from .config import Settings, load_settings, save_settings  # noqa: E402
 from .gesture_logic import FingerMenu, HandMarker  # noqa: E402
@@ -92,7 +92,9 @@ def claude_cli() -> str | None:
             return bundled
     return shutil.which("claude")
 GESTURE_LIST = 9  # quantas conversas ou skills o menu de gestos oferece (três partes de três)
-GESTURE_MENU_IDLE = 12.0  # segundos sem nenhuma escolha até o menu de gestos fechar sozinho
+GESTURE_MENU_IDLE = 3.0  # segundos sem nenhuma resposta da mão até o menu de gestos fechar sozinho
+# Responder à pergunta no fim da resposta da IA: True escolhe a segunda resposta ("Não", "depois").
+REPLY_POSES = {"thumbs_up": False, "pointing": False, "thumbs_down": True, "victory": True}
 PICTURES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
 DARK = ui.INK  # traço sobre o botão creme
 EFFORTS = {"": "Automática", "off": "Desligada", "on": "Ligada", "none": "Nenhuma", "minimal": "Mínima",
@@ -1113,6 +1115,8 @@ class GestureMenu(QWidget):
         self.foot.setObjectName("gmnote")
         self.foot.setContentsMargins(self.S(7), self.S(5), self.S(7), 0)
         self.box.addWidget(self.foot)
+        self.timer = MenuCountdown(self.k)  # quanto falta para o menu fechar sozinho
+        self.box.addWidget(self.timer)
 
     def S(self, value: float) -> int:
         return round(value * self.k)
@@ -1131,6 +1135,7 @@ class GestureMenu(QWidget):
             self.column.addWidget(row)
             self.rows[number] = row
         self.foot.setText(f"Dedos escolhem. Polegar para baixo {back}.")
+        self.timer.set_left(1.0)
         self.highlight(None, 0.0)
         self.adjustSize()
 
@@ -1148,15 +1153,43 @@ class GestureMenu(QWidget):
         return [row.findChild(QLabel, "poptext").text() for _number, row in sorted(self.rows.items())]
 
     def place(self, anchor: QRect, area: QRect) -> None:
-        """Fica ao lado da janela do mascote: à esquerda, ou à direita se não couber, sem sair da tela."""
+        """Sempre no mesmo canto: no alto da tela do mascote, do lado em que ele está. O lugar não depende
+        do tamanho do painel nem da página, então a mão encontra o menu sempre ali."""
         self.adjustSize()
-        size, gap = self.sizeHint(), self.S(8)
-        x = anchor.left() - size.width() - gap
-        if x < area.left():
-            x = anchor.right() + gap
-        x = max(area.left(), min(x, area.right() - size.width()))
-        y = max(area.top(), min(anchor.bottom() - size.height(), area.bottom() - size.height()))
-        self.move(x, y)
+        size, margin = self.sizeHint(), self.S(18)
+        if anchor.center().x() >= area.center().x():
+            x = area.right() - margin - size.width()
+        else:
+            x = area.left() + margin
+        self.move(max(area.left(), x), area.top() + margin)
+
+
+class MenuCountdown(QWidget):
+    """A linha fina embaixo do menu de gestos: encolhe até o menu fechar sozinho."""
+
+    def __init__(self, scale: float) -> None:
+        super().__init__()
+        self.k = scale
+        self.left = 1.0
+        self.setFixedHeight(max(3, round(9 * scale)))
+
+    def set_left(self, fraction: float) -> None:
+        fraction = max(0.0, min(1.0, fraction))
+        if abs(fraction - self.left) > 0.005:
+            self.left = fraction
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        side, thick = round(7 * self.k), max(2.0, 3 * self.k)
+        y = self.height() - thick
+        width = self.width() - 2 * side
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(ui.BORDER))
+        painter.drawRoundedRect(QRectF(side, y, width, thick), thick / 2, thick / 2)
+        painter.setBrush(QColor(ui.LIGHT))
+        painter.drawRoundedRect(QRectF(side, y, width * self.left, thick), thick / 2, thick / 2)
 
 
 class SlashMenu(QFrame):
@@ -1597,6 +1630,7 @@ class Companion(QWidget):
     frame_ready = Signal(object)
     hotkey = Signal(str)
     notice = Signal(str)
+    told = Signal(str)  # de outra thread: uma frase curta no balão do mascote
     session_changed = Signal(dict)  # da thread dos gestos: o que gravar no config.json
     gesture_answer = Signal(int, bool)
     mic_event = Signal(object)
@@ -1648,6 +1682,7 @@ class Companion(QWidget):
         self._mark_dictation = False  # o microfone está ditando o comentário de uma marcação
         self._name_dictation = False  # o microfone está ouvindo o nome novo do mascote
         self._name_menu: Popover | None = None
+        self._cameras: list[str] | None = None  # nomes lidos do Windows na primeira vez que a lista é aberta
         self._look_menu: Popover | None = None
         self._step_limited = False  # a IA parou no limite de passos e espera um "continue"
         self._login_needed = False  # o login do Claude Code venceu: a IA só volta depois de entrar de novo
@@ -1726,6 +1761,7 @@ class Companion(QWidget):
         self.frame_ready.connect(self._show_frame)
         self.hotkey.connect(self._on_hotkey)
         self.notice.connect(self._note)
+        self.told.connect(self._tell)
         self.session_changed.connect(lambda changes: self._save_session(**changes))
         self.gesture_answer.connect(self._answer_approval)
         self.mic_event.connect(self._on_mic_signal)
@@ -2147,6 +2183,9 @@ class Companion(QWidget):
                 ("Joinha", "Permite o pedido na tela. Se a resposta terminou numa pergunta de sim ou não "
                            "(“Posso enviar?”), <b>manda “Sim”</b> no chat."),
                 ("Polegar para baixo", "Nega o pedido. Na pergunta de sim ou não, <b>manda “Não”</b>."),
+                ("Escolha entre duas opções", "Em “Envio agora ou depois?”, <b>joinha ou 1 dedo</b> manda "
+                                              "“Agora” e <b>polegar para baixo ou 2 dedos</b> manda “Depois”. "
+                                              "Na de sim ou não, 1 dedo é sim e 2 dedos, não."),
                 ("Gesto do microfone, com ele aberto", "<b>Encerra a fala e envia</b> na hora."),
                 ("Mão aberta", "Parar."),
             ]),
@@ -2409,6 +2448,8 @@ class Companion(QWidget):
         menu.title("Gestos")
         menu.row("Gestos pela webcam", lambda _value: self._toggle_gestures(), "hand",
                  _key(s.hotkey_toggle_gestures), checked=running, keep_open=False)
+        menu.row("Câmera", self._show_camera_menu, "camera", value=short_name(self._camera_name(), 16),
+                 opens=True)
         menu.row("Mostrar a câmera", self._set_preview, "camera",
                  checked=self.engine.show_preview, enabled=running)
         menu.row("Menu pela mão aberta", self._set_gesture_menu, "menu", checked=s.mascot_gesture_menu,
@@ -2606,6 +2647,59 @@ class Companion(QWidget):
         menu.note("Enter salva. Dá para dizer também: “vou te chamar de …”.")
         self._name_menu = menu
         self._open_popover(menu, self.composer, above=True)
+
+    # ------------------------------------------------------------- câmera ----
+    def cameras(self, fresh: bool = False) -> list[str]:
+        """Os nomes das câmeras deste computador, na ordem dos números do `camera_index`."""
+        if fresh or self._cameras is None:
+            self._cameras = list_cameras()
+        names = list(self._cameras)
+        index = self.settings.camera_index
+        while len(names) <= index:  # a câmera guardada não apareceu na lista: ela continua escolhível
+            names.append(f"Câmera {len(names) + 1}")
+        return names
+
+    def _camera_name(self) -> str:
+        names = self._cameras or []
+        index = self.settings.camera_index
+        return names[index] if 0 <= index < len(names) else f"Câmera {index + 1}"
+
+    def _show_camera_menu(self) -> None:
+        menu = Popover(self, self.k, self.S(264))
+        menu.title("Câmera dos gestos")
+        for index, name in enumerate(self.cameras(fresh=True)):
+            menu.row(name, lambda _value, index=index: self.set_camera(index), "camera",
+                     selected=index == self.settings.camera_index, keep_open=False)
+        menu.note("A troca vale na hora, mesmo com os gestos ligados.")
+        self._open_popover(menu, self.btn_menu, align_right=True)
+
+    def set_camera(self, index: int) -> None:
+        """Troca a câmera dos gestos e grava a escolha. Abrir a câmera nova leva um instante: fica numa
+        thread, e se ela não abrir a anterior continua."""
+        old = self.settings.camera_index
+        if index == old:
+            return
+        self.settings.camera_index = index
+        try:
+            save_settings({"camera_index": index})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
+        name = self._camera_name()
+
+        def work() -> None:
+            try:
+                self.camera.switch(index)
+            except Exception as exc:  # noqa: BLE001 - o motivo vai para o aviso
+                self.settings.camera_index = old
+                try:
+                    save_settings({"camera_index": old})
+                except (OSError, ValueError):
+                    pass
+                self.notice.emit(f"A câmera “{name}” não abriu, então continuo com a anterior. {exc}")
+                return
+            self.told.emit(f"Câmera dos gestos: {name}.")
+
+        threading.Thread(target=work, name="camera-switch", daemon=True).start()
 
     def _show_name_menu(self) -> None:
         menu = Popover(self, self.k, self.S(264))
@@ -3900,6 +3994,12 @@ class Companion(QWidget):
                 items.append({"label": "Nenhum servidor encontrado", "enabled": False})
             items.append({"label": "Abrir a aba MCPs", "run": self.show_mcps})
             return "MCPs dos modelos locais", items
+        if page == "camera":
+            # a escolha vale na hora: o menu fica aberto para ver a imagem nova na prévia
+            return "Câmera dos gestos", [
+                {"label": name, "value": mark(index == s.camera_index), "stay": True,
+                 "run": lambda index=index: self.set_camera(index)}
+                for index, name in enumerate(self.cameras())]
         if page == "update":
             return "Atualização", [
                 {"label": "Atualizar sozinho", "value": on_off(s.auto_update), "stay": True,
@@ -3910,6 +4010,7 @@ class Companion(QWidget):
             items = [
                 {"label": "Ler as respostas em voz alta", "value": on_off(self.voice_on), "stay": True,
                  "run": lambda: self._set_voice(not self.voice_on)},
+                {"label": "Câmera", "go": "camera", "value": short_name(self._camera_name(), 14)},
                 {"label": "Mostrar a câmera", "value": on_off(self.engine.show_preview), "stay": True,
                  "run": lambda: self._set_preview(not self.engine.show_preview)},
                 {"label": "Tamanho da interface", "go": "scale", "value": f"{round(s.mascot_scale * 100)}%"},
@@ -4066,12 +4167,14 @@ class Companion(QWidget):
             return
         candidate, progress, chosen = self._finger.update(pose, now)
         if candidate is not None or self._menu_seen is None:
-            self._menu_seen = now
+            self._menu_seen = now  # a mão está respondendo: o tempo recomeça
         self._gmenu.highlight(candidate, progress)
         if chosen is not None:
             self._menu_pick(chosen)
         elif now - self._menu_seen > GESTURE_MENU_IDLE:
-            self.close_gesture_menu()  # ninguém escolheu nada: o menu não fica esquecido na tela
+            self.close_gesture_menu()  # sem resposta em 3 s: o menu fecha e não atrapalha
+        else:
+            self._gmenu.timer.set_left(1.0 - (now - self._menu_seen) / GESTURE_MENU_IDLE)
 
     def _set_gesture_menu(self, enabled: bool) -> None:
         self.settings.mascot_gesture_menu = bool(enabled)
@@ -4673,23 +4776,49 @@ class Companion(QWidget):
                                          [errors.MIC], "asking", str(event[1])))
 
     # -------------------------------------------------------- ações do painel ----
+    def _reply_choices(self) -> tuple[str, str] | None:
+        """As duas respostas que a mão pode dar à última resposta da IA, se ela terminou numa pergunta e
+        ainda espera o usuário: ("Sim", "Não") na de sim ou não, as duas opções na de escolha ("Envio
+        agora ou depois?" dá ("Agora", "Depois")). None se não há o que responder com a mão."""
+        messages = self.chat_data["messages"]
+        if (self.chat.busy or self._approvals or self._questions or not messages
+                or messages[-1].get("role") != "claude"):
+            return None
+        text = messages[-1].get("text", "")
+        if talk.yes_no_question(text):
+            return "Sim", "Não"
+        options = talk.binary_choice(text)
+        return tuple(option[:1].upper() + option[1:] for option in options) if options else None
+
     def _yes_no_pending(self) -> bool:
         """A última resposta da IA terminou numa pergunta de sim ou não e ainda espera o usuário."""
-        messages = self.chat_data["messages"]
-        return (not self.chat.busy and not self._approvals and not self._questions and bool(messages)
-                and messages[-1].get("role") == "claude" and talk.yes_no_question(messages[-1].get("text", "")))
+        return self._reply_choices() == ("Sim", "Não")
 
     def _offer_yes_no(self) -> None:
-        if self.engine.running and self._yes_no_pending():
+        choices = self._reply_choices()
+        if not self.engine.running or choices is None:
+            return
+        if choices == ("Sim", "Não"):
             self._hint("Joinha responde sim; polegar para baixo, não.", 10)
+        else:
+            self._hint(f"Joinha ou 1 dedo: “{short_name(choices[0], 24)}”. "
+                       f"Polegar para baixo ou 2 dedos: “{short_name(choices[1], 24)}”.", 12)
+
+    def _answer_choice(self, second: bool) -> None:
+        """Manda no chat, como se tivesse sido escrita, a primeira ou a segunda resposta: "Sim" ou "Não"
+        na pergunta de sim ou não, a opção escolhida na de escolha."""
+        choices = self._reply_choices()
+        if choices is None:
+            return
+        beep("stop" if second else "ok")
+        self._set_panel(True)
+        self._show_page(PAGE_CHAT)
+        self.input.setPlainText(choices[1] if second else choices[0])
+        self._send()
 
     def _answer_yes_no(self, yes: bool) -> None:
         """Joinha responde "Sim" e polegar para baixo responde "Não" no chat, como se tivessem sido escritos."""
-        beep("ok" if yes else "stop")
-        self._set_panel(True)
-        self._show_page(PAGE_CHAT)
-        self.input.setPlainText("Sim" if yes else "Não")
-        self._send()
+        self._answer_choice(not yes)
 
     def _save_session(self, **changes) -> None:
         """Grava como o mascote está, para abrir igual da próxima vez."""
@@ -4929,8 +5058,10 @@ class Companion(QWidget):
                             self.recorder.finish()
                             beep("ok")
                         continue
-                    if not command and pose in ("thumbs_up", "thumbs_down") and self._yes_no_pending():
-                        self._answer_yes_no(pose == "thumbs_up")
+                    if not command and pose in REPLY_POSES and self._reply_choices() is not None:
+                        # Joinha ou 1 dedo: a primeira resposta ("Sim", "agora"); polegar para baixo ou
+                        # 2 dedos: a segunda ("Não", "depois").
+                        self._answer_choice(REPLY_POSES[pose])
                         continue
                     if command and now - self._command_t > 3.0:
                         self._command_t = now

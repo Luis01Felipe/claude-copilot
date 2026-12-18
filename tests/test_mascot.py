@@ -40,7 +40,7 @@ from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
 from claude_gesture_mcp.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 from test_engine import FakeCamera, Script  # noqa: E402
-from test_logic import FIST, OPEN, frame_hands, hand, thumbs  # noqa: E402
+from test_logic import FIST, OPEN, POINTING, VICTORY, frame_hands, hand, thumbs  # noqa: E402
 
 ROCK = {k: v for k, v in FIST.items() if k not in (8, 7, 6, 20, 19, 18)}
 
@@ -1464,10 +1464,11 @@ def main() -> None:
     check("mascote copia a mão aberta", window.mascot._targets == [1.0] * 5, str(window.mascot._targets))
     check("estado dos gestos no painel", "mão aberta" in window.status.toolTip(), window.status.toolTip())
     shot("1-painel")
+    pump(0.8)  # a mão aberta precisa ficar parada 1,2 s para chamar o menu
     check("mão aberta parada abre o menu de gestos",
           window._gmenu is not None and window._gmenu.isVisible() and window._hand_timer.isActive()
           and window._gmenu.heading.text() == "Menu de gestos")
-    pump(1.6)
+    pump(1.2)
     check("a mão aberta que chamou o menu, ainda levantada, não escolhe a opção 4",
           window._gmenu is not None and window._gmenu.part.text() == "1 de 3"
           and window._gmenu.labels()[0] == "Pausar a IA")
@@ -1541,6 +1542,47 @@ def main() -> None:
     script.hands = []
     pump(0.2)
     check("joinha numa pergunta aberta (“Qual pasta?”) não manda nada", len(chat.sent) == sent, str(chat.sent[-2:]))
+
+    def reply_with(shape) -> list[str]:
+        """Segura a mão por um instante e devolve o que foi para o chat."""
+        before = len(chat.sent)
+        script.hands = []
+        pump(0.3)
+        script.hands = [shape]
+        pump(1.2)
+        script.hands = []
+        pump(0.2)
+        return chat.sent[before:]
+
+    chat.finish("Pronto, o e-mail está escrito. Envio agora ou depois?")
+    pump(0.2)
+    check("joinha na escolha “agora ou depois” manda a primeira opção", reply_with(thumbs(True)) == ["Agora"],
+          str(chat.sent[-2:]))
+    chat.finish("Ok. Quer que eu mande hoje ou amanhã?")
+    pump(0.2)
+    window._offer_yes_no()
+    check("a dica ensina qual gesto manda cada opção",
+          "1 dedo: “Hoje”" in window.mic_hint.full() and "2 dedos: “Amanhã”" in window.mic_hint.full(),
+          window.mic_hint.full())
+    check("polegar para baixo manda a segunda opção", reply_with(thumbs(False)) == ["Amanhã"], str(chat.sent[-2:]))
+    chat.finish("Prefere o rascunho curto ou o longo?")
+    pump(0.2)
+    check("1 dedo manda a primeira opção", reply_with(hand(POINTING)) == ["O rascunho curto"], str(chat.sent[-2:]))
+    chat.finish("Vamos pelo atalho ou pela rodovia?")
+    pump(0.2)
+    check("2 dedos manda a segunda opção", reply_with(hand(VICTORY)) == ["Pela rodovia"], str(chat.sent[-2:]))
+    chat.finish("Apago os três arquivos?")
+    pump(0.2)
+    check("na pergunta de sim ou não, 1 dedo é “Sim”", reply_with(hand(POINTING)) == ["Sim"], str(chat.sent[-2:]))
+    chat.finish("Arquivo a conversa?")
+    pump(0.2)
+    check("e 2 dedos é “Não”", reply_with(hand(VICTORY)) == ["Não"], str(chat.sent[-2:]))
+    chat.finish("Mando em PDF, em Word ou em texto?")
+    pump(0.2)
+    check("com três opções, os dedos não respondem", reply_with(hand(VICTORY)) == [], str(chat.sent[-2:]))
+    chat.finish("Feito.")
+    pump(0.2)
+    check("sem pergunta no fim, 1 dedo não manda nada", reply_with(hand(POINTING)) == [], str(chat.sent[-2:]))
 
     # ------------------------------ gestos do copiloto: moldura e passar a mão
     menu = window._settings_menu()
@@ -1747,9 +1789,20 @@ def main() -> None:
           and menu.part.text() == "1 de 3", f"{labels()} {menu.part.text()}")
     check("o menu não tira o foco de quem o usuário está usando", not menu.isActiveWindow())
     area = window.screen().availableGeometry()
-    check("o menu fica ao lado do mascote, dentro da tela",
-          area.contains(menu.frameGeometry()) and not menu.frameGeometry().intersects(window.frameGeometry()),
-          f"{menu.frameGeometry()} x {window.frameGeometry()}")
+    right_side = window.frameGeometry().center().x() >= area.center().x()
+    corner_x = (menu.frameGeometry().right() >= area.right() - menu.S(40) if right_side
+                else menu.frameGeometry().left() <= area.left() + menu.S(40))
+    check("o menu fica sempre no alto da tela, no canto do lado do mascote",
+          area.contains(menu.frameGeometry()) and corner_x and menu.y() <= area.top() + menu.S(40),
+          f"{menu.frameGeometry()} em {area}")
+    spot = menu.pos()
+    window._set_panel(False)
+    window._show_menu_page()
+    check("o lugar do menu não muda com o painel fechado", window._gmenu.pos() == spot,
+          f"{window._gmenu.pos()} x {spot}")
+    window._set_panel(True)
+    window._show_menu_page()
+    check("o menu mostra o tempo até fechar sozinho", menu.timer.isVisible() and menu.timer.left == 1.0)
     window._finger.reset(blocked=4)  # como ao abrir: a mão aberta ainda está levantada
     window._menu_seen = None  # o relógio do teste anda à frente do relógio de verdade
     fingers_for(1.5, "open_palm")
@@ -1790,6 +1843,17 @@ def main() -> None:
     choose("victory")
     check("dois dedos ligam o modo automático", chat.auto and window._gmenu is None)
     window._pick_auto(False)
+
+    # ---- sem resposta, o menu fecha sozinho em 3 s
+    reopen()
+    fingers_for(1.5, None)
+    left = window._gmenu.timer.left if window._gmenu is not None else -1
+    check("o tempo do menu vai acabando sem resposta", 0.35 < left < 0.65, str(left))
+    fingers_for(0.4, "victory")
+    check("a mão respondendo recomeça o tempo", window._gmenu is not None and window._gmenu.timer.left > 0.9)
+    fingers_for(0.2, None)
+    fingers_for(3.2, None)
+    check("sem resposta por 3 s, o menu fecha sozinho", window._gmenu is None)
 
     reopen("three", "thumbs_down")
     check("polegar para baixo volta para a página anterior", labels()[:2] == ["Pausar a IA", "Nova conversa"]
@@ -1882,8 +1946,8 @@ def main() -> None:
     window.input.clear()
 
     reopen("four", "four", "pointing")
-    check("Ajustes começa pela voz, a câmera e o tamanho",
-          labels() == ["Ler as respostas em voz alta", "Mostrar a câmera", "Tamanho da interface", "Mais opções"],
+    check("Ajustes começa pela voz e pela câmera",
+          labels() == ["Ler as respostas em voz alta", "Câmera", "Mostrar a câmera", "Mais opções"],
           str(labels()))
     voice = window.voice_on
     choose("pointing")
@@ -1893,14 +1957,46 @@ def main() -> None:
           window._gmenu.rows[1].value.text() if window._gmenu else "fechado")
     choose("pointing")
     check("escolher de novo desfaz", window.voice_on is voice)
+    # ---- câmera dos gestos escolhida pelos dedos
+    from claude_gesture_mcp.config import load_settings as saved_settings
+
+    companion_module.list_cameras = lambda: ["Câmera da mesa", "Câmera do notebook"]
+    window._cameras = None
+    switched: list[int] = []
+    real_switch = window.camera.switch if hasattr(window.camera, "switch") else None
+    window.camera.switch = lambda index: switched.append(index)
+    window.settings.camera_index = 0
+    choose("victory")
+    check("Câmera pelos dedos lista as câmeras pelo nome e marca a atual",
+          labels() == ["Câmera da mesa", "Câmera do notebook"] and window._gmenu.rows[1].value.text() == "Atual",
+          str(labels()))
+    choose("victory")
+    pump(0.3)
+    check("dois dedos trocam a câmera na hora, gravam a escolha e o menu fica aberto",
+          switched == [1] and window.settings.camera_index == 1 and saved_settings().camera_index == 1
+          and window._gmenu is not None and window._gmenu.rows[2].value.text() == "Atual", str(switched))
+    choose("thumbs_down")
+    check("voltando, a linha Câmera mostra a câmera nova",
+          window._gmenu.rows[2].value.text().startswith("Câmera do"), window._gmenu.rows[2].value.text())
+    panel_menu = window._settings_menu()
+    check("Ajustes do painel tem a linha Câmera com a câmera em uso",
+          any(row.text == "Câmera" and row.value.startswith("Câmera do") for row in panel_menu.rows))
+    panel_menu.close()
+    window.set_camera(0)
+    pump(0.3)
+    if real_switch is not None:
+        window.camera.switch = real_switch
     choose("four")
     choose("four")
-    check("a atualização, os comandos e desligar os gestos ficam no fim dos ajustes",
-          labels()[:3] == ["Atualização", "Comandos e atalhos", "Desligar os gestos"], str(labels()))
+    check("abrir com o Windows, a atualização e os comandos vêm depois",
+          labels()[:3] == ["Abrir com o Windows", "Atualização", "Comandos e atalhos"], str(labels()))
     choose("four")
-    check("navegador, nome e aparência vêm depois",
-          labels()[:3] == ["Navegador do Chrome", "Nome", "Aparência"], str(labels()))
-    choose("three")
+    check("desligar os gestos, navegador e nome vêm em seguida",
+          labels()[:3] == ["Desligar os gestos", "Navegador do Chrome", "Nome"], str(labels()))
+    choose("four")
+    check("aparência e fechar o mascote ficam na última parte",
+          labels() == ["Aparência", "Fechar o mascote", "Mais opções"], str(labels()))
+    choose("pointing")
     check("Aparência pelos dedos mostra tema, cor, olhos e acessório, com o valor atual",
           labels() == ["Tema", "Cor do corpo", "Olhos", "Acessório"] and window._gmenu.rows[1].value.text() == "Clássico",
           str(labels()))
@@ -1930,12 +2026,12 @@ def main() -> None:
     window.close_gesture_menu()
     reopen("four", "four", "pointing", "four", "four", "four")
     choose("four")
-    check("fechar o mascote fica na última parte dos ajustes", labels() == ["Fechar o mascote", "Mais opções"],
+    check("fechar o mascote fica na última parte dos ajustes", labels()[-2:] == ["Fechar o mascote", "Mais opções"],
           str(labels()))
     choose("four")
     choose("four")
     choose("four")
-    choose("victory")
+    choose("three")
     check("Comandos e atalhos abre a página de comandos",
           window._gmenu is None and window.pages.currentIndex() == companion_module.PAGE_INFO)
     window._show_page(companion_module.PAGE_CHAT)
@@ -2764,9 +2860,9 @@ def main() -> None:
     check("Ajustes, com um modelo local, tem os MCPs na segunda parte",
           window._gmenu is not None and window._gmenu.heading.text() == "Ajustes")
     choose("four")
-    check("os MCPs aparecem com quantos estão ligados", labels()[1] == "MCPs dos modelos locais"
-          and window._gmenu.rows[2].value.text() == "2 de 2", f"{labels()} {window._gmenu.rows[2].value.text()}")
-    choose("victory")
+    check("os MCPs aparecem com quantos estão ligados", labels()[2] == "MCPs dos modelos locais"
+          and window._gmenu.rows[3].value.text() == "2 de 2", f"{labels()} {window._gmenu.rows[3].value.text()}")
+    choose("three")
     check("dois dedos abrem a lista dos servidores, com o estado de cada um",
           labels() == ["planilhas", "busca", "Abrir a aba MCPs"]
           and window._gmenu.rows[1].value.text() == "Conectado · 3", f"{labels()}")

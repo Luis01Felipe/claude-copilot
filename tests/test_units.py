@@ -550,6 +550,67 @@ def test_yes_no() -> None:
     check("resposta sem pergunta não é", not q("Feito.") and not q(""))
     check("pergunta dentro de um bloco de código não conta", not q("```py\nx?\n```\nFeito."))
     check("vale a última pergunta", q("Qual pasta? Achei a Downloads. Uso essa?"))
+    check("“Posso enviar assim, ou você quer mudar algo?” é sim ou não",
+          q("Pronto. Posso enviar assim, ou você quer mudar algo?"))
+    check("também sem a vírgula e com outras saídas abertas",
+          q("Posso enviar assim ou você quer mudar algo?") and q("Mando agora, ou prefere revisar antes?")
+          and q("Ficou bom, ou ajusto o tom?"))
+    check("escolha entre duas coisas continua não sendo", not q("Envio agora, ou depois?")
+          and not q("Quer que eu mande hoje ou amanhã?") and not q("Qual pasta, ou prefere que eu escolha?"))
+
+
+def test_binary_choice() -> None:
+    b = talk.binary_choice
+    check("“Envio agora ou depois?” dá as duas opções", b("Pronto. Envio agora ou depois?") == ("agora", "depois"),
+          str(b("Pronto. Envio agora ou depois?")))
+    check("com vírgula antes do “ou” também", b("Envio agora, ou depois?") == ("agora", "depois"))
+    check("“hoje ou amanhã”", b("Quer que eu mande hoje ou amanhã?") == ("hoje", "amanhã"))
+    check("com artigo, a primeira opção volta até ele",
+          b("Prefere o rascunho curto ou o longo?") == ("o rascunho curto", "o longo")
+          and b("Vamos pelo atalho ou pela rodovia?") == ("pelo atalho", "pela rodovia"),
+          str(b("Prefere o rascunho curto ou o longo?")))
+    check("“Qual prefere, o azul ou o verde?” é escolha", b("Qual prefere, o azul ou o verde?") == ("o azul", "o verde"))
+    check("depois de uma frase com vírgula, ainda é escolha",
+          b("Li os dois arquivos, envio agora ou depois?") == ("agora", "depois"))
+    check("três opções não são escolha binária", b("A, B ou C?") is None and b("Mando em PDF, em Word ou em texto?") is None)
+    check("sim ou não não é escolha", b("Posso enviar?") is None and b("Posso enviar ou não?") is None
+          and b("Posso enviar assim, ou você quer mudar algo?") is None)
+    check("saída aberta não é escolha", b("Qual pasta, ou prefere que eu escolha?") is None)
+    check("pergunta aberta e resposta sem pergunta não são", b("Qual pasta?") is None and b("Feito.") is None
+          and b("") is None)
+    check("opção comprida demais não conta",
+          b("Envio agora ou espero você terminar de revisar o texto inteiro com calma?") is None)
+
+
+def test_camera_switch() -> None:
+    from claude_gesture_mcp import camera as camera_module
+
+    cam = camera_module.Camera(0)
+    cam.switch(2)
+    check("trocar a câmera fechada só muda o número", cam.index == 2 and not cam.active)
+    opened: list[int] = []
+    cam._open = lambda: opened.append(cam.index)
+    cam._close = lambda: None
+    cam._users = 1
+    cam.switch(1)
+    check("com a câmera aberta, a nova abre no lugar", cam.index == 1 and opened == [1], str(opened))
+
+    def fail_on_3() -> None:
+        opened.append(cam.index)
+        if cam.index == 3:
+            raise camera_module.CameraError("não abriu")
+
+    cam._open = fail_on_3
+    try:
+        cam.switch(3)
+        raised = False
+    except camera_module.CameraError:
+        raised = True
+    check("se a nova não abre, a anterior volta e o erro sobe", raised and cam.index == 1 and opened[-2:] == [3, 1],
+          str(opened))
+    names = camera_module.list_cameras()
+    check("a lista de câmeras do Windows vem como nomes", isinstance(names, list)
+          and all(isinstance(name, str) and name for name in names), str(names))
 
 
 def test_memory() -> None:
@@ -1793,7 +1854,7 @@ def test_mcp_servers() -> None:
 
 
 def main() -> None:
-    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_memory,
+    for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_binary_choice, test_camera_switch, test_memory,
                  test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
                  test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers):
         print(f"\n== {test.__name__[5:]}", flush=True)
