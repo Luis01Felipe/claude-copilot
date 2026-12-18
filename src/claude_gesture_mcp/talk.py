@@ -362,6 +362,66 @@ def stop_order(text: str) -> bool:
     return len(said.split()) <= 6 and bool(_STOP.match(said)) and bool(_STOP_NEEDS.search(said))
 
 
+_WH = re.compile(r"^(?:e\s+)?(?:qual|quais|onde|aonde|quando|como|por\s*que|porque|quanto|quantos|quanta|quantas|"
+                 r"quem|o\s+que|oque|pra\s+que|para\s+que|de\s+que|em\s+que|que)\b")
+_THAT = re.compile(r"^que\s+tal\b")
+
+
+def yes_no_question(text: str) -> bool:
+    """A resposta termina numa pergunta de sim ou não ("Posso enviar o rascunho?", "Quer que eu abra?")?
+
+    Fica de fora a pergunta aberta ("Qual pasta?", "Como prefere?") e a de escolha ("A ou B?"): para
+    essas, um joinha não diz nada."""
+    body = re.sub(r"```.*?```", " ", str(text or ""), flags=re.S).rstrip()
+    body = re.sub(r"[\s*_`)\]\u2600-\u27bf\U0001F300-\U0001FAFF]+$", "", body)  # negrito, emoji no fim
+    if not body.endswith("?"):
+        return False
+    last = re.split(r"(?<=[.!?:])\s+|\n+", body)[-1]
+    said = plain(last).strip(" ¿?*_-—–\"'“”").replace(",", " ")
+    said = re.sub(r"^(?:e|entao|ok|certo|beleza|pronto|agora)\s+", "", said)
+    if not said or len(said.split()) > 30:
+        return False
+    if _WH.match(said) and not _THAT.match(said):
+        return False
+    if re.search(r"\bou\b", said) and not re.search(r"\bou\s+nao\b", said):
+        return False  # "envio agora ou depois?" é escolha; "posso enviar ou não?" ainda é sim ou não
+    return True
+
+
+NAME_MAX = 24
+DEFAULT_NAME = "Gesto"
+_NAMING = re.compile(
+    r"^(?:(?:ok|certo|beleza|olha|entao|e|a partir de agora|de agora em diante|agora)[\s,]+)*"
+    r"(?:(?:eu\s+)?vou\s+te\s+chamar\s+de|(?:eu\s+)?quero\s+te\s+chamar\s+de|te\s+chamo\s+de|"
+    r"(?:o\s+)?seu\s+nome\s+(?:agora\s+)?(?:e|vai\s+ser|sera)|(?:voce\s+)?(?:agora\s+)?(?:se\s+chama|vai\s+se\s+chamar)|"
+    r"mud[ea]\s+(?:o\s+)?seu\s+nome\s+(?:para|pra)|seu\s+novo\s+nome\s+(?:e|vai\s+ser))\s+",
+    re.IGNORECASE)
+
+
+def clean_name(text: str) -> str:
+    """O nome que o usuário deu ao mascote, pronto para a tela e para a IA: uma linha, sem símbolos que
+    confundem a página ou o bloco de contexto, com no máximo ``NAME_MAX`` letras."""
+    name = re.sub(r"[<>{}\[\]`\"“”*_#|\\]", "", " ".join(str(text or "").split()))
+    name = name.strip(" .,!?;:-–—'")
+    return name[:NAME_MAX].rstrip()
+
+
+def naming(text: str) -> str:
+    """O nome novo, se a mensagem dá um ("vou te chamar de Eric Jr", "seu nome agora é Bia"). Vazio se
+    não dá. O nome tem de começar com maiúscula: "vou te chamar de novo" não muda nada."""
+    original = " ".join(str(text or "").split())
+    folded = plain(original)  # mesma quantidade de letras: as posições valem para o texto original
+    found = _NAMING.match(folded)
+    if not found:
+        return ""
+    rest = re.split(r"[.!?\n,;]|\s+(?:e|que|porque|pois|ok)\s", original[found.end():], maxsplit=1)[0]
+    name = clean_name(rest)
+    words = name.split()
+    if not name or not name[0].isupper() or len(words) > 4 or len(name) > NAME_MAX:
+        return ""
+    return name
+
+
 def quick_turn(text: str, attachments: int = 0, after_task: bool = False) -> bool:
     """Esta fala pode ir para o modelo rápido? Só conversa curta, sem pedir nada ao computador.
 

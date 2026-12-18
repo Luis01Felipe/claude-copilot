@@ -39,7 +39,7 @@ from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
 from claude_gesture_mcp.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 from test_engine import FakeCamera, Script  # noqa: E402
-from test_logic import FIST, OPEN, frame_hands, hand  # noqa: E402
+from test_logic import FIST, OPEN, frame_hands, hand, thumbs  # noqa: E402
 
 ROCK = {k: v for k, v in FIST.items() if k not in (8, 7, 6, 20, 19, 18)}
 
@@ -643,6 +643,119 @@ def main() -> None:
     check("comando do terminal é descrito", describe("PowerShell", {"command": "Get-Process"})
           == "Executar no PowerShell: Get-Process")
 
+    # ------------------------------------------------- respostas bem desenhadas
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QGuiApplication
+
+    from claude_gesture_mcp import richtext
+    from claude_gesture_mcp.config import load_settings
+
+    chat.send("explique")
+    chat.finish("## Passos\n\n1. Instale:\n\n```powershell\nuv sync\n```\n\n| Nome | Valor |\n|---|---|\n| a | 1 |\n\n"
+                "- [x] feito\n- [ ] falta\n\n> Lembre de salvar.")
+    pump(0.3)
+    answer = window._answer
+    kinds = [type(piece).__name__ for piece in answer.pieces()] if answer is not None else []
+    check("a resposta vira texto, bloco de código, texto e citação",
+          kinds == ["TextPiece", "CodePiece", "TextPiece", "QuotePiece"], str(kinds))
+    code = answer.pieces()[1]
+    check("o bloco de código mostra a linguagem e começa na primeira linha",
+          code.label.text() == "PowerShell" and code.sheet.verticalScrollBar().value() == 0
+          and code.sheet.horizontalScrollBar().value() == 0, code.label.text())
+    users_clipboard = QGuiApplication.clipboard().text()  # a área de transferência é a do usuário: volta no fim
+
+    def copied(button, expected: str) -> str:
+        """Clica e lê o que foi copiado. Tenta três vezes: o usuário pode estar copiando algo agora."""
+        for _ in range(3):
+            button.click()
+            pump(0.05)
+            if QGuiApplication.clipboard().text() == expected:
+                break
+        return QGuiApplication.clipboard().text()
+
+    copied(code.copy, "uv sync")
+    check("Copiar do bloco copia só o código e avisa que copiou",
+          QGuiApplication.clipboard().text() == "uv sync" and code.copy.text() == "Copiado",
+          QGuiApplication.clipboard().text())
+    table = answer.pieces()[2].document().toPlainText()
+    check("a tabela e as tarefas aparecem sem marcação crua", "Nome" in table and "☑" in table and "☐" in table
+          and "|" not in table and "[x]" not in table, table)
+    check("terminada a resposta, ela ganha o botão de copiar tudo", answer._copy is not None
+          and not answer._copy.isHidden())
+    check("Copiar a resposta inteira copia o texto original", copied(answer._copy, answer.raw) == answer.raw)
+    QGuiApplication.clipboard().setText(users_clipboard)
+    check("links abrem só http, https e e-mail", richtext.Sheet("prose").loadResource(0, QUrl("file:///c:/x")) is None)
+
+    # ------------------------------------------------------------------ nome
+    check("sem nome, o mascote se apresenta como Gesto e o campo fala com a IA",
+          window.mascot_name() == "Gesto" and window.input.placeholderText().startswith("Fale com o "),
+          window.input.placeholderText())
+    window._show_name_menu()
+    pump(0.1)
+    field = getattr(window._name_menu, "field", None)
+    check("Ajustes > Nome abre um campo com o nome atual", field is not None and field.text() == "", str(field))
+    if field is not None:
+        field.setText("Eric Jr")
+        field.returnPressed.emit()
+    pump(0.1)
+    check("Enter no campo dá o nome e grava no config", window.settings.mascot_name == "Eric Jr"
+          and load_settings().mascot_name == "Eric Jr")
+    check("o nome aparece no título da janela, no painel e no campo",
+          window.windowTitle() == "Eric Jr" and window.input.placeholderText() == "Fale com Eric Jr…"
+          and window.title.full() == (window.chat_data.get("title") or "Eric Jr"),
+          f"{window.windowTitle()} | {window.input.placeholderText()}")
+    check("a IA recebe o nome no contexto", "“Eric Jr”" in window._context())
+    window.input.setPlainText("vou te chamar de Bia, tudo bem?")
+    window._send()
+    pump(0.1)
+    check("dizer “vou te chamar de Bia” muda o nome e a frase segue para a IA",
+          window.settings.mascot_name == "Bia" and chat.sent[-1] == "vou te chamar de Bia, tudo bem?", str(chat.sent[-1:]))
+    chat.finish("Gostei, Bia é um ótimo nome.")
+    opened_mic: list = []
+    real_start = window.recorder.start
+    window.recorder.start = lambda *args, **kwargs: opened_mic.append(1)  # nada de microfone de verdade no teste
+    window.start_name_dictation()
+    window.recorder.start = real_start
+    check("o ditado do nome liga o microfone", window._name_dictation and opened_mic == [1])
+    window._on_mic_event(("text", "Tobias"))
+    pump(0.1)
+    check("o nome ditado vira o nome do mascote, sem ir para a IA",
+          window.settings.mascot_name == "Tobias" and not window._name_dictation and chat.sent[-1] != "Tobias")
+    window.set_name("")
+    check("nome vazio volta ao padrão", window.mascot_name() == "Gesto" and window.settings.mascot_name == "")
+
+    # ------------------------------------------------- abre como estava ao fechar
+    window._set_panel(False)
+    check("minimizar o painel fica gravado", load_settings().mascot_panel_open is False)
+    window._set_panel(True)
+    check("abrir o painel fica gravado", load_settings().mascot_panel_open is True)
+    window._set_preview(False)
+    check("esconder a câmera fica gravado", load_settings().gesture_show_preview is False
+          and window.engine.show_preview is False)
+    window._set_preview(True)
+    corner = window._anchor
+    area = QGuiApplication.primaryScreen().availableGeometry()
+    spot = [area.left() + area.width() // 2, area.top() + area.height() // 2]
+    window._anchor = QPoint(*spot)
+    window._save_position()
+    check("o lugar do mascote fica gravado", load_settings().mascot_position == spot,
+          f"{load_settings().mascot_position} x {spot}")
+    window.settings.mascot_position = spot
+    window._anchor = None
+    window.place_initial()
+    check("ao abrir, o mascote volta para onde estava", window._anchor == QPoint(*spot), str(window._anchor))
+    window.settings.mascot_position = [-99999, -99999]  # um monitor que não existe mais
+    window.place_initial()
+    check("se aquele monitor sumiu, ele vai para o canto do monitor principal",
+          window._anchor == QPoint(area.right() - 2, area.bottom() - 4), str(window._anchor))
+    window._anchor = corner
+    window._sync_geometry()
+    window.session_changed.emit({"mascot_gestures_on": True})
+    pump(0.05)
+    check("gestos ligados ficam gravados para a próxima vez", load_settings().mascot_gestures_on is True)
+    window.session_changed.emit({"mascot_gestures_on": False})
+    pump(0.05)
+
     # ------------------------------------------------------------ microfone
     window._on_mic_event(("speech",))
     check("botão do microfone mostra que está gravando",
@@ -656,8 +769,9 @@ def main() -> None:
     chat.finish("Pronto.")
     window._on_mic_event(("error", "O Windows não deixou abrir o microfone."))
     pump(0.1)
-    check("erro do microfone explica e oferece as configurações",
-          "Abrir as configurações do microfone" in window.transcript_text())
+    last = window.chat_data["messages"][-1]
+    check("erro do microfone vira um aviso que explica e oferece as configurações",
+          last["role"] == "problem" and last["actions"] == ["mic"] and "microfone" in last["title"], str(last))
 
     # ---------------------------------------------------------- marcar a tela
     from PySide6.QtCore import QRect
@@ -1221,11 +1335,45 @@ def main() -> None:
     pump(0.3)
     script.hands = [hand(ROCK)]
     pump(1.1)
-    check("o mesmo gesto visto de novo durante a fala não corta a gravação", len(dictations) == 1,
-          str(len(dictations)))
+    check("o gesto do microfone de novo, com ele aberto, encerra a fala e envia (sem abrir outro)",
+          len(dictations) == 1 and window.recorder._take.stop.is_set(), str(len(dictations)))
     talking.join()
     script.hands = []
     pump(0.2)
+
+    # ------------------------------ joinha e polegar respondem à pergunta de sim ou não
+    window._questions.clear()
+    window._approvals.clear()
+    chat.send("rascunho")
+    chat.finish("Escrevi o rascunho. Posso enviar o rascunho?")
+    pump(0.2)
+    sent = len(chat.sent)
+    window._command_t = 0.0
+    script.hands = []
+    pump(0.3)
+    script.hands = [thumbs(True)]
+    pump(1.2)
+    script.hands = []
+    pump(0.2)
+    check("joinha depois de “Posso enviar?” manda “Sim” no chat",
+          len(chat.sent) == sent + 1 and chat.sent[-1] == "Sim", str(chat.sent[-2:]))
+    chat.finish("Enviado. Quer que eu arquive a conversa?")
+    pump(0.2)
+    sent = len(chat.sent)
+    script.hands = [thumbs(False)]
+    pump(1.2)
+    script.hands = []
+    pump(0.2)
+    check("polegar para baixo manda “Não”", len(chat.sent) == sent + 1 and chat.sent[-1] == "Não",
+          str(chat.sent[-2:]))
+    chat.finish("Certo. Qual pasta você prefere para o arquivo?")
+    pump(0.2)
+    sent = len(chat.sent)
+    script.hands = [thumbs(True)]
+    pump(1.2)
+    script.hands = []
+    pump(0.2)
+    check("joinha numa pergunta aberta (“Qual pasta?”) não manda nada", len(chat.sent) == sent, str(chat.sent[-2:]))
 
     # ------------------------------ gestos do copiloto: moldura e passar a mão
     menu = window._settings_menu()
@@ -1583,7 +1731,8 @@ def main() -> None:
     check("a atualização, os comandos e desligar os gestos ficam no fim dos ajustes",
           labels()[:3] == ["Atualização", "Comandos e atalhos", "Desligar os gestos"], str(labels()))
     choose("four")
-    check("fechar o mascote é a última opção dos ajustes", labels()[0] == "Fechar o mascote", str(labels()))
+    check("navegador, nome e fechar o mascote são as últimas opções dos ajustes",
+          labels()[:3] == ["Navegador do Chrome", "Nome", "Fechar o mascote"], str(labels()))
     choose("four")
     choose("four")
     choose("four")
@@ -1635,8 +1784,8 @@ def main() -> None:
     pump(0.3)
     last = window.chat_data["messages"][-1]
     check("no limite de passos, o painel avisa a pausa em vez de dizer que o chat falhou",
-          last["role"] == "note" and "falhou" not in last["text"] and "Continuar de onde parei" in last["text"]
-          and str(window.settings.chat_max_steps) in last["text"], last["text"])
+          last["role"] == "problem" and last["kind"] == "steps" and last["actions"] == ["continue"]
+          and "falhou" not in last["title"] and str(window.settings.chat_max_steps) in last["text"], str(last))
     reopen()
     check("pausada no limite, a primeira opção do menu de gestos é continuar a tarefa",
           labels()[0] == "Continuar a tarefa", str(labels()))
@@ -1662,8 +1811,28 @@ def main() -> None:
     chat.turn_finished.emit(True, "a rede caiu")
     pump(0.2)
     last = window.chat_data["messages"][-1]
-    check("uma falha de verdade continua aparecendo como falha, com o motivo",
-          last["role"] == "note" and last["text"] == "O chat falhou: a rede caiu", last["text"])
+    check("uma falha de verdade vira um aviso legível, com o motivo guardado nos detalhes",
+          last["role"] == "problem" and last["kind"] == "network" and last["detail"] == "a rede caiu"
+          and "retry" in last["actions"], str(last))
+    card = window.view.findChildren(companion_module.ProblemCard)[-1]
+    check("o aviso mostra o rosto do mascote, o título e o botão de tentar de novo",
+          card.face.pixmap() is not None and not card.face.pixmap().isNull() and card.title.text() == last["title"]
+          and card.buttons["retry"].text() == "Tentar de novo" and card.text.isHidden())
+    card.more.click()
+    check("Ver detalhes mostra o erro original", not card.text.isHidden() and card.text.text() == "a rede caiu")
+    check("depois de um problema o mascote fica sem graça por um instante", window.mascot.mood == "oops"
+          or window._oops_until > 0)
+    reopen()
+    check("depois de uma falha, a primeira opção do menu de gestos é tentar de novo",
+          labels()[0] == "Tentar de novo", str(labels()))
+    window.close_gesture_menu()
+    sent = len(chat.sent)
+    bubbles = sum(m["role"] == "user" for m in window.chat_data["messages"])
+    card.buttons["retry"].click()
+    check("Tentar de novo manda a última mensagem outra vez, sem repetir o balão",
+          len(chat.sent) == sent + 1 and sum(m["role"] == "user" for m in window.chat_data["messages"]) == bubbles,
+          str(chat.sent[-1:]))
+    chat.finish("Pronto.")
 
     # ---- login vencido: aviso em português, link para entrar e a mensagem de volta no campo
     opened: list = []
@@ -1681,8 +1850,8 @@ def main() -> None:
     pump(0.3)
     last = window.chat_data["messages"][-1]
     check("com o login vencido, o painel explica em português e oferece entrar de novo",
-          last["role"] == "note" and "login do Claude Code venceu" in last["text"] and "falhou" not in last["text"]
-          and companion_module.LOGIN_LINK in last["text"], last["text"])
+          last["role"] == "problem" and "login do Claude Code venceu" in last["title"] and last["actions"] == ["login"]
+          and "falhou" not in last["text"], str(last))
     check("a mensagem que a IA não recebeu volta para o campo",
           window.input.toPlainText() == "abra o gmail e o github nesta janela", window.input.toPlainText())
     reopen()
@@ -1739,7 +1908,8 @@ def main() -> None:
     window.quit = lambda: quits.append(1)  # o teste não fecha o mascote de verdade
 
     def notes() -> list[str]:
-        return [m["text"] for m in window.chat_data["messages"] if m["role"] == "note"]
+        return [m.get("title", "") + " " + m["text"] if m["role"] == "problem" else m["text"]
+                for m in window.chat_data["messages"] if m["role"] in ("note", "problem")]
 
     def checked(origin: str) -> None:
         window.check_update(origin)
@@ -1790,7 +1960,8 @@ def main() -> None:
                                      "seen": False})
     window._report_update()
     check("depois de uma atualização que falhou, o mascote conta o motivo e oferece tentar de novo",
-          "não consegui: arquivo em uso" in notes()[-1] and "Tentar de novo" in notes()[-1], notes()[-1])
+          window.chat_data["messages"][-1].get("detail") == "arquivo em uso"
+          and window.chat_data["messages"][-1].get("actions") == ["update"] and "9.0.0" in notes()[-1], notes()[-1])
     count = len(notes())
     window._report_update()
     check("o resultado da atualização é contado uma vez só", len(notes()) == count)

@@ -1,6 +1,6 @@
 """O mascote: um bichinho original, desenhado em código, que imita a mão do usuário.
 
-Humores: idle, thinking, talking, listening, asking, paused, happy.
+Humores: idle, thinking, talking, listening, asking, paused, happy, oops (algo deu errado).
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
@@ -144,8 +144,8 @@ class MascotWidget(QWidget):
         p.setBrush(FACE)
         p.drawRoundedRect(QRectF(27, 40, 62, 46), 22, 22)
 
-        self._draw_eyes(p, t, mood)
-        self._draw_mouth(p, t, mood)
+        draw_eyes(p, t, mood)
+        draw_mouth(p, t, mood)
 
         # luz do peito: estado dos gestos
         light = QColor(LIGHTS.get(self.light, LIGHTS["gray"]))
@@ -188,66 +188,6 @@ class MascotWidget(QWidget):
         self._draw_hand(p, t, body)
         p.end()
 
-    def _draw_eyes(self, p: QPainter, t: float, mood: str) -> None:
-        ink = QPen(INK, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        for cx in (45, 71):
-            if mood == "paused":
-                p.setPen(ink)
-                p.drawLine(QPointF(cx - 5, 62), QPointF(cx + 5, 62))
-                p.setPen(Qt.PenStyle.NoPen)
-                continue
-            if mood == "happy":
-                arc = QPainterPath()
-                arc.moveTo(cx - 6, 64)
-                arc.quadTo(cx, 54, cx + 6, 64)
-                p.setPen(ink)
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawPath(arc)
-                p.setPen(Qt.PenStyle.NoPen)
-                continue
-            blink = 1.0
-            cycle = (t + 0.3) % 4.2
-            if cycle < 0.16:
-                blink = abs(cycle - 0.08) / 0.08
-            dx, dy, r = 0.0, 0.0, 6.2
-            if mood == "thinking":
-                dx, dy = 2.0 * math.cos(t * 1.6), -2.5
-            elif mood == "listening":
-                r = 7.0
-            elif mood == "asking":
-                dy = -1.0
-            p.setBrush(INK)
-            p.drawEllipse(QPointF(cx + dx, 62 + dy), r, max(0.8, r * blink))
-            if blink > 0.5:
-                p.setBrush(QColor("white"))
-                p.drawEllipse(QPointF(cx + dx + 2, 59.5 + dy), 2, 2)
-        p.setBrush(CHEEK)
-        p.drawEllipse(QPointF(36, 72), 5, 3.2)
-        p.drawEllipse(QPointF(80, 72), 5, 3.2)
-
-    def _draw_mouth(self, p: QPainter, t: float, mood: str) -> None:
-        if mood == "talking":
-            p.setBrush(INK)
-            p.drawEllipse(QPointF(58, 75), 4.5, 1.5 + 3.2 * abs(math.sin(t * 9)))
-            return
-        if mood in ("listening", "asking"):
-            p.setBrush(INK)
-            p.drawEllipse(QPointF(58, 75), 2.6, 2.6)
-            return
-        pen = QPen(INK, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        mouth = QPainterPath()
-        if mood == "paused":
-            mouth.moveTo(54, 76)
-            mouth.lineTo(62, 76)
-        else:
-            depth = 6 if mood == "happy" else 4
-            mouth.moveTo(52, 73)
-            mouth.quadTo(58, 73 + depth * 1.6, 64, 73)
-        p.drawPath(mouth)
-        p.setPen(Qt.PenStyle.NoPen)
-
     def _draw_hand(self, p: QPainter, t: float, body: QColor) -> None:
         if self._hand_alpha <= 0.01:  # sem mão detectada: bracinho direito em repouso
             p.setBrush(body.darker(104))
@@ -272,3 +212,114 @@ class MascotWidget(QWidget):
         # palma por cima da base dos dedos
         p.drawRoundedRect(QRectF(-13, -9, 26, 22), 9, 9)
         p.restore()
+
+
+def draw_eyes(p: QPainter, t: float, mood: str) -> None:
+    ink = QPen(INK, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+    for cx in (45, 71):
+        if mood == "oops":  # olhos fechados com força, como quem fez besteira
+            p.setPen(ink)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            tip = 5 if cx < 58 else -5  # ">" no olho esquerdo, "<" no direito
+            p.drawLine(QPointF(cx - tip, 57.5), QPointF(cx + tip, 62))
+            p.drawLine(QPointF(cx + tip, 62), QPointF(cx - tip, 66.5))
+            p.setPen(Qt.PenStyle.NoPen)
+            continue
+        if mood == "paused":
+            p.setPen(ink)
+            p.drawLine(QPointF(cx - 5, 62), QPointF(cx + 5, 62))
+            p.setPen(Qt.PenStyle.NoPen)
+            continue
+        if mood == "happy":
+            arc = QPainterPath()
+            arc.moveTo(cx - 6, 64)
+            arc.quadTo(cx, 54, cx + 6, 64)
+            p.setPen(ink)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(arc)
+            p.setPen(Qt.PenStyle.NoPen)
+            continue
+        blink = 1.0
+        cycle = (t + 0.3) % 4.2
+        if cycle < 0.16:
+            blink = abs(cycle - 0.08) / 0.08
+        dx, dy, r = 0.0, 0.0, 6.2
+        if mood == "thinking":
+            dx, dy = 2.0 * math.cos(t * 1.6), -2.5
+        elif mood == "listening":
+            r = 7.0
+        elif mood == "asking":
+            dy = -1.0
+        p.setBrush(INK)
+        p.drawEllipse(QPointF(cx + dx, 62 + dy), r, max(0.8, r * blink))
+        if blink > 0.5:
+            p.setBrush(QColor("white"))
+            p.drawEllipse(QPointF(cx + dx + 2, 59.5 + dy), 2, 2)
+    p.setBrush(CHEEK)
+    p.drawEllipse(QPointF(36, 72), 5, 3.2)
+    p.drawEllipse(QPointF(80, 72), 5, 3.2)
+
+def draw_mouth(p: QPainter, t: float, mood: str) -> None:
+    if mood == "oops":  # boca torta
+        p.setPen(QPen(INK, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        mouth = QPainterPath()
+        mouth.moveTo(51, 77)
+        mouth.cubicTo(54, 73, 57, 79, 60, 75)
+        mouth.quadTo(62.5, 73, 65, 76)
+        p.drawPath(mouth)
+        p.setPen(Qt.PenStyle.NoPen)
+        return
+    if mood == "talking":
+        p.setBrush(INK)
+        p.drawEllipse(QPointF(58, 75), 4.5, 1.5 + 3.2 * abs(math.sin(t * 9)))
+        return
+    if mood in ("listening", "asking"):
+        p.setBrush(INK)
+        p.drawEllipse(QPointF(58, 75), 2.6, 2.6)
+        return
+    pen = QPen(INK, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    mouth = QPainterPath()
+    if mood == "paused":
+        mouth.moveTo(54, 76)
+        mouth.lineTo(62, 76)
+    else:
+        depth = 6 if mood == "happy" else 4
+        mouth.moveTo(52, 73)
+        mouth.quadTo(58, 73 + depth * 1.6, 64, 73)
+    p.drawPath(mouth)
+    p.setPen(Qt.PenStyle.NoPen)
+
+
+def face_pixmap(mood: str, size: int) -> QPixmap:
+    """Só a cabeça do mascote, para os avisos do painel: o rosto diz o tom do aviso."""
+    screen = QGuiApplication.primaryScreen()
+    ratio = max(2.0, screen.devicePixelRatio() if screen else 1.0)
+    result = QPixmap(round(size * ratio), round(size * ratio))
+    result.fill(Qt.GlobalColor.transparent)
+    p = QPainter(result)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(size * ratio / 92, size * ratio / 92)
+    p.translate(-12, -6)
+    p.setPen(Qt.PenStyle.NoPen)
+    for cx, lean in ((34, -1), (82, 1)):
+        ear = QPainterPath()
+        ear.moveTo(cx - 11, 40)
+        ear.quadTo(cx + lean * 6, 6, cx + 11, 38)
+        ear.closeSubpath()
+        p.setBrush(BODY_DARK)
+        p.drawPath(ear)
+    grad = QLinearGradient(0, 24, 0, 98)
+    grad.setColorAt(0, BODY.lighter(112))
+    grad.setColorAt(1, BODY.darker(104))
+    p.setBrush(QBrush(grad))
+    p.drawRoundedRect(QRectF(16, 26, 84, 70), 33, 33)
+    p.setBrush(FACE)
+    p.drawRoundedRect(QRectF(27, 40, 62, 46), 22, 22)
+    draw_eyes(p, 0.0, mood)
+    draw_mouth(p, 0.0, mood)
+    p.end()
+    result.setDevicePixelRatio(ratio)
+    return result

@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
-from . import __version__, history, screen, system, updater, win32_input
+from . import __version__, history, memory, screen, system, updater, win32_input
 from .camera import Camera, CameraError
 from . import ipc
 from .config import Settings, load_settings
@@ -132,6 +132,19 @@ def tool(*, title: str, read_only: bool = False, destructive: bool = False):
 
 
 # ----------------------------------------------------------------- helpers ----
+
+
+def _focus_on_mascot() -> bool:
+    """A janela em primeiro plano é a do mascote? Acontece logo depois de o usuário enviar a mensagem."""
+    info = ipc.alive(rt().settings.log_dir)
+    if not info:
+        return False
+    hwnd = system.foreground_window()
+    return bool(hwnd) and system._pid(hwnd) == int(info.get("pid") or 0)
+
+
+MASCOT_FOCUS = ("O foco está na janela do mascote (o próprio painel de chat): o texto cairia nele. Traga a "
+                "janela certa com `window_focus` ou clique no campo de destino, e tente de novo.")
 
 
 def _image(data: bytes, fmt: str) -> ImageContent:
@@ -402,6 +415,8 @@ def type_text(
     """Digita texto onde o cursor de texto estiver. Clique no campo antes, se necessário."""
     if not text and not press_enter:
         raise ToolError("Nada para digitar.")
+    if _focus_on_mascot():
+        raise ToolError(MASCOT_FOCUS)
     # O conteúdo digitado não vai para o registro: pode ser sensível.
     with _Acting("type_text", f"digitar {len(text)} caractere(s)", chars=len(text), paste=paste,
                  press_enter=press_enter):
@@ -444,6 +459,9 @@ def press_keys(
     combos = [(part, win32_input.parse_combo(part)) for part in keys.split()]
     if not combos:
         raise ToolError("Informe ao menos uma tecla.")
+    # Atalhos do Windows (win+…, alt+tab) valem em qualquer janela; o resto cairia no painel do mascote.
+    if _focus_on_mascot() and not all(part.lower().startswith(("win", "alt+tab", "ctrl+alt+")) for part, _ in combos):
+        raise ToolError(MASCOT_FOCUS)
     with _Acting("press_keys", f"teclas {keys}", keys=keys, repeat=repeat):
         for _ in range(repeat):
             for _name, vks in combos:
@@ -870,6 +888,38 @@ def _chat_logs() -> str | None:
     """A pasta de registros, ou None quando o usuário desligou a leitura das outras conversas."""
     settings = rt().settings
     return settings.log_dir if settings.chat_history else None
+
+
+@tool(title="Guardar na memória")
+def memory_save(
+    fact: Annotated[str, Field(description="Um fato curto e estável, numa frase. Ex.: \"O servidor Atena só "
+                                           "responde com a VPN ligada.\"")],
+) -> str:
+    """Guarda um fato sobre o usuário ou o computador dele, para as próximas conversas.
+
+    Use quando descobrir algo que vale de novo (navegador do dia a dia, o que fica em cada monitor, VPN
+    necessária, nomes de sites salvos, apelidos) ou quando o usuário corrigir você de um jeito que vale
+    para a próxima vez. Não guarde senhas, tokens nem dados pessoais de outras pessoas."""
+    try:
+        return memory.save(rt().settings.log_dir, fact)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@tool(title="Ver a memória", read_only=True)
+def memory_list() -> str:
+    """Lista os fatos guardados na memória do mascote, com a data de cada um."""
+    items = memory.facts(rt().settings.log_dir)
+    return "\n".join(f"- {item}" for item in items) if items else "A memória está vazia."
+
+
+@tool(title="Esquecer da memória")
+def memory_forget(
+    text: Annotated[str, Field(description="Um trecho do fato a apagar. Apaga todos os fatos que o contêm.")],
+) -> str:
+    """Apaga fatos da memória: quando o usuário pedir, ou quando um fato guardado ficou errado."""
+    gone = memory.forget(rt().settings.log_dir, text)
+    return ("Apagado: " + "; ".join(gone)) if gone else "Nenhum fato tem esse trecho. Veja a lista com memory_list."
 
 
 @tool(title="Listar conversas", read_only=True)

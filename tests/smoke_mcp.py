@@ -122,7 +122,7 @@ async def run(args) -> None:
             init = await session.initialize()
             check("initialize", True, f"servidor {init.server_info.name} {init.server_info.version}")
             tools = (await session.list_tools()).tools
-            check("list_tools", len(tools) == 34, f"{len(tools)} ferramentas")
+            check("list_tools", len(tools) == 37, f"{len(tools)} ferramentas")
 
             res = await session.call_tool("screen_info", {})
             info = text_of(res)
@@ -221,7 +221,10 @@ async def run(args) -> None:
             check("process_kill recusa processo protegido", is_error(res), text_of(res)[:60])
 
             res = await session.call_tool("window_list", {})
-            check("window_list", "hwnd" in text_of(res), f"{len(text_of(res).splitlines())} janelas")
+            # Na área de trabalho oculta dos testes não há janela com título: a resposta certa é dizer isso.
+            hidden = os.environ.get("CLAUDE_GESTURE_FAKE_SCREEN") == "1"
+            check("window_list", "hwnd" in text_of(res) or (hidden and "Nenhuma janela" in text_of(res)),
+                  f"{len(text_of(res).splitlines())} janelas")
             res = await session.call_tool("system_info", {})
             check("system_info", "CPU" in text_of(res) and "Memória" in text_of(res))
             res = await session.call_tool("speech_voices", {})

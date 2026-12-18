@@ -28,7 +28,9 @@ Projeto independente, sem vínculo com a Anthropic.
 
 | | |
 | :--- | :--- |
-| **Chat no canto da tela** | Texto, respostas ao vivo, histórico de conversas que a IA retoma com a memória. |
+| **Chat no canto da tela** | Texto, respostas ao vivo, histórico de conversas que a IA retoma com a memória. As respostas aparecem formatadas: títulos, listas, tabelas, tarefas, citações e blocos de código com a linguagem e o botão **Copiar**. Cada resposta terminada ganha um **Copiar** próprio. |
+| **Nome do mascote** | Dê um nome ao seu mascote em **Ajustes > Nome**, na tela vazia ou dizendo "vou te chamar de Eric Jr". O nome aparece no painel, no campo de texto e nos pedidos, e a IA passa a atender por ele. Pelo menu de gestos, **Ajustes > Nome** abre o ditado. |
+| **Avisos legíveis** | Quando algo falha, o painel mostra um aviso em português no lugar do erro técnico: o que houve, o que fazer e um botão que resolve, como **Tentar de novo**, **Entrar de novo** ou **Compactar**. O erro original fica em **Ver detalhes**. Pelo menu de gestos, a primeira opção depois de uma falha é **Tentar de novo**. |
 | **IA, modelo e inteligência** | O botão do modelo, no campo de texto, lista os modelos que a sua conta ou a sua máquina têm. As linhas **Inteligência**, **Permissões** e **IA**, no fim da lista, trocam o nível de inteligência, o modo de permissões e a IA. |
 | **Skills** | A IA usa uma skill sozinha quando a mensagem bate com a descrição dela, inclusive frases combinadas. Digite `/` no campo de texto para ver as skills e os comandos da IA em uso. No Claude, a lista traz os comandos do Claude Code que funcionam sem terminal, como `/compact`, `/context`, `/goal` e `/recap`. As setas escolhem e o Enter confirma. A mesma lista abre em **+ > Skills**. Escolha uma e complete o pedido. |
 | **Voz** | Fale e a mensagem é enviada quando você para (1 s de silêncio; em falas longas, até 2 s). A transcrição roda no seu computador (Whisper). O mascote lê a resposta em voz alta, frase a frase, enquanto ela ainda está chegando. |
@@ -37,14 +39,17 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Anexar arquivos** | Em **+ > Anexar arquivo**, arrastando para o campo ou colando com `Ctrl+V`. Vale para PDF, planilha, documento, imagem e pasta. A IA recebe o caminho e lê o arquivo. `Ctrl+Alt+F6` anexa os arquivos selecionados no Explorador de Arquivos. |
 | **Perguntas com opções** | Quando precisa que você escolha, a IA mostra as opções no painel. Responda com um clique, com os dedos ou ditando outra resposta. |
 | **Comandos em segundo plano** | No Claude, a IA deixa um comando demorado rodando e segue a conversa. Quando o comando termina, ela volta sozinha para contar o resultado. |
+| **Navegador do Chrome** | No Claude, a IA usa a extensão [Claude in Chrome](https://code.claude.com/docs/en/chrome) para ler e usar páginas no seu Chrome, com as contas já abertas: lê a página como texto em vez de tirar prints e rolar. Ler a página não pede aprovação; clicar, digitar e navegar pedem. Precisa da extensão instalada e de login num plano pago do Claude. Desligue em **Chat > Navegador do Chrome**. |
+| **Memória** | A IA guarda fatos curtos que valem para as próximas conversas: o navegador que você usa, o que fica em cada monitor, que um servidor exige VPN, cada correção sua. A memória fica em `logs/memoria.md`, um texto que você pode ler e editar. Peça "esqueça que…" para apagar. Senhas e tokens são recusados. |
 | **Agir no computador** | A IA vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
 | **Modo automático** | Em **Permissões**, no botão do modelo. A IA age sem perguntar a cada passo. No Claude, a verificação de segurança do Claude Code aprova ou barra cada ação. Nas outras IAs, o mascote ainda confirma o que é difícil de desfazer. |
 | **Tarefas longas** | A IA dá até 250 passos por mensagem. Ao chegar no limite, ela para para você conferir o andamento. **Continuar de onde parei** segue a mesma conversa. Ajuste em `chat_max_steps`. |
 | **Outras conversas** | A IA lista, lê e pesquisa as conversas antigas do mascote e as sessões do Claude Code deste computador, inclusive as da aba Code do app do Claude. Peça "faça o que o Claude pediu no outro chat". Desligue com `chat_history`. |
 | **Login vencido** | Se o login do Claude Code vencer, o mascote avisa em português. **Entrar de novo** abre o login num terminal, e a sua mensagem volta para o campo. |
 | **Atualização automática** | Ao abrir, o mascote confere as releases do GitHub. Se saiu uma versão nova, ele instala, atualiza as dependências e reabre. O servidor MCP usa a mesma pasta e é atualizado junto. Desligue em **Ajustes > Atualizar sozinho**. |
-| **Contexto do sistema** | A IA sabe que roda integrada ao Windows, em que monitor o mascote está e qual janela você estava usando. "Esta tela" é a tela do mascote. |
-| **Gestos** | Comandam só o mascote, nunca o mouse. Moldura com as duas mãos abre a marcação da tela: a moldura escolhe a região e você dita o comentário, sem mouse nem teclado. Passar a mão aberta leva o mascote para a outra tela. Indicador + mínimo liga o microfone. A mão aberta parada abre o menu de gestos: os dedos escolhem entre parar a IA, nova conversa, modelo, permissões, conversas e ajustes. Responda ao Claude com joinha ou polegar para baixo. |
+| **Contexto do sistema** | A IA sabe que roda integrada ao Windows, em que monitor o mascote está e qual janela você estava usando. "Esta tela" é a tela do mascote. Ela escolhe o caminho mais direto: linha de comando, API ou leitura de página antes de clicar na tela. Não digita no próprio mascote por engano. |
+| **Abre como estava** | Ao fechar, o mascote guarda onde estava na tela, se o painel estava aberto, se os gestos estavam ligados e se a câmera aparecia. Ao abrir, volta igual. A IA, o modelo, a inteligência, as permissões, a voz e o modo conversa também ficam guardados. |
+| **Gestos** | Comandam só o mascote, nunca o mouse. Moldura com as duas mãos abre a marcação da tela: a moldura escolhe a região e você dita o comentário, sem mouse nem teclado. Passar a mão aberta leva o mascote para a outra tela. Indicador + mínimo liga o microfone. A mão aberta parada abre o menu de gestos: os dedos escolhem entre parar a IA, nova conversa, modelo, permissões, conversas e ajustes. Responda à IA com joinha ou polegar para baixo: num pedido de permissão, permite ou nega; se a resposta terminou numa pergunta de sim ou não ("Posso enviar o rascunho?"), manda "Sim" ou "Não" no chat. Com o microfone aberto, o gesto do microfone encerra a fala e envia. |
 | **Pausa imediata** | `Ctrl+Alt+F12` bloqueia mouse e teclado da IA na hora. |
 
 ## IAs do chat
@@ -127,7 +132,8 @@ Todos podem ser trocados no `config.json`.
 Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. Leia [Segurança e privacidade](https://github.com/Luis01Felipe/claude-copilot/wiki/Segurança-e-privacidade) antes de usar. O essencial:
 
 - **O que sai da máquina.** Capturas de tela, fotos da webcam pedidas pelo Claude, arquivos lidos, saídas de comandos, marcações e texto selecionado entram na conversa e são enviados ao serviço da IA em uso (Anthropic no Claude, OpenAI no Codex). Com o Ollama e o LM Studio, a conversa fica na sua máquina. Não deixe na tela dados que você não pode compartilhar. Siga a política de segurança da informação da sua empresa.
-- **O que fica na máquina.** O vídeo da câmera e o áudio do microfone são processados localmente (MediaPipe e Whisper) e não são gravados. As conversas do mascote ficam em `logs/chats`, e a memória das conversas com modelos locais em `logs/local_sessions`, sem criptografia.
+- **O que fica na máquina.** O vídeo da câmera e o áudio do microfone são processados localmente (MediaPipe e Whisper) e não são gravados. As conversas do mascote ficam em `logs/chats`, a memória das conversas com modelos locais em `logs/local_sessions` e os fatos que a IA guardou em `logs/memoria.md`, sem criptografia.
+- **Navegador.** Com o navegador do Chrome ligado, a IA vê as páginas abertas no seu Chrome, inclusive as com login. O que ela lê entra na conversa.
 - **Aprovação.** Comandos que alteram algo, edições de arquivo, cliques e digitação pedem a sua aprovação. Leia o pedido antes de permitir.
 - **Modo automático.** Vem desligado. Ligado, a IA age sem pedir aprovação a cada passo. Use quando confiar na tarefa, e pause com `Ctrl+Alt+F12` se algo sair do esperado.
 - **Contexto.** Cada mensagem leva o monitor em que o mascote está e o título da janela que você estava usando.
@@ -154,11 +160,13 @@ A [wiki](https://github.com/Luis01Felipe/claude-copilot/wiki) tem o guia complet
 
 Roda as suítes que não mexem no mouse, não ligam a câmera e não chamam nenhuma IA. O Codex, o Ollama e o LM Studio são simulados. São as mesmas do CI, que roda a cada envio ao GitHub.
 
+As janelas dos testes abrem numa área de trabalho oculta do Windows: nada pisca na sua tela e você pode continuar usando o computador. Para ver as janelas, rode com `--visible`.
+
 ```powershell
 .venv\Scripts\python.exe tests\run_all.py --input
 ```
 
-Inclui as suítes que movem o mouse e digitam numa janela de teste. Não toque no mouse durante a execução. Com `--camera`, liga também a webcam.
+Inclui as suítes que movem o mouse e digitam numa janela de teste. Essas rodam na sua tela, porque o Windows só aceita mouse e teclado simulados na área de trabalho em uso. Não toque no mouse durante a execução. Com `--camera`, liga também a webcam.
 
 ## Estrutura
 
@@ -176,6 +184,9 @@ src/claude_gesture_mcp/
   stt.py            microfone: fim de fala, vigia da interrupção pela voz e transcrição com Whisper local
   talk.py           modo conversa: frases para a voz, interrupção, modelo rápido e tempos (lógica pura)
   annotate.py       marcar e comentar regiões da tela
+  richtext.py       respostas formatadas: markdown, blocos de código com copiar e realce
+  errors.py         avisos de problema: traduz o erro da IA em título, frase e ações (lógica pura)
+  memory.py         memória do mascote: fatos guardados pela IA em logs/memoria.md
   mascot.py, ui.py  desenho do mascote, tema e ícones
   shortcuts.py      atalhos do Windows: menu Iniciar, área de trabalho e abrir com o Windows
   gesture_logic.py  gestos do copiloto: moldura, passar a mão e poses (lógica pura)
@@ -190,7 +201,7 @@ src/claude_gesture_mcp/
   standalone.py     gestos sem o Claude
 models/hand_landmarker.task   modelo de mãos do MediaPipe
 scripts/install.ps1           instalador
-tests/                        suítes de teste e run_all.py
+tests/                        suítes de teste, run_all.py e hidden_desktop.py (área de trabalho oculta)
 ```
 
 ## Licença

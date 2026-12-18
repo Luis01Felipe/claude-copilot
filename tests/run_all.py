@@ -3,6 +3,11 @@
     .venv\\Scripts\\python.exe tests\\run_all.py            # nada mexe no mouse, na câmera nem chama o Claude
     .venv\\Scripts\\python.exe tests\\run_all.py --input    # inclui as suítes que movem o mouse e digitam
     .venv\\Scripts\\python.exe tests\\run_all.py --camera   # inclui a webcam de verdade (implica --input)
+    .venv\\Scripts\\python.exe tests\\run_all.py --visible  # mostra as janelas dos testes na tela
+
+As suítes sem mouse rodam numa área de trabalho oculta do Windows: as janelas dos testes não piscam na
+tela, não roubam o foco nem recebem os seus cliques. As que movem o mouse rodam na tela, porque o
+Windows só aceita mouse e teclado simulados na área de trabalho em uso.
 
 Sai com código 1 se alguma suíte falhar.
 """
@@ -17,6 +22,8 @@ import time
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+import hidden_desktop  # noqa: E402
 
 # (nome, arquivo, argumentos, grupo). Grupo "base" roda sempre; "input" move o mouse e digita.
 SUITES = [
@@ -33,11 +40,30 @@ SUITES = [
 ]
 
 
+def _hidden(command: list[str], env: dict, timeout: int) -> tuple[str, int]:
+    # Fora da área de trabalho em uso o Windows não deixa capturar a tela: os testes recebem uma tela inventada.
+    code, output = hidden_desktop.run(command, dict(env, CLAUDE_GESTURE_FAKE_SCREEN="1"), timeout)
+    if code == -1:
+        output += f"\nTEMPO ESGOTADO depois de {timeout} s"
+    return output, code
+
+
+def _visible(command: list[str], env: dict, timeout: int) -> tuple[str, int]:
+    try:
+        done = subprocess.run(command, env=env, timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace")
+        return done.stdout, done.returncode
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+        return output + f"\nTEMPO ESGOTADO depois de {timeout} s", -1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Roda as suítes de teste do projeto.")
     parser.add_argument("--input", action="store_true", help="inclui as suítes que movem o mouse e digitam")
     parser.add_argument("--camera", action="store_true", help="inclui a webcam de verdade (implica --input)")
     parser.add_argument("--timeout", type=int, default=420, help="segundos por suíte (padrão: 420)")
+    parser.add_argument("--visible", action="store_true", help="roda tudo na tela, sem a área de trabalho oculta")
     args = parser.parse_args()
 
     groups = {"base"}
@@ -57,16 +83,10 @@ def main() -> None:
             continue
         print(f"\n{'=' * 78}\n{name}  ({script} {' '.join(extra)})\n{'=' * 78}", flush=True)
         started = time.monotonic()
-        try:
-            done = subprocess.run(
-                [sys.executable, str(TESTS / script), *extra], env=env, timeout=args.timeout,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-            )
-            output, code = done.stdout, done.returncode
-        except subprocess.TimeoutExpired as exc:
-            output = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
-            output += f"\nTEMPO ESGOTADO depois de {args.timeout} s"
-            code = -1
+        if group == "base" and not args.visible and hidden_desktop.available():
+            output, code = _hidden([sys.executable, str(TESTS / script), *extra], env, args.timeout)
+        else:
+            output, code = _visible([sys.executable, str(TESTS / script), *extra], env, args.timeout)
         lines = [line for line in output.splitlines() if line.strip()]
         shown = [line for line in lines if line.startswith("FALHA")] if code == 0 else lines[-60:]
         print("\n".join(shown) if shown else "\n".join(lines[-1:]), flush=True)

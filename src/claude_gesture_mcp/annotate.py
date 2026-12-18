@@ -14,20 +14,22 @@ from PySide6.QtCore import QBuffer, QIODevice, QPoint, QRect, QSize, Qt, QTimer,
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QToolButton, QWidget
 
-ACCENT = QColor("#D97757")
+from . import ui
+
+ACCENT = QColor(ui.LIGHT)  # a luz do peito do mascote: se destaca sobre qualquer tela
 MAX_MARKS = 8
 CAMERA_WIDTH = 240  # largura da câmera mostrada no canto, na marcação pelas mãos
 
-BAR_STYLE = """
-#bar { background: #211E1B; border: 1px solid #3A352F; border-radius: 12px; }
-QLabel { color: #EDE7DF; font-size: 12px; }
-QToolButton { color: #D8D0C6; background: transparent; border: 1px solid #453F38; border-radius: 7px;
-              padding: 4px 10px; font-size: 12px; }
-QToolButton:hover { background: #38322C; }
-#send { background: #D97757; border-color: #D97757; color: #1B1815; font-weight: 600; }
-#send:hover { background: #E58B6C; }
-QLineEdit { background: #211E1B; color: #F3EEE7; border: 2px solid #D97757; border-radius: 9px;
-            padding: 6px 9px; font-size: 13px; }
+BAR_STYLE = f"""
+#bar {{ background: {ui.BG}; border: 1px solid {ui.BORDER}; border-radius: 12px; }}
+QLabel {{ color: {ui.TEXT}; font-size: 12px; }}
+QToolButton {{ color: {ui.TEXT}; background: transparent; border: 1px solid {ui.LINE_STRONG}; border-radius: 7px;
+              padding: 4px 10px; font-size: 12px; }}
+QToolButton:hover {{ background: {ui.HOVER}; }}
+#send {{ background: {ui.ACCENT}; border-color: {ui.ACCENT}; color: {ui.INK}; font-weight: 600; }}
+#send:hover {{ background: {ui.ACCENT_HOVER}; }}
+QLineEdit {{ background: {ui.BG}; color: {ui.TEXT}; border: 2px solid {ui.LIGHT}; border-radius: 9px;
+            padding: 6px 9px; font-size: 13px; selection-background-color: {ui.LIGHT_DIM}; }}
 """
 
 
@@ -422,7 +424,7 @@ def draw_marks(p: QPainter, marks: list[tuple[QRect, str]], scale: float) -> Non
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ACCENT)
         p.drawEllipse(tag)
-        p.setPen(QColor("#1B1815"))
+        p.setPen(QColor(ui.INK))
         p.drawText(tag, Qt.AlignmentFlag.AlignCenter, str(number))
         if comment:
             text = comment if len(comment) <= 60 else comment[:59] + "…"
@@ -431,7 +433,7 @@ def draw_marks(p: QPainter, marks: list[tuple[QRect, str]], scale: float) -> Non
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(33, 30, 27, 235))
             p.drawRoundedRect(label, 6, 6)
-            p.setPen(QColor("#F3EEE7"))
+            p.setPen(QColor(ui.TEXT))
             p.drawText(label, Qt.AlignmentFlag.AlignCenter, text)
 
 
