@@ -1131,14 +1131,15 @@ def test_updater() -> None:
     check("o código não guarda nomes antigos do repositório", not hasattr(updater, "OLD_REPOS"))
 
     # ---- o GitHub, simulado
-    answers: dict = {"code": 200, "body": {}}
+    answers: dict = {"code": 200, "body": {}, "repo": 200}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args) -> None: ...
 
         def do_GET(self) -> None:
             data = json.dumps(answers["body"]).encode("utf-8")
-            self.send_response(answers["code"])
+            # /releases/latest responde com "code"; a página do próprio repositório, com "repo"
+            self.send_response(answers["code"] if self.path.endswith("/releases/latest") else answers["repo"])
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -1162,8 +1163,20 @@ def test_updater() -> None:
     check("release com nome estranho é ignorada", updater.latest_release(api=api) is None)
     answers["body"] = dict(release("v9.0.0"), html_url="javascript:alert(1)")
     check("o link da release só é aceito se for do GitHub", updater.latest_release(api=api).url == "")
+    repo_api = f"http://127.0.0.1:{httpd.server_address[1]}/repos/{{repo}}"
     answers["code"] = 404
-    check("repositório sem release não é erro", updater.latest_release(api=api) is None)
+    check("repositório sem release não é erro", updater.latest_release(api=api, repo_api=repo_api) is None)
+    answers["repo"] = 404
+    try:
+        updater.latest_release(api=api, repo_api=repo_api)
+        failed = ""
+    except updater.UpdateError as exc:
+        failed = str(exc)
+    check("repositório privado não passa por 'já está na versão mais recente': vira um aviso", "privado" in failed, failed)
+    check("o GitHub diz se o repositório aparece sem login",
+          not updater.repo_visible(api=repo_api) and updater.repo_visible(api="http://127.0.0.1:9/{repo}", timeout=2))
+    answers["repo"] = 200
+    check("repositório público aparece sem login", updater.repo_visible(api=repo_api))
     answers["code"] = 500
     try:
         updater.latest_release(api=api)
@@ -1178,13 +1191,12 @@ def test_updater() -> None:
         failed = str(exc)
     check("sem internet, a conferência avisa em vez de quebrar", "GitHub" in failed, failed)
     answers["code"] = 200
-    repo_api = f"http://127.0.0.1:{httpd.server_address[1]}/repos/{{repo}}"
     answers["body"] = {"full_name": "Luis01Felipe/piu"}
     check("o GitHub diz o nome atual de um repositório renomeado",
           updater.canonical_repo("Luis01Felipe/nome-de-antes", api=repo_api) == "Luis01Felipe/piu")
-    answers["code"] = 404
+    answers["repo"] = 404
     check("repositório que não existe não tem nome atual", updater.canonical_repo("x/y", api=repo_api) == "")
-    answers["code"] = 200
+    answers["repo"] = 200
     check("sem internet, o nome atual fica vazio em vez de quebrar",
           updater.canonical_repo("x/y", api="http://127.0.0.1:9/{repo}", timeout=2) == "")
 
@@ -1305,10 +1317,53 @@ def test_updater() -> None:
         kind = updater.install_kind(clean, resolve=lambda slug: asked.append(slug) or "Outro/projeto")
         check("endereço do GitHub que leva a outro repositório não é atualizado",
               "não foi clonada" in kind[1] and asked == ["Luis01Felipe/nome-de-antes"], f"{kind} {asked}")
+        compared = []
+        kind = updater.install_kind(clean, resolve=lambda slug: "Outro/projeto",
+                                    mirror=lambda *args: compared.append(args) or True)
+        check("se a API diz que é outro repositório, o git nem compara", "não foi clonada" in kind[1] and compared == [],
+              f"{kind} {compared}")
+        kind = updater.install_kind(clean, resolve=lambda slug: "", mirror=lambda *args: compared.append(args) or False)
+        check("repositório privado com outro conteúdo não é atualizado",
+              "não foi clonada" in kind[1] and compared[-1][1:] == ("https://github.com/Luis01Felipe/nome-de-antes.git",
+                                                                     "https://github.com/Luis01Felipe/piu.git"),
+              f"{kind} {compared}")
+        kind = updater.install_kind(clean, resolve=lambda slug: "", mirror=lambda *args: True)
+        _code, url = updater._git(clean, "remote", "get-url", "origin")
+        check("repositório privado renomeado: o git confirma que os dois endereços são o mesmo e o origin passa ao nome atual",
+              kind == ("git", "") and updater.same_repo(url, updater.REPO), f"{kind} {url}")
+        git(clean, "remote", "set-url", "origin", "https://github.com/Luis01Felipe/nome-de-antes.git")
         kind = updater.install_kind(clean, resolve=lambda slug: updater.REPO if slug == "Luis01Felipe/nome-de-antes" else "")
         _code, url = updater._git(clean, "remote", "get-url", "origin")
         check("pasta clonada quando o repositório tinha outro nome é reconhecida e o origin passa ao nome atual",
               kind == ("git", "") and updater.same_repo(url, updater.REPO), f"{kind} {url}")
+
+        # ---- versões lidas pelo git: é assim que um repositório privado se atualiza
+        found = updater.git_release(repo="Dono/nome", remote=str(origin), cwd=clean)
+        check("o git acha a versão mais nova pelas etiquetas, com a página da release",
+              found is not None and (found.tag, found.version) == ("v1.1.0", "1.1.0")
+              and found.url == "https://github.com/Dono/nome/releases/tag/v1.1.0", str(found))
+        for odd in ("v9.0.0-rc1", "nightly", "v9.0.0.1"):
+            git(origin, "tag", odd)
+        found = updater.git_release(repo="", remote=str(origin), cwd=clean)
+        check("etiquetas de pré-lançamento ou com nome estranho não contam como versão",
+              found is not None and found.tag == "v1.1.0", str(found))
+        for odd in ("v9.0.0-rc1", "nightly", "v9.0.0.1"):
+            git(origin, "tag", "-d", odd)
+        empty = Path(TMP) / "sem-etiquetas"
+        empty.mkdir()
+        git(empty, "init", "--quiet", "--bare")
+        check("repositório sem etiqueta não tem versão", updater.git_release(repo="", remote=str(empty), cwd=clean) is None)
+        try:
+            updater.git_release(repo="", remote=str(Path(TMP) / "nao-existe"), cwd=clean)
+            failed = ""
+        except updater.UpdateError as exc:
+            failed = str(exc)
+        check("se o git não lê o repositório, a conferência avisa em vez de dizer que está em dia", "git" in failed, failed)
+        check("o mesmo repositório por dois endereços tem as mesmas referências",
+              updater.same_refs(clean, str(origin), str(origin.resolve())))
+        check("repositórios diferentes ou inacessíveis não passam por iguais",
+              not updater.same_refs(clean, str(origin), str(empty))
+              and not updater.same_refs(clean, str(origin), str(Path(TMP) / "nao-existe")))
         git(clean, "remote", "set-url", "origin", str(origin))
         blocked = updater.prepare(new, "git", clean, logs, repo="")
         check("preparar baixa a release sem mexer nos arquivos em uso",
@@ -1346,14 +1401,27 @@ def test_updater() -> None:
         blocked = updater.prepare(new, "git", ahead, logs, repo="")
         check("cópia com commits próprios não é atualizada sozinha", "commits que a release não tem" in blocked, blocked)
 
-        answers["body"] = release("v1.1.0")
-        found = updater.find(logs, clones["achada"], repo="", api=api)
-        check("a conferência completa acha a release, o jeito de instalar e deixa tudo pronto",
+        answers["body"] = release("v0.9.0")  # a API diria outra coisa: numa pasta clonada, vale o git
+        found = updater.find(logs, clones["achada"], repo="", api=api, remote=str(origin))
+        check("a conferência completa acha a release pelo git, o jeito de instalar e deixa tudo pronto",
               found.release is not None and found.release.tag == "v1.1.0" and found.current == "1.0.0"
               and found.kind == "git" and found.blocked == "", str(found))
-        found = updater.find(logs, clean, repo="", api=api)
+        found = updater.find(logs, clean, repo="", api=api, remote=str(origin))
         check("quem já está na versão da release não tem o que instalar",
               found.release is None and found.current == "1.1.0" and updater.read_state(logs)["latest"] == "1.1.0")
+        answers["body"] = release("v1.1.0")
+        found = updater.newest(clean, repo="", api=api, remote=str(Path(TMP) / "nao-existe"))
+        check("se o git falha, a versão vem da API do GitHub", found is not None and found.tag == "v1.1.0", str(found))
+        answers["code"], answers["repo"] = 404, 404
+        try:
+            updater.newest(clean, repo="", api=api, remote=str(Path(TMP) / "nao-existe"))
+            failed = ""
+        except updater.UpdateError as exc:
+            failed = str(exc)
+        check("se o git e a API falham, o aviso traz os dois motivos", "privado" in failed and "git" in failed, failed)
+        answers["code"], answers["repo"] = 200, 200
+        plain_found = updater.newest(Path(TMP) / "sem-git-aqui", repo="", api=api, remote=str(origin))
+        check("pasta sem git consulta a API", plain_found is not None and plain_found.tag == "v1.1.0", str(plain_found))
     finally:
         shutil.which = real_which
 

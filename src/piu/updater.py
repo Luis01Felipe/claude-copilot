@@ -10,8 +10,13 @@ servidor MCP e os atalhos usam a mesma pasta, então passam a usar a versão nov
 Usa só a biblioteca padrão e não importa o pacote: a troca dos arquivos roda pelo Python base,
 depois de o mascote fechar, porque um programa aberto prende os arquivos do ambiente virtual.
 
+Numa pasta clonada com o git, as versões são lidas pelo próprio git (``git ls-remote``), com o login que o
+usuário já usa no GitHub: assim um repositório privado também se atualiza. Sem o git, ou se ele falhar, a
+consulta vai à API do GitHub sem login, que só enxerga repositórios públicos.
+
 Regras de segurança:
-- Só instala uma release publicada (nem rascunho, nem pré-lançamento) do repositório ``REPO``.
+- Só instala uma release publicada (nem rascunho, nem pré-lançamento) do repositório ``REPO``. Pelo git, a
+  release é a etiqueta ``vX.Y.Z``: rascunho não cria etiqueta, e pré-lançamento leva sufixo (``-rc1``).
 - Numa pasta clonada com o git, só avança (fast-forward) e só se não houver mudança local: uma
   cópia de desenvolvimento nunca é sobrescrita.
 - Se a atualização das dependências falhar, volta os arquivos para a versão anterior.
@@ -34,11 +39,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = "Luis01Felipe/piu"
-# Nomes anteriores do repositório. O GitHub redireciona os endereços antigos, e as cópias clonadas
-# com eles continuam se atualizando.
 API = "https://api.github.com/repos/{repo}/releases/latest"
 REPO_API = "https://api.github.com/repos/{repo}"
 ZIPBALL = "https://api.github.com/repos/{repo}/zipball/{tag}"
+GIT_URL = "https://github.com/{repo}.git"
+PAGE = "https://github.com/{repo}/releases/tag/{tag}"
 ROOT = Path(__file__).resolve().parents[2]
 STATE = "update.json"  # dentro da pasta de registros
 LOG = "update.log"
@@ -98,8 +103,22 @@ def is_newer(candidate: str, current: str) -> bool:
     return new is not None and (old is None or new > old)
 
 
-def latest_release(repo: str = REPO, api: str = API, timeout: float = 8.0) -> Release | None:
-    """A release mais recente publicada no GitHub. None se o repositório ainda não tem nenhuma."""
+def repo_visible(repo: str = REPO, api: str = "", timeout: float = 8.0) -> bool:
+    """False só quando o GitHub diz que o repositório não existe para quem não fez login (privado)."""
+    request = urllib.request.Request((api or REPO_API).format(repo=repo),
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            return True
+    except urllib.error.HTTPError as exc:
+        return exc.code != 404
+    except OSError:
+        return True  # sem resposta não dá para afirmar que é privado
+
+
+def latest_release(repo: str = REPO, api: str = API, timeout: float = 8.0, repo_api: str = "") -> Release | None:
+    """A release mais recente publicada no GitHub, pela API sem login. None se o repositório ainda não tem
+    nenhuma. Repositório privado é erro: sem login, o GitHub responde como se ele não existisse."""
     request = urllib.request.Request(
         api.format(repo=repo), headers={"Accept": "application/vnd.github+json", "User-Agent": AGENT})
     try:
@@ -107,7 +126,9 @@ def latest_release(repo: str = REPO, api: str = API, timeout: float = 8.0) -> Re
             data = json.loads(response.read(2_000_000).decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            return None
+            if repo_visible(repo, repo_api, timeout):
+                return None
+            raise UpdateError("o repositório é privado, e sem login o GitHub não mostra as versões dele") from exc
         raise UpdateError(f"o GitHub respondeu com o erro {exc.code}") from exc
     except (OSError, ValueError) as exc:
         raise UpdateError(f"não consegui falar com o GitHub ({exc})") from exc
@@ -119,6 +140,42 @@ def latest_release(repo: str = REPO, api: str = API, timeout: float = 8.0) -> Re
         return None
     url = str(data.get("html_url") or "")
     return Release(tag, ".".join(map(str, version)), url if url.startswith("https://github.com/") else "")
+
+
+def git_release(repo: str = REPO, remote: str = GIT_URL, cwd: str | os.PathLike = ROOT,
+                timeout: float = 60.0) -> Release | None:
+    """A versão mais nova pelas etiquetas ``vX.Y.Z`` do repositório, lidas pelo git com o login do usuário.
+    None se não há nenhuma. Levanta UpdateError se o git não conseguiu ler o repositório."""
+    code, out = _git(cwd, "ls-remote", "--tags", "--refs", remote.format(repo=repo), timeout=timeout)
+    if code != 0:
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        fatal = [line for line in lines if line.lower().startswith("fatal:")]
+        detail = (fatal or lines or [str(code)])[0][:200]
+        raise UpdateError(f"o git não conseguiu ler as versões ({detail})")
+    best: tuple[tuple[int, int, int], str] | None = None
+    for line in out.splitlines():
+        _sha, _tab, ref = line.partition("\t")
+        tag = ref.strip()[len("refs/tags/"):] if ref.strip().startswith("refs/tags/") else ""
+        version = parse_version(tag) if tag == tag.strip() else None
+        if version is not None and (best is None or version > best[0]):
+            best = (version, tag)
+    if best is None:
+        return None
+    return Release(best[1], ".".join(map(str, best[0])), PAGE.format(repo=repo, tag=best[1]))
+
+
+def same_refs(root: str | os.PathLike, first: str, second: str, timeout: float = 60.0) -> bool:
+    """True quando os dois endereços servem as mesmas referências (ramos, etiquetas e as dos pull requests,
+    que só o repositório original tem). É como o git reconhece um repositório renomeado e privado, que a
+    API sem login não mostra."""
+    answers = []
+    for remote in (first, second):
+        code, out = _git(root, "ls-remote", remote, timeout=timeout)
+        refs = {line.strip() for line in out.splitlines() if "\t" in line}
+        if code != 0 or not refs:
+            return False
+        answers.append(refs)
+    return answers[0] == answers[1]
 
 
 # ------------------------------------------------------------------ estado
@@ -156,6 +213,7 @@ def _log(log_dir: str | os.PathLike, text: str) -> None:
 def _run(args: list[str], cwd: str | os.PathLike, timeout: float = 120.0) -> tuple[int, str]:
     env = {key: value for key, value in os.environ.items() if key.upper() != "__PYVENV_LAUNCHER__"}
     env["GIT_TERMINAL_PROMPT"] = "0"  # sem senha guardada, o git falha em vez de ficar esperando
+    env["GCM_INTERACTIVE"] = "never"  # e o Git Credential Manager não abre janela de login
     try:
         done = subprocess.run(
             args, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -209,7 +267,8 @@ def canonical_repo(slug: str, api: str = REPO_API, timeout: float = 8.0) -> str:
     return str(data.get("full_name") or "") if isinstance(data, dict) else ""
 
 
-def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO, resolve=canonical_repo) -> tuple[str, str]:
+def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO, resolve=canonical_repo,
+                 mirror=same_refs) -> tuple[str, str]:
     """Como esta pasta é atualizada (``git`` ou ``zip``) e, se não puder ser, o motivo."""
     root = Path(root)
     if shutil.which("uv") is None:
@@ -229,11 +288,13 @@ def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO, resolve=canon
             return "git", f"esta pasta não foi clonada de github.com/{repo}"
         if not same_repo(out, repo):
             # Endereço de quando o repositório tinha outro nome: o GitHub diz o nome atual, e o origin passa a usá-lo.
+            # Repositório privado: a API sem login não responde, mas o git, com o login, lê os dois endereços.
             slug = github_slug(out)
-            if not slug or resolve(slug).lower() != repo.lower():
+            name = resolve(slug) if slug else ""
+            if not slug or (name.lower() != repo.lower()
+                            and (name or not mirror(root, out.strip(), GIT_URL.format(repo=repo)))):
                 return "git", f"esta pasta não foi clonada de github.com/{repo}"
-            _git(root, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
-    return "git", ""
+            _git(root, "remote", "set-url", "origin", GIT_URL.format(repo=repo))
     return "git", ""
 
 
@@ -281,11 +342,26 @@ def prepare(release: Release, kind: str, root: str | os.PathLike = ROOT, log_dir
     return ""
 
 
+def newest(root: str | os.PathLike = ROOT, repo: str = REPO, api: str = API, remote: str = GIT_URL) -> Release | None:
+    """A versão mais nova publicada: pelo git, numa pasta clonada (vê repositório privado com o login do
+    usuário), e pela API do GitHub sem login quando não há git ou ele falha."""
+    by_git = ""
+    if (Path(root) / ".git").exists() and shutil.which("git") is not None:
+        try:
+            return git_release(repo, remote, root)
+        except UpdateError as exc:
+            by_git = str(exc)
+    try:
+        return latest_release(repo, api)
+    except UpdateError as exc:
+        raise UpdateError(f"{exc}; {by_git}" if by_git else str(exc)) from exc
+
+
 def find(log_dir: str | os.PathLike, root: str | os.PathLike = ROOT, repo: str = REPO, api: str = API,
-         zipball: str = ZIPBALL) -> Found:
+         zipball: str = ZIPBALL, remote: str = GIT_URL) -> Found:
     """Confere o GitHub e deixa a release pronta para instalar. Levanta UpdateError sem internet."""
     current = installed_version(root)
-    release = latest_release(repo, api)
+    release = newest(root, repo, api, remote)
     write_state(log_dir, checked=time.time(), latest=release.version if release else "")
     if release is None or not is_newer(release.version, current):
         return Found(current)
