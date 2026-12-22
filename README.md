@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/fb9287b0-f320-4a0f-aa58-fcc9493cafab
 São duas peças que funcionam juntas ou separadas:
 
 - **Mascote.** Janela com chat próprio, seletor de IA e de modelo, skills, microfone, voz, marcações na tela, histórico de conversas e o painel dos gestos.
-- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 34 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz, gestos e leitura das outras conversas.
+- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 43 ferramentas: tela, mouse, teclado, janelas, arquivos, processos, webcam, voz, gestos e leitura das outras conversas. Ele vem com seis skills, que ensinam a IA a usar o Windows.
 
 Projeto independente, sem vínculo com a Anthropic.
 
@@ -52,6 +52,9 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Navegador do Chrome** | No Claude, a IA usa a extensão [Claude in Chrome](https://code.claude.com/docs/en/chrome) para ler e usar páginas no seu Chrome, com as contas já abertas: lê a página como texto em vez de tirar prints e rolar. Ler a página não pede aprovação; clicar, digitar e navegar pedem. Precisa da extensão instalada e de login num plano pago do Claude. Desligue em **Chat > Navegador do Chrome**. |
 | **Memória** | A IA guarda fatos curtos que valem para as próximas conversas: o navegador que você usa, o que fica em cada monitor, que um servidor exige VPN, cada correção sua. A memória fica em `logs/memoria.md`, um texto que você pode ler e editar. Peça "esqueça que…" para apagar. Senhas e tokens são recusados. |
 | **Agir no computador** | A IA vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
+| **Ações em sequência** | A IA planeja e manda vários passos de uma vez: ir para a janela, preencher os campos, clicar em **Salvar** e esperar o aviso. Cada passo espera o botão ou o campo aparecer, e a sequência para no primeiro problema. O pedido de aprovação mostra todos os passos, um por linha. |
+| **Volta ao campo certo** | Você pode clicar em outra janela enquanto a IA pensa. Antes de digitar, ela confere onde está o cursor de texto, volta ao campo certo e depois devolve a sua janela. Se não conseguir voltar, ela não digita. |
+| **Botões pelo nome** | A IA acha botões, campos e textos pelo nome, direto da interface do Windows, e lê a janela como texto. Precisa de menos capturas de tela e erra menos o clique. |
 | **Modo automático** | Em **Permissões**, no botão do modelo. A IA age sem perguntar a cada passo. No Claude, a verificação de segurança do Claude Code aprova ou barra cada ação. Nas outras IAs, o mascote ainda confirma o que é difícil de desfazer. |
 | **Tarefas longas** | A IA dá até 250 passos por mensagem. Ao chegar no limite, ela para para você conferir o andamento. **Continuar de onde parei** segue a mesma conversa. Ajuste em `chat_max_steps`. |
 | **Outras conversas** | A IA lista, lê e pesquisa as conversas antigas do mascote e as sessões do Claude Code deste computador, inclusive as da aba Code do app do Claude. Peça "faça o que o Claude pediu no outro chat". Desligue com `chat_history`. |
@@ -77,13 +80,26 @@ Com o Ollama e o LM Studio, o mascote acrescenta o que falta ao modelo local:
 
 - **Ferramentas.** PowerShell, leitura e edição de arquivos, busca e as ferramentas de tela, mouse e teclado deste projeto.
 - **MCPs.** Os servidores MCP que você já usa no Claude Code, no app do Claude e no LM Studio aparecem na aba **MCPs** (em **Ajustes > MCPs dos modelos locais**), desligados até você ligar. Para um servidor novo, cole o JSON dele na aba: vale `{"mcpServers": {...}}`, `{"nome": {...}}` ou o comando `claude mcp add-json`. Servidores por programa local (`command`) e por endereço (`url`, HTTP ou SSE) funcionam. Pelo menu de gestos, **Ajustes > MCPs dos modelos locais** liga e desliga cada um com os dedos.
-- **Skills.** Pastas com `SKILL.md` em `skills/`, `~/.claude/skills`, `~/.codex/skills` e `~/.agents/skills`.
+- **Skills.** Pastas com `SKILL.md` em `plugin/skills/` (as que vêm com o Piu), `skills/`, `~/.claude/skills`, `~/.codex/skills` e `~/.agents/skills`.
 - **Contexto.** O começo da conversa vira um resumo quando o contexto enche. O comando `/compact` faz isso na hora.
 - **Subagentes.** O modelo delega uma tarefa a um subagente, que devolve só o relatório.
 
 Use um modelo local que aceite ferramentas. Sem isso, ele só conversa, e o seletor avisa.
 
 No Claude, as skills da sua conta vêm ligadas. Os MCPs da sua conta vêm desligados, porque gastam mais do plano: ligue em **Ajustes > MCPs da conta do Claude**.
+
+### Skills que vêm com o Piu
+
+| Skill | O que ensina |
+| :--- | :--- |
+| `controlar-o-windows` | Planejar, mandar a sequência inteira e digitar no campo certo. |
+| `entender-a-tela` | Descobrir de que tela, janela ou aba você está falando. |
+| `abrir-programas` | Abrir, reaproveitar e fechar programas, pela interface ou pelo terminal. |
+| `achar-arquivos` | Achar arquivos pelo nome, tipo, data ou conteúdo. |
+| `mensagens-e-chats` | Ler e enviar mensagens sem errar a pessoa. |
+| `instalar-o-piu` | Instalar, atualizar e consertar o próprio Piu. |
+
+O instalador registra o Piu como um [plugin do Claude Code](https://code.claude.com/docs/en/plugins). As ferramentas e as skills chegam juntas ao Claude Code, à aba Code do app do Claude e ao mascote. As outras IAs leem as mesmas skills pela ferramenta `guide`.
 
 O suporte ao Codex, ao Ollama e ao LM Studio é novo. Os testes automáticos usam servidores simulados. Relate problemas nas [issues](https://github.com/Luis01Felipe/piu/issues).
 
@@ -109,7 +125,9 @@ cd piu
 .\instalar.cmd
 ```
 
-O instalador cria o ambiente em `.venv`, instala as dependências nas versões do `uv.lock`, baixa o modelo de voz e roda uma verificação rápida. Fora da pasta do projeto, ele cria só dois atalhos: um no menu Iniciar e um na área de trabalho. No final, mostra a entrada pronta para registrar o servidor no app do Claude.
+O instalador cria o ambiente em `.venv`, instala as dependências nas versões do `uv.lock`, baixa o modelo de voz e roda uma verificação rápida. Fora da pasta do projeto, ele faz duas coisas: cria dois atalhos, um no menu Iniciar e um na área de trabalho, e registra o plugin do Piu no Claude Code. Para não registrar, use `.\instalar.cmd -SemPlugin`. No final, mostra a entrada pronta para a aba Chat do app do Claude.
+
+Já usa o Claude Code? Peça a ele: "instale o Piu de https://github.com/Luis01Felipe/piu". Ele segue estes mesmos passos.
 
 Depois, abra o mascote pelo atalho **Piu**, no menu Iniciar ou na área de trabalho. Ele abre sem janela de terminal.
 
@@ -182,8 +200,19 @@ Inclui as suítes que movem o mouse e digitam numa janela de teste. Essas rodam 
 ## Estrutura
 
 ```
+.claude-plugin/     catálogo que apresenta o plugin ao Claude Code
+plugin/             o plugin do Claude Code: registro do servidor MCP e as skills (plugin/skills)
 src/piu/
   server.py         ferramentas MCP e instruções para o Claude
+  control.py        ações no Windows: janela, clique, digitação e sequências de passos
+  steps.py          os passos de uma sequência: formato, resumo para a aprovação e o que é só consulta
+  focus.py          onde a IA estava digitando, se o usuário mudou de janela e como voltar
+  finder.py         procura de janelas, programas, elementos e arquivos pelo nome
+  uia.py            leitura da interface do Windows (UI Automation): botões, campos e textos
+  forgive.py        aceita pequenas trocas de nome nos argumentos das ferramentas
+  guides.py         as skills como guias, para as IAs que não carregam skills
+  plugin.py         registra, confere e remove o plugin no Claude Code
+  registration.py   entradas do servidor nos arquivos de configuração do Claude e do LM Studio
   companion.py      janela do mascote (dona da câmera e dos gestos enquanto aberta)
   mcppage.py        aba MCPs do painel: servidores dos modelos locais, colar JSON, ligar e desligar
   mcpservers.py     onde estão os servidores MCP, quais estão ligados, formato colado e máscara dos segredos
@@ -196,6 +225,7 @@ src/piu/
   attachments.py    arquivos e pastas anexados ao chat: o que a IA recebe de cada um
   stt.py            microfone: fim de fala, vigia da interrupção pela voz e transcrição com Whisper local
   talk.py           modo conversa: frases para a voz, interrupção, modelo rápido e tempos (lógica pura)
+  wake.py           "Oi Piu": reconhece a chamada pela voz
   annotate.py       marcar e comentar regiões da tela
   richtext.py       respostas formatadas: markdown, blocos de código com copiar e realce
   errors.py         avisos de problema: traduz o erro da IA em título, frase e ações (lógica pura)
