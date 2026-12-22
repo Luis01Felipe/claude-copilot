@@ -39,7 +39,10 @@ def _inside(command, root: str | os.PathLike) -> bool:
     """O comando é um programa de dentro da pasta ``root`` (o Python do ``.venv`` dela)?"""
     if not isinstance(command, str) or not command.strip():
         return False
-    path = os.path.normcase(os.path.abspath(os.path.expandvars(command.strip())))
+    command = os.path.expandvars(command.strip())
+    if not os.path.isabs(command):  # "python" e "npx" vêm do PATH: não são desta pasta, nem com ela como pasta atual
+        return False
+    path = os.path.normcase(os.path.abspath(command))
     base = os.path.normcase(os.path.abspath(str(root)))
     return path.startswith(base.rstrip("\\/") + os.sep)
 
