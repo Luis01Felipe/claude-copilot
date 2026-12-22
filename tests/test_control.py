@@ -252,6 +252,34 @@ def test_steps() -> None:
     check("sequência longa diz quantos passos ficaram de fora", len(told) < 1200 and "mais" in told, told[-60:])
 
 
+def test_ready() -> None:
+    """Entre um clique e o próximo passo, a sequência espera o programa terminar o que está fazendo."""
+    from contextlib import nullcontext
+
+    with World() as w:
+        w.front = w.add(1, "Cadastro", 10)
+        made = control.Control(lambda *a, **k: nullcontext(), lambda: 1568, lambda: None, lambda: 0)
+        status = element("text", "Salvando…")
+        w.tabs = [element("text", "Carregando dados de clientes antigos do sistema anterior"), status]
+
+        def finish() -> None:
+            time.sleep(0.5)
+            status.name = "Salvo"
+
+        import threading
+
+        threading.Thread(target=finish, daemon=True).start()
+        began = time.monotonic()
+        said = made.ready()
+        check("espera o “Salvando…” terminar", "Salvando…" in said and 0.4 < time.monotonic() - began < 2, said)
+        began = time.monotonic()
+        check("sem aviso de espera, segue na hora", made.ready() == "" and time.monotonic() - began < 0.2)
+        status.name = "Aguarde o contato"
+        check("um texto que não some não prende a sequência", made.ready(timeout=0.4) == "")
+        began = time.monotonic()
+        check("e não faz esperar de novo", made.ready(timeout=5) == "" and time.monotonic() - began < 0.2)
+
+
 def test_permissions() -> None:
     def run(*made):
         return base.PREFIX + "run_steps", {"steps": list(made)}
@@ -469,7 +497,7 @@ def test_plugin() -> None:
 
 
 def main() -> None:
-    for test in (test_focus, test_steps, test_permissions, test_forgive, test_landed, test_elements,
+    for test in (test_focus, test_steps, test_ready, test_permissions, test_forgive, test_landed, test_elements,
                  test_windows_and_apps, test_files, test_skills, test_prompt, test_plugin):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:

@@ -287,8 +287,9 @@ def run_steps(
 ):
     """Executa vários passos seguidos numa chamada só. É o jeito mais rápido de operar o computador.
 
-    Cada passo espera o elemento dele aparecer, então não ponha `wait` entre eles. Para no primeiro problema e
-    diz o que foi feito, o que falhou e o que ficou de fora. Antes de digitar, confere se o foco está no campo
+    Cada passo espera o elemento dele aparecer, então não ponha `wait` entre eles. Depois de salvar, enviar ou
+    carregar, use `wait_for` com o texto que aparece no fim; sem saber qual é, termine a sequência ali e olhe.
+    Para no primeiro problema e diz o que foi feito, o que falhou e o que ficou de fora. Antes de digitar, confere se o foco está no campo
     certo e volta a ele se o usuário mudou de janela.
 
     Exemplos:

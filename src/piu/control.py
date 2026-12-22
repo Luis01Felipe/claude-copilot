@@ -26,6 +26,12 @@ BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "vivaldi.exe", "brave.exe
 _GLOBAL_KEYS = ("win", "alt+tab", "ctrl+alt+", "ctrl+shift+esc", "volume", "media", "printscreen", "prtsc")
 
 
+# O que um programa escreve enquanto trabalha: "Salvando…", "Carregando dados…", "Aguarde".
+_BUSY = re.compile(r"(salvando|carregando|enviando|processando|atualizando|gerando|conectando|aguarde|saving|loading|"
+                   r"sending|processing|updating|uploading|connecting|please wait)\b")
+_ACTS = {"click", "type", "keys", "scroll", "drag"}
+
+
 class ControlError(RuntimeError):
     """A ação não pôde ser feita como pedida. A mensagem diz o que fazer em seguida."""
 
@@ -71,6 +77,7 @@ class Control:
         self._ref_windows: dict[str, int] = {}
         self._next_ref = 1
         self._seen: tuple[screen.Frame, float, list[dict]] | None = None  # as janelas na hora da captura
+        self._steady: set[tuple[int, str]] = set()  # avisos que parecem espera, mas ficam na janela o tempo todo
 
     def saw(self, frame: screen.Frame) -> None:
         """Guarda onde estava cada janela nesta captura: é com base nela que a IA vai escolher onde clicar."""
@@ -730,6 +737,31 @@ class Control:
                 raise ControlError(f"{what} não {'sumiu' if gone else 'apareceu'} em {timeout:.0f} s.")
             time.sleep(min(0.5, 0.15 + spent / 20))
 
+    def _busy(self, hwnd: int) -> str:
+        try:
+            found = uia.elements(hwnd, uia.PLAIN_TEXT, timeout=1.0, wake=False)
+        except uia.UiaError:
+            return ""
+        for element in found:
+            if element.visible and len(element.name) <= 40 and _BUSY.match(uia.fold(element.name)) \
+                    and (hwnd, element.name) not in self._steady:
+                return element.name
+        return ""
+
+    def ready(self, check: Callable[[], None] = lambda: None, timeout: float = 10.0) -> str:
+        """Espera a janela terminar o que o passo anterior pediu, se ela avisa que está trabalhando."""
+        hwnd = root_of(system.foreground_window())
+        said = first = self._busy(hwnd) if hwnd else ""
+        start = time.monotonic()
+        while said:
+            check()
+            if time.monotonic() - start >= timeout:
+                self._steady.add((hwnd, said))
+                return ""
+            time.sleep(0.15)
+            said = self._busy(hwnd)
+        return f"Esperei “{first}” terminar. " if first else ""
+
     # ------------------------------------------------------------- sequência
     def do(self, step: steps_mod.Step, frame: screen.Frame, check: Callable[[], None]) -> str:
         s = step
@@ -768,6 +800,7 @@ class Control:
         """Executa os passos em ordem e para no primeiro problema. Devolve se deu certo e o relatório."""
         frame = screen.current_frame(self.max_edge())  # as coordenadas valem para a captura de antes da sequência
         begin, lines = time.monotonic(), []
+        pressed = False  # um clique ou um Enter ainda pode estar sendo atendido pelo programa
         for number, step in enumerate(steps, 1):
             what = steps_mod.summary(step)
             try:
@@ -777,7 +810,9 @@ class Control:
                 if step.do == "screenshot":  # a captura sai no fim, depois do último passo
                     screen.wait_still(frame)
                     continue
-                said = self.do(step, frame, check)
+                waited = self.ready(check) if pressed and step.do in _ACTS else ""
+                pressed = step.do in ("click", "keys") or (step.do == "type" and step.enter)
+                said = waited + self.do(step, frame, check)
             except (*KNOWN, *self.stops) as exc:
                 if step.optional and not isinstance(exc, self.stops):
                     lines.append(f"{number}. pulei: {what} ({exc})")

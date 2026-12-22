@@ -172,6 +172,15 @@ async def sequences(call, capture, alfa: Chat) -> None:
     ])
     check("passo opcional que falha não interrompe", alfa.until(lambda s: s["city"] == "agora sim"), said(res))
 
+    alfa.tell(clear=True)
+    res = await call("run_steps", screenshot_after=False, steps=[
+        {"do": "type", "into": "Nome", "text": "Bia"}, {"do": "click", "on": "botão Salvar"},
+        {"do": "type", "into": "Nome", "text": "Caio", "clear": True}, {"do": "click", "on": "botão Salvar"},
+        {"do": "wait_for", "text": "Salvo com sucesso"},
+    ])
+    check("entre dois passos, espera o “Salvando” do programa terminar",
+          alfa.until(lambda s: s["saved"] == [["Bia", ""], ["Caio", ""]]) and "Esperei “Salvando”" in said(res), said(res))
+
     to_img = await capture()
     alfa.tell(clear=True)
     await call("run_steps", screenshot_after=False, steps=[

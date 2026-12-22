@@ -58,6 +58,7 @@ _BY_NAME = {name: code for code, (name, _pt) in KINDS.items()}
 INTERACTIVE = {_BY_NAME[n] for n in ("button", "checkbox", "combobox", "edit", "link", "listitem", "menuitem", "radio",
                                      "slider", "spinner", "tab", "treeitem", "splitbutton", "headeritem")}
 _READABLE = INTERACTIVE | {_BY_NAME[n] for n in ("text", "document", "image", "row", "custom", "group")}
+PLAIN_TEXT = {_BY_NAME[n] for n in ("text", "group", "custom")}
 _TEXT_ENTRY = {_BY_NAME[n] for n in ("edit", "combobox", "spinner", "document")}
 
 
@@ -276,10 +277,11 @@ _awake: set[int] = set()
 
 
 def elements(hwnd: int, kinds: set[int] | None = None, visible_only: bool = True, limit: int = 4000,
-             timeout: float = 6.0) -> list[Element]:
-    """Os elementos de uma janela, na ordem da interface. ``kinds`` vazio = tudo o que se lê ou se clica."""
+             timeout: float = 6.0, wake: bool = True) -> list[Element]:
+    """Os elementos de uma janela, na ordem da interface. ``kinds`` vazio = tudo o que se lê ou se clica.
+    ``wake`` falso: só o que já está montado, sem insistir com as páginas do Chromium."""
     found = _elements(hwnd, kinds, visible_only, limit, timeout)
-    if len(found) < SPARSE and hwnd not in _awake:
+    if wake and len(found) < SPARSE and hwnd not in _awake:
         # Programas feitos com o Chromium (navegadores, Electron) só montam a árvore da página quando alguém
         # pergunta por ela na janela interna. Pergunta e lê de novo.
         _awake.add(hwnd)
