@@ -187,7 +187,7 @@ async def run(args) -> None:
                         sample = "Olá, ação! çãõé 100% ✓"
                         res = await session.call_tool("type_text", {"text": sample})
                         await asyncio.sleep(0.3)
-                        check("type_text com acentos", win.text == sample, repr(win.text))
+                        check("type_text com acentos", win.text == sample, f"{win.text!r} {text_of(res)}")
 
                         await session.call_tool("press_keys", {"keys": "ctrl+a"})
                         await session.call_tool("type_text", {"text": "x"})

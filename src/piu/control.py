@@ -540,13 +540,14 @@ class Control:
             raise FocusError("A janela da frente mudou no meio da digitação: parei. Confira o que entrou no campo antes "
                              "de continuar.")
 
-    @staticmethod
-    def _field() -> uia.Element | None:
-        try:
-            element = uia.focused()
-        except uia.UiaError:
-            return None
-        return element if element is not None and (element.editable or element.kind == "document") else None
+    def _field(self, hwnd: int) -> uia.Element | None:
+        """O campo com o foco nesta janela. Logo depois de trocar de janela, o Windows ainda responde com o da outra."""
+        for _ in range(12):
+            _front, element = self.focus._current()
+            if element is not None and (element.pid == system._pid(hwnd) or root_of(element.hwnd) == hwnd):
+                return element if element.editable or element.kind == "document" else None
+            time.sleep(0.03)
+        return None
 
     def type(self, text: str, into: str = "", window: str = "", clear: bool = False, enter: bool = False,
              paste: bool = False, here: bool = False, timeout: float = 6.0) -> str:
@@ -566,11 +567,11 @@ class Control:
                         self.focus.settle(hwnd=chosen["hwnd"])
                 note = self.focus.claim(here)
             hwnd = root_of(system.foreground_window())
-            field = self._field()
+            field = self._field(hwnd) if enter and text else None
             if clear:
                 win32_input.press_combo(win32_input.parse_combo("ctrl+a"), hold=0.01)
                 win32_input.press_combo([win32_input.VK["delete"]], hold=0.01)
-            before = uia.text_of(field, timeout=1.0) if field and enter and text else None
+            before = uia.text_of(field, timeout=1.0) if field else None
             # Texto de várias linhas que termina com Enter é uma mensagem: pular linha não pode enviar.
             newline = "shift+enter" if enter and "\n" in text else "enter"
             if text and paste:

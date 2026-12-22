@@ -98,7 +98,7 @@ def main() -> None:
         lines = [line for line in output.splitlines() if line.strip()]
         # As verificações que falharam aparecem sempre, mesmo longe do fim; numa suíte que quebrou, o fim também.
         failures = [line for line in lines if line.startswith("FALHA")]
-        shown = failures if code == 0 else failures + [line for line in lines[-30:] if line not in failures]
+        shown = failures if code == 0 else failures + [line for line in lines[-60:] if line not in failures]
         print("\n".join(shown) if shown else "\n".join(lines[-1:]), flush=True)
         result = next((line.strip() for line in reversed(lines) if "passaram" in line.lower()), lines[-1] if lines else "")
         summary.append((name, code == 0, result, time.monotonic() - started))

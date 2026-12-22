@@ -229,6 +229,7 @@ class Anchor:
     title: str
     point: tuple[int, int] | None = None  # ponto clicado, relativo ao canto da janela
     element: uia.Element | None = None  # o campo que ficou com o foco
+    pid: int = 0  # o programa da janela: depois que ela fecha, o Windows já não diz
 
     def describe(self) -> str:
         where = f"a janela “{uia.shorten(self.title, 60)}”" if self.title else "a janela"
@@ -284,13 +285,12 @@ def _same(a: uia.Element | None, b: uia.Element | None) -> bool:
 
 def _alike(a: uia.Element, b: uia.Element) -> bool:
     """Outro objeto, mas o mesmo campo: a página se redesenhou e o elemento ganhou outra identidade."""
-    if a.kind != b.kind:
+    if (a.kind, a.automation_id, a.name) != (b.kind, b.automation_id, b.name):
         return False
-    if a.automation_id or b.automation_id:
-        return a.automation_id == b.automation_id
-    if a.name or b.name:
-        return a.name == b.name
-    return abs(a.rect[0] - b.rect[0]) < 40 and abs(a.rect[1] - b.rect[1]) < 40
+    # Nome e identificador se repetem (vários "Comentar" numa página, programas que dão o mesmo a todos os
+    # campos): vale o que está no mesmo lugar. Um campo que cresce com o texto mantém o topo ou a base.
+    (ax, ay, _aw, ah), (bx, by, _bw, bh) = a.rect, b.rect
+    return abs(ax - bx) < 40 and min(abs(ay - by), abs(ay + ah - by - bh)) < 40
 
 
 def _host_pids() -> set[int]:
@@ -311,6 +311,7 @@ class Focus:
     """Lembra onde a IA está trabalhando e garante que ela digita lá."""
 
     FOLLOW = 90.0  # segundos em que a âncora acompanha o foco depois de uma ação
+    OPENING = 20.0  # até aqui, um programa novo na frente é efeito da ação; depois, apareceu por conta própria
     EXPIRES = 15 * 60.0  # depois disso, "onde eu estava" já não diz nada: a IA precisa dizer o destino
     QUIET = 0.6  # pausa do usuário para tomar o foco sem embaralhar o que ele digita
     PATIENCE = 8.0  # quanto esperar por essa pausa
@@ -372,7 +373,7 @@ class Focus:
                 relative = (point[0] - left, point[1] - top)
             same = self.anchor is not None and self.anchor.hwnd == target
             self.anchor = Anchor(target, system._title(target), relative or (self.anchor.point if same else None),
-                                 self.anchor.element if same and point is None else None)
+                                 self.anchor.element if same and point is None else None, system._pid(target))
         threading.Thread(target=self._follow, args=(turn, self.acted), name="ancora", daemon=True).start()
 
     def _follow(self, turn: int, since: float) -> None:
@@ -395,11 +396,19 @@ class Focus:
         if not hwnd or self._ours(hwnd) or self.anchor is None:
             return
         if hwnd != self.anchor.hwnd:
-            if _transient(hwnd):
+            if _transient(hwnd) or not self._led_to(self.anchor, hwnd):
                 return
-            self.anchor = Anchor(hwnd, system._title(hwnd), None, element)
+            self.anchor = Anchor(hwnd, system._title(hwnd), None, element, system._pid(hwnd))
         else:
             self.anchor = replace(self.anchor, title=system._title(hwnd), element=element or self.anchor.element)
+
+    def _led_to(self, anchor: Anchor, hwnd: int) -> bool:
+        """A ação da IA levou a esta janela? Outra janela do mesmo programa, sim. A de outro programa, só se
+        a anterior continua aberta (senão foi o Windows que passou o foco adiante) e se não demorou."""
+        if anchor.pid and system._pid(hwnd) == anchor.pid:
+            return True
+        return bool(user32.IsWindow(anchor.hwnd) and user32.IsWindowVisible(anchor.hwnd)
+                    and not user32.IsIconic(anchor.hwnd)) and time.monotonic() - self.acted < self.OPENING
 
     # ----------------------------------------------------------------- voltar
     def claim(self, here: bool = False) -> str:
@@ -433,14 +442,15 @@ class Focus:
                         element is not None and _alike(anchor.element, element)
                         and same_title(system._title(hwnd), anchor.title)):
                     return ""
-        elif not touched and not self._ours(hwnd):
+        elif not touched and not self._ours(hwnd) and self._led_to(anchor, hwnd):
             # Outra janela veio para a frente sem o usuário mexer: foi a ação anterior que a abriu.
             self._refuse_own_chat(hwnd, False)
             with self._lock:
-                self.anchor = Anchor(hwnd, system._title(hwnd))
+                self.anchor = Anchor(hwnd, system._title(hwnd), pid=system._pid(hwnd))
             return ""
         self._return_to(anchor, hwnd)
-        return f"O usuário tinha ido para outro lugar; voltei para {anchor.describe()} antes de digitar."
+        who = "O usuário tinha ido para outro lugar" if touched else "Outra janela tinha tomado a frente"
+        return f"{who}; voltei para {anchor.describe()} antes de digitar."
 
     def _refuse_own_chat(self, hwnd: int, here: bool) -> None:
         if self._ours(hwnd):

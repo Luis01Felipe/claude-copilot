@@ -33,7 +33,8 @@ results: list[tuple[str, bool]] = []
 
 def check(name: str, ok: bool, detail: object = "") -> bool:
     results.append((name, ok))
-    print(f"{'ok   ' if ok else 'FALHA'} {name}{f' - {detail}' if detail != '' else ''}", flush=True)
+    detail = " / ".join(str(detail).splitlines())
+    print(f"{'ok   ' if ok else 'FALHA'} {name}{f' - {detail}' if detail else ''}", flush=True)
     return ok
 
 
@@ -242,10 +243,11 @@ async def right_place(call, capture, alfa: Chat, beta: Chat) -> None:
     target = to_img(alfa.state["at"]["message"])
     beta.tell(move=[60, 80])
     user_click(beta.state["at"]["name"])
-    await call("run_steps", screenshot_after=False,
-               steps=[{"do": "click", **target}, {"do": "type", "text": "por baixo", "enter": True}])
+    res = await call("run_steps", screenshot_after=False,
+                     steps=[{"do": "click", **target}, {"do": "type", "text": "por baixo", "enter": True}])
     check("clique acha a janela que estava ali na captura",
-          alfa.until(lambda s: s["sent"] == ["por baixo"]) and beta.state["message"] == "", beta.state["message"])
+          alfa.until(lambda s: s["sent"] == ["por baixo"]) and beta.state["message"] == "",
+          f"{said(res)} | {alfa.state['sent']} {alfa.state['message']!r} {beta.state['name']!r}")
 
     # A janela mudou de lugar: o ponto da captura não vale mais.
     beta.tell(move=[520, 60])
