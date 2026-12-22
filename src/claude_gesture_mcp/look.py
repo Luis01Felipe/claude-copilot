@@ -1,15 +1,18 @@
-"""A aparência do mascote: cor do corpo, olhos, acessório e os temas que combinam os três.
+"""A aparência do mascote: modelo, cor do corpo, olhos, acessório e os temas que combinam os três últimos.
 
 Só dados e texto, sem Qt: o desenho fica em ``mascot.py``. Como o nome, a aparência é por instalação
-e fica no ``config.json`` (``mascot_color``, ``mascot_eyes``, ``mascot_accessory``).
+e fica no ``config.json`` (``mascot_design``, ``mascot_color``, ``mascot_eyes``, ``mascot_accessory``).
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+# Modelo: o desenho do corpo. O Piu é o padrão; os outros são os desenhos das versões anteriores.
+DESIGNS: dict[str, str] = {"piu": "Piu", "orelhudo": "Orelhudo", "orelhinha": "Orelhinha", "cacho": "Cacho",
+                           "pinguim": "Pinguim", "asas": "Asas", "pelucia": "Pelúcia", "original": "Original"}
 # Cor do corpo: (nome, corpo, sombra). A sombra pinta orelhas, pés e o contorno da mão.
 COLORS: dict[str, tuple[str, str, str]] = {
     "coral": ("Coral", "#DE8262", "#B9603F"),
@@ -24,7 +27,7 @@ ACCESSORIES: dict[str, str] = {"": "Nenhum", "oculos": "Óculos", "bone": "Boné
                                "gravata": "Gravata"}
 # Temas: (nome, cor, olhos, acessório).
 THEMES: dict[str, tuple[str, str, str, str]] = {
-    "classico": ("Clássico", "coral", "redondos", ""),
+    "classico": ("Clássico", "azul", "redondos", ""),
     "estudioso": ("Estudioso", "azul", "ovais", "oculos"),
     "esportivo": ("Esportivo", "verde", "grandes", "bone"),
     "dj": ("DJ", "lilas", "redondos", "fone"),
@@ -56,31 +59,40 @@ def _pick(value: str, options: dict, default: str) -> str:
 
 @dataclass(frozen=True)
 class Look:
-    color: str = "coral"  # chave de COLORS ou uma cor "#RRGGBB" escrita no config.json
+    color: str = "azul"  # chave de COLORS ou uma cor "#RRGGBB" escrita no config.json
     eyes: str = "redondos"
     accessory: str = ""
+    design: str = "piu"  # chave de DESIGNS
 
     @classmethod
-    def of(cls, color: str = "", eyes: str = "", accessory: str = "") -> Look:
+    def of(cls, color: str = "", eyes: str = "", accessory: str = "", design: str = "") -> Look:
         """A aparência com valores conferidos: o que não for reconhecido volta ao padrão."""
         color = str(color or "").strip()
-        color = color.upper() if _HEX.match(color) else _pick(color, COLORS, "coral")
-        return cls(color, _pick(eyes, EYES, "redondos"), _pick(accessory, ACCESSORIES, ""))
+        color = color.upper() if _HEX.match(color) else _pick(color, COLORS, "azul")
+        return cls(color, _pick(eyes, EYES, "redondos"), _pick(accessory, ACCESSORIES, ""),
+                   _pick(design, DESIGNS, "piu"))
 
     @classmethod
     def from_settings(cls, settings) -> Look:
-        return cls.of(settings.mascot_color, settings.mascot_eyes, settings.mascot_accessory)
+        return cls.of(settings.mascot_color, settings.mascot_eyes, settings.mascot_accessory,
+                      settings.mascot_design)
 
     @classmethod
     def theme_look(cls, theme: str) -> Look:
         _name, color, eyes, accessory = THEMES[theme]
         return cls(color, eyes, accessory)
 
+    def with_theme(self, theme: str) -> Look:
+        """Esta aparência com a cor, os olhos e o acessório do tema; o modelo continua o mesmo."""
+        _name, color, eyes, accessory = THEMES[theme]
+        return replace(self, color=color, eyes=eyes, accessory=accessory)
+
     def config(self) -> dict:
         """As chaves do config.json. O padrão grava vazio, como o nome."""
-        return {"mascot_color": "" if self.color == "coral" else self.color,
+        return {"mascot_color": "" if self.color == "azul" else self.color,
                 "mascot_eyes": "" if self.eyes == "redondos" else self.eyes,
-                "mascot_accessory": self.accessory}
+                "mascot_accessory": self.accessory,
+                "mascot_design": "" if self.design == "piu" else self.design}
 
     def body_hex(self) -> tuple[str, str]:
         """(corpo, sombra). Uma cor livre ganha a sombra calculada."""
@@ -107,14 +119,17 @@ class Look:
         return COLORS[self.color][0] if self.color in COLORS else self.color
 
     def summary(self) -> str:
-        """Curto, para a linha do menu: o tema, ou a cor."""
+        """Curto, para a linha do menu: o modelo, se não for o Piu, e o tema, ou a cor."""
         theme = self.theme()
-        return THEMES[theme][0] if theme else self.color_name()
+        text = THEMES[theme][0] if theme else self.color_name()
+        return text if self.design == "piu" else f"{DESIGNS[self.design]}, {text}"
 
     def describe(self) -> str:
         """Uma frase para a IA: "corpo azul, olhos ovais, de óculos"."""
         color = fold(self.color_name()) if self.color in COLORS else f"na cor {self.color}"
         parts = [f"corpo {color}", f"olhos {fold(EYES[self.eyes])}"]
+        if self.design != "piu":
+            parts.insert(0, f"modelo {DESIGNS[self.design]}")
         if self.accessory:
             parts.append({"oculos": "de óculos", "bone": "de boné", "fone": "de fone de ouvido",
                           "gravata": "de gravata-borboleta"}[self.accessory])
@@ -177,6 +192,13 @@ _TAKE_RE = re.compile(
 _EYES_RE = re.compile(
     _LEAD + r"(?:(?:faz|faca|fica\s+com|fique\s+com|usa|use|quero|poe|ponha|bota)\s+)?(?:os\s+)?olhos\s+"
     r"(" + _alt(_EYE_WORDS) + r")$")
+# O modelo pede a palavra "modelo" ("modelo pinguim", "usa o modelo asas") ou um verbo de virar
+# ("vira pinguim", "volta a ser o original"): o nome sozinho ("Piu") é só chamar o mascote.
+_DESIGN_NAMES = _alt([fold(name) for name in DESIGNS.values()])
+_DESIGN_RE = re.compile(
+    _LEAD + r"(?:(?:(?:usa|use|poe|ponha|muda\s+(?:para|pra)|coloca|coloque|troca\s+(?:para|pra))\s+)?"
+    r"(?:o\s+)?(?:modelo|design|desenho)\s+(?:do\s+|de\s+)?|"
+    r"(?:vira|vire|volta\s+(?:para|pra|a\s+ser))\s+(?:o\s+|um\s+|uma\s+)?)(" + _DESIGN_NAMES + r")$")
 _THEME_RE = re.compile(
     _LEAD + r"(?:(?:usa|use|poe|ponha|veste|vista|muda\s+(?:para|pra)|coloca|coloque)\s+)?(?:o\s+)?tema\s+"
     r"(" + _alt([fold(name) for name, *_ in THEMES.values()]) + r")$")
@@ -188,17 +210,19 @@ def request(text: str, current: Look) -> Look | None:
     if not said or len(said.split()) > 8:
         return None
     if found := _COLOR_RE.match(said):
-        return Look(_COLOR_WORDS[found.group(1)], current.eyes, current.accessory)
+        return replace(current, color=_COLOR_WORDS[found.group(1)])
     if found := _PUT_RE.match(said):
-        return Look(current.color, current.eyes, _ACC_WORDS[found.group(1)])
+        return replace(current, accessory=_ACC_WORDS[found.group(1)])
     if found := _TAKE_RE.match(said):
         word = found.group(1)
         if word.startswith("acessorio") or _ACC_WORDS[word] == current.accessory:
-            return Look(current.color, current.eyes, "")
+            return replace(current, accessory="")
         return current  # tirar o que não está usando: nada muda, mas o pedido foi entendido
     if found := _EYES_RE.match(said):
-        return Look(current.color, _EYE_WORDS[found.group(1)], current.accessory)
+        return replace(current, eyes=_EYE_WORDS[found.group(1)])
     if found := _THEME_RE.match(said):
         theme = next(key for key, (name, *_r) in THEMES.items() if fold(name) == found.group(1))
-        return Look.theme_look(theme)
+        return current.with_theme(theme)
+    if found := _DESIGN_RE.match(said):
+        return replace(current, design=next(key for key, name in DESIGNS.items() if fold(name) == found.group(1)))
     return None

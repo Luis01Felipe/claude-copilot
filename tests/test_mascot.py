@@ -251,6 +251,7 @@ def main() -> None:
     mp.tasks.vision.HandLandmarker.create_from_options = staticmethod(lambda _options: script)
     settings = Settings(log_dir=TMP, tts_volume=0)
     shortcuts.folder = lambda place: Path(TMP) / "atalhos" / place  # o teste não toca nas pastas reais do Windows
+    shortcuts.pinned_folder = lambda: Path(TMP) / "fixados"  # nem os atalhos fixados na barra de tarefas
     chat = FakeChat()
     window = Companion(settings, chat=chat)
     window.camera = window.engine.camera = FakeCamera()
@@ -824,7 +825,7 @@ def main() -> None:
     # ------------------------------------------------------------- aparência
     from claude_gesture_mcp import errors, mascot as mascot_module
     from claude_gesture_mcp.appearance import LookPicker
-    from claude_gesture_mcp.look import Look
+    from claude_gesture_mcp.look import DESIGNS, Look
 
     def pixel_of(widget, x: float, y: float) -> QColor:
         """A cor do mascote num ponto do desenho (coordenadas sem escala)."""
@@ -833,7 +834,8 @@ def main() -> None:
         ratio = image.devicePixelRatio()
         return image.pixelColor(round(x * widget.scale * ratio), round(y * widget.scale * ratio))
 
-    check("sem escolha, o mascote é o coral clássico", window.look == Look() and window.mascot.look == Look())
+    check("sem escolha, o mascote é o azul clássico", window.look == Look() and window.mascot.look == Look()
+          and Look().color == "azul")
     row = next(r for r in window._settings_menu().rows if r.text == "Aparência")
     check("Ajustes tem a linha Aparência, com o tema atual", row.value == "Clássico", row.value)
     window._show_look_menu()
@@ -856,9 +858,49 @@ def main() -> None:
     check("cor, olhos e acessório mudam só a sua parte; fora de um tema, nenhum tema fica marcado",
           window.look == chosen and not any(b.property("current") == "true" for b in picker.buttons["theme"].values())
           and picker.swatches["azul"].current, str(window.look))
+    check("Ajustes > Aparência mostra os oito modelos, cada um com a aparência de agora, e marca o Piu",
+          list(picker.tiles) == list(DESIGNS) and picker.tiles["piu"].current
+          and not picker.tiles["pinguim"].current and not picker.tiles["pinguim"].picture.isNull())
+    picker.tiles["pinguim"].click()
+    pump(0.1)
+    check("clicar num modelo troca só o modelo, na prévia e no mascote, e marca o novo",
+          window.look == Look("azul", "grandes", "oculos", "pinguim") and picker.preview.look == window.look
+          and picker.tiles["pinguim"].current and not picker.tiles["piu"].current
+          and load_settings().mascot_design == "pinguim", str(window.look))
+    picker.buttons["theme"]["dj"].click()
+    pump(0.1)
+    check("um tema escolhido depois mantém o modelo", window.look == Look(design="pinguim").with_theme("dj"))
     shot("10-aparencia", window._look_menu)
+    picker.tiles["piu"].click()
+    picker.swatches["azul"].click()
+    picker.buttons["eyes"]["grandes"].click()
+    picker.buttons["accessory"]["oculos"].click()
+    pump(0.1)
+    check("voltar ao Piu grava o modelo vazio", window.look == chosen and load_settings().mascot_design == "")
     window._look_menu.close()
-    body = pixel_of(window.mascot, 58, 32)
+
+    # O ícone dos atalhos (menu Iniciar, área de trabalho e barra de tarefas) segue a aparência.
+    pinned_link = Path(TMP) / "fixados" / "TaskBar" / "Claude Copilot.lnk"
+    pinned_link.parent.mkdir(parents=True, exist_ok=True)
+    shortcuts._write(pinned_link, "menu")
+    check("trocar a aparência arma a troca do ícone dos atalhos, para um instante depois",
+          window._icon_timer.isActive() and window._icon_timer.interval() >= 1000)
+    window._icon_timer.stop()
+    window.set_look(Look(design="asas"))
+    window._icon_timer.stop()
+    window.sync_shortcut_icon().join(30)
+    icons = sorted((Path(TMP) / "icones").glob("mascote-*.ico"))
+    location = shortcuts.read(pinned_link).get("icon")
+    check("escolher um modelo grava o ícone dele e troca o do atalho fixado na barra de tarefas",
+          len(icons) == 1 and location == f"{icons[0]},0", f"{icons} {location}")
+    window.set_look(chosen)
+    window._icon_timer.stop()
+    window.sync_shortcut_icon().join(30)
+    newer = sorted((Path(TMP) / "icones").glob("mascote-*.ico"))
+    check("outra aparência troca o ícone de novo e apaga o anterior",
+          len(newer) == 1 and newer != icons and shortcuts.current_icon(Path(TMP) / "icones") == newer[0], str(newer))
+    pinned_link.unlink()
+    body = pixel_of(window.mascot, 10, 80)  # na orelha esquerda, que tem a cor do corpo, só mais escura
     check("o corpo do mascote fica azul", body.blue() > body.red() + 40, body.name())
     check("o rosto dos avisos e o ícone usam a aparência escolhida", mascot_module.current_look() == chosen
           and not QApplication.windowIcon().isNull())
@@ -866,7 +908,7 @@ def main() -> None:
     pump(0.1)
     card = window.view.findChildren(companion_module.ProblemCard)[-1]
     face = card.face.pixmap().toImage()
-    edge = face.pixelColor(round(face.width() * 0.5), round(face.height() * 0.3))
+    edge = face.pixelColor(round(face.width() * 0.1), round(face.height() * 0.6))  # na orelha esquerda
     check("o cartão de problema mostra o mascote azul", edge.blue() > edge.red() + 40, edge.name())
     check("a IA sabe a aparência atual", "Sua aparência na tela: corpo azul, olhos grandes, de óculos"
           in window._context(), window._context())
@@ -2008,31 +2050,47 @@ def main() -> None:
     check("aparência e fechar o mascote ficam na última parte",
           labels() == ["Aparência", "Fechar o mascote", "Mais opções"], str(labels()))
     choose("pointing")
-    check("Aparência pelos dedos mostra tema, cor, olhos e acessório, com o valor atual",
-          labels() == ["Tema", "Cor do corpo", "Olhos", "Acessório"] and window._gmenu.rows[1].value.text() == "Clássico",
+    check("Aparência pelos dedos mostra modelo, tema e cor primeiro, com o valor atual",
+          labels() == ["Modelo", "Tema", "Cor do corpo", "Mais opções"] and window._gmenu.rows[1].value.text() == "Piu",
           str(labels()))
     choose("pointing")
+    check("a lista de modelos começa pelo Piu, marcado como atual",
+          labels() == ["Piu", "Orelhudo", "Orelhinha", "Mais opções"] and window._gmenu.rows[1].value.text() == "Atual",
+          str(labels()))
+    choose("four")
+    check("a segunda parte dos modelos traz Cacho, Pinguim e Asas", labels()[:3] == ["Cacho", "Pinguim", "Asas"],
+          str(labels()))
+    choose("victory")
+    check("dois dedos vestem o modelo Pinguim e o menu fica aberto, já marcando o novo",
+          window.look == Look(design="pinguim") and window._gmenu is not None
+          and window._gmenu.rows[2].value.text() == "Atual", str(window.look))
+    choose("thumbs_down")
+    check("voltando, a Aparência mostra o modelo novo", window._gmenu.rows[1].value.text() == "Pinguim")
+    choose("victory")
     check("a lista de temas marca o atual", labels() == ["Clássico", "Estudioso", "Esportivo", "Mais opções"]
           and window._gmenu.rows[1].value.text() == "Atual", str(labels()))
     choose("three")
-    check("três dedos vestem o tema Esportivo e o menu fica aberto, já marcando o novo",
-          window.look == Look.theme_look("esportivo") and window._gmenu is not None
-          and window._gmenu.rows[3].value.text() == "Atual", str(window.look))
+    check("três dedos vestem o tema Esportivo sem trocar o modelo, e o menu fica aberto",
+          window.look == Look(design="pinguim").with_theme("esportivo")
+          and window._gmenu is not None and window._gmenu.rows[3].value.text() == "Atual", str(window.look))
     choose("thumbs_down")
-    check("voltando, a Aparência mostra o tema novo", window._gmenu.rows[1].value.text() == "Esportivo")
-    choose("victory")
+    check("voltando, a Aparência mostra o tema novo", window._gmenu.rows[2].value.text() == "Esportivo")
+    choose("three")
     check("a lista de cores vem em partes de três", labels() == ["Coral", "Azul", "Verde", "Mais opções"], str(labels()))
     choose("four")
     choose("pointing")
-    check("um dedo na segunda parte pinta de lilás, sem trocar olhos nem acessório",
-          window.look == Look("lilas", "grandes", "bone"), str(window.look))
+    check("um dedo na segunda parte pinta de lilás, sem trocar modelo, olhos nem acessório",
+          window.look == Look("lilas", "grandes", "bone", "pinguim"), str(window.look))
     if shots:
         window._gmenu.grab().save(str(shots / "8c-menu-aparencia.png"))
     choose("thumbs_down")
     choose("four")
+    check("olhos e acessório ficam na segunda parte da Aparência", labels() == ["Olhos", "Acessório", "Mais opções"],
+          str(labels()))
+    choose("victory")
     check("Acessório lista Nenhum primeiro", labels()[:3] == ["Nenhum", "Óculos", "Boné"], str(labels()))
     choose("pointing")
-    check("Nenhum tira o boné", window.look == Look("lilas", "grandes", ""), str(window.look))
+    check("Nenhum tira o boné", window.look == Look("lilas", "grandes", "", "pinguim"), str(window.look))
     window.set_look(Look())
     window.close_gesture_menu()
     reopen("four", "four", "pointing", "four", "four", "four")

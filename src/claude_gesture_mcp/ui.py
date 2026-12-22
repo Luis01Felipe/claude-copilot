@@ -8,9 +8,9 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QLabel
 
-# Identidade própria, tirada do mascote: o painel é ardósia fria, que contrasta com o corpo coral dele
+# Identidade própria, tirada do mascote: o painel é ardósia fria, que contrasta com o corpo colorido dele
 # em vez de imitá-lo. O creme é o rosto do mascote (a ação principal); a "luz" é a luz do peito, que
-# marca o que está vivo (links, foco, microfone ouvindo). O coral fica só no mascote.
+# marca o que está vivo (links, foco, microfone ouvindo). As cores do corpo ficam só no mascote.
 BG = "#1C2127"  # painel
 SURFACE = "#232930"  # menus e cartões
 RAISED = "#2A3139"  # compositor, balão do usuário

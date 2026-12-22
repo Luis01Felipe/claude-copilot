@@ -438,23 +438,26 @@ def test_look() -> None:
     from claude_gesture_mcp import look, mascot
     from claude_gesture_mcp.look import Look
 
-    check("a aparência padrão é o coral de olhos redondos, sem acessório",
-          Look() == Look("coral", "redondos", "") and Look.of("", "", "") == Look())
+    check("a aparência padrão é o azul de olhos redondos, sem acessório",
+          Look() == Look("azul", "redondos", "") and Look.of("", "", "") == Look())
     check("nomes da tela e sem acento são aceitos", Look.of("Lilás", "OVAIS", "Óculos") == Look("lilas", "ovais", "oculos"))
     check("valor desconhecido volta ao padrão", Look.of("roxo-neon", "estrelas", "chapéu") == Look())
     check("uma cor livre #RRGGBB é aceita", Look.of("#4f8bd0").color == "#4F8BD0"
-          and Look.of("#12345").color == "coral")
+          and Look.of("#12345").color == "azul")
     check("o padrão grava vazio no config, como o nome",
-          Look().config() == {"mascot_color": "", "mascot_eyes": "", "mascot_accessory": ""})
-    check("a aparência escolhida grava as três chaves",
-          Look("azul", "grandes", "bone").config()
-          == {"mascot_color": "azul", "mascot_eyes": "grandes", "mascot_accessory": "bone"})
+          Look().config() == {"mascot_color": "", "mascot_eyes": "", "mascot_accessory": "", "mascot_design": ""})
+    check("a aparência escolhida grava as quatro chaves",
+          Look("verde", "grandes", "bone").config()
+          == {"mascot_color": "verde", "mascot_eyes": "grandes", "mascot_accessory": "bone", "mascot_design": ""})
+    check("o coral, antigo padrão, agora fica gravado com o nome",
+          Look("coral").config()["mascot_color"] == "coral" and Look.of("coral") == Look("coral"))
     check("todo tema usa cor, olhos e acessório que existem",
           all(c in look.COLORS and e in look.EYES and a in look.ACCESSORIES for _n, c, e, a in look.THEMES.values()))
     check("cada tema se reconhece e o padrão é o Clássico",
           all(Look.theme_look(key).theme() == key for key in look.THEMES) and Look().theme() == "classico")
     check("a linha do menu mostra o tema ou, fora dele, a cor",
-          Look.theme_look("dj").summary() == "DJ" and Look("azul").summary() == "Azul"
+          Look.theme_look("dj").summary() == "DJ" and Look("verde").summary() == "Verde"
+          and Look().summary() == "Clássico"
           and Look("#ABCDEF").summary() == "#ABCDEF")
     said = Look("azul", "ovais", "oculos").describe()
     check("a IA recebe a aparência numa frase curta", said == "corpo azul, olhos ovais, de óculos, tema Estudioso",
@@ -524,6 +527,100 @@ def test_look() -> None:
     check("os óculos têm a ponte entre os olhos", ink(glasses, 58, 60))
     check("o boné fica no alto da cabeça, a gravata abaixo do rosto e o fone dos lados",
           ink(cap, 58, 24) and ink(bow, 50, 92) and ink(phones, 12, 66) and ink(phones, 104, 66))
+    hair = paint(lambda p: mascot.draw_hair_back(p, 1.0, ""))
+    check("o cabelo arrepiado sobe do alto da cabeça e se abre para os lados",
+          ink(hair, 58, 6) and ink(hair, 40, 22) and ink(hair, 76, 22))
+    check("com o boné, o cabelo de trás não aparece",
+          paint(lambda p: mascot.draw_hair_back(p, 1.0, "bone")) == paint(lambda p: None))
+    fringe = paint(lambda p: mascot.draw_hair_front(p, 1.0))
+    check("a franja cai em mechas sobre a testa sem tapar os olhos",
+          ink(fringe, 58, 26) and ink(fringe, 50, 36)
+          and not any(ink(fringe, x, y) for x in range(30, 90) for y in range(44, 70)))
+    body, dark = mascot.body_colors(Look())
+    arms = paint(lambda p: mascot.draw_arms(p, 1.0, body, dark))
+    left_only = paint(lambda p: mascot.draw_arms(p, 1.0, body, dark, right=False))
+    near = lambda c, ref: max(abs(c.red() - ref.red()), abs(c.green() - ref.green()), abs(c.blue() - ref.blue())) < 12
+    check("os dois bracinhos aparecem na cor do corpo, com contorno mais escuro",
+          near(arms.pixelColor(29, 90), body) and near(arms.pixelColor(87, 90), body)
+          and arms.pixelColor(24, 90).lightness() < body.lightness())
+    check("o bracinho do lado da mão (a direita da tela) dá lugar a ela quando ela aparece",
+          left_only.pixelColor(87, 90) == QColor(mascot.FACE) and near(left_only.pixelColor(29, 90), body))
+
+    # ---- modelos: os desenhos das versões anteriores, à escolha
+    from dataclasses import replace
+    check("o Piu é o modelo padrão e há oito para escolher",
+          Look().design == "piu" and list(look.DESIGNS) == ["piu", "orelhudo", "orelhinha", "cacho", "pinguim", "asas",
+                                                            "pelucia", "original"])
+    check("o modelo aceita a chave ou o nome mostrado; o desconhecido volta ao Piu",
+          Look.of(design="Pelúcia").design == "pelucia" and Look.of(design="pinguim").design == "pinguim"
+          and Look.of(design="dragão").design == "piu")
+    check("o modelo vai para o config.json, e o Piu grava vazio",
+          Look(design="asas").config()["mascot_design"] == "asas" and Look().config()["mascot_design"] == "")
+    penguin = Look("verde", "ovais", "oculos", "pinguim")
+    check("um tema troca cor, olhos e acessório, mas o modelo fica",
+          penguin.with_theme("dj") == Look("lilas", "redondos", "fone", "pinguim")
+          and Look(design="pinguim").theme() == "classico")
+    check("o menu mostra o modelo antes do tema quando não é o Piu",
+          Look(design="pinguim").summary() == "Pinguim, Clássico" and Look().summary() == "Clássico")
+    check("a IA sabe o modelo", Look(design="cacho").describe().startswith("modelo Cacho, corpo azul"))
+    for said, wanted in (("modelo pinguim", "pinguim"), ("usa o modelo asas", "asas"), ("vira pinguim", "pinguim"),
+                         ("volta a ser o original", "original"), ("Muda pra modelo Pelúcia.", "pelucia")):
+        check(f"pedir “{said}” troca só o modelo",
+              look.request(said, penguin) == replace(penguin, design=wanted), str(look.request(said, penguin)))
+    check("o nome sozinho só chama o mascote, sem trocar o modelo",
+          all(look.request(text, penguin) is None for text in ("Piu", "piu?", "original", "o modelo do relatório")))
+    check("trocar cor, acessório, olhos ou tema por voz não muda o modelo",
+          look.request("fica azul", penguin).design == "pinguim" and look.request("tira os óculos", penguin).design
+          == "pinguim" and look.request("olhos grandes", penguin).design == "pinguim"
+          and look.request("tema DJ", penguin) == penguin.with_theme("dj"))
+
+    def figure(design: str, right: bool = True, arms: bool = True, mood: str = "idle") -> QImage:
+        def draw(p: QPainter) -> None:
+            mascot.draw_body(p, 1.0, Look(design=design), body, dark, right=right, arms=arms)
+            mascot.draw_mouth(p, 1.0, mood, design=design)
+        image = QImage(132, 138, QImage.Format.Format_ARGB32)
+        image.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        draw(painter)
+        painter.end()
+        return image
+
+    drawings = {key: figure(key) for key in look.DESIGNS}
+    check("cada modelo tem um desenho diferente",
+          len({bytes(image.constBits()) for image in drawings.values()}) == len(look.DESIGNS))
+    beak = QColor(mascot.BEAK)
+    has_beak = {key: near(image.pixelColor(58, 70), beak) for key, image in drawings.items()}
+    check("Original e Pelúcia têm boquinha; os outros têm bico",
+          [key for key, yes in has_beak.items() if not yes] == ["pelucia", "original"], str(has_beak))
+    check("o pinguim tem nadadeiras, e a direita dá lugar à mão",
+          drawings["pinguim"].pixelColor(105, 92).alpha() > 200 and figure("pinguim", right=False).pixelColor(105, 92).alpha() == 0
+          and drawings["pinguim"].pixelColor(11, 92).alpha() > 200)
+    check("o modelo Asas tem a cauda de chama, que o rosto dos avisos não mostra",
+          drawings["asas"].pixelColor(108, 104).red() > 200 and figure("asas", arms=False).pixelColor(108, 104).alpha() == 0)
+    check("o Original tem os dois bracinhos redondos, e o direito some com a mão",
+          drawings["original"].pixelColor(106, 85).alpha() > 200 and figure("original", right=False).pixelColor(106, 85).alpha() == 0)
+    def above_head(image: QImage) -> bool:
+        return any(image.pixelColor(x, y).alpha() > 0 for x in range(30, 90) for y in range(0, 20))
+
+    check("o cachinho do Cacho sobe acima da cabeça", above_head(drawings["cacho"]))
+    check("a Orelhinha tem orelha curta: não chega à altura da barriga",
+          drawings["orelhudo"].pixelColor(5, 90).alpha() > 200 and drawings["orelhinha"].pixelColor(5, 90).alpha() == 0)
+    with_cap = {}
+    for key in ("piu", "orelhudo", "orelhinha", "cacho", "pinguim", "pelucia"):
+        image = QImage(132, 138, QImage.Format.Format_ARGB32)
+        image.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        mascot.draw_body(painter, 1.0, Look(accessory="bone", design=key), body, dark)
+        painter.end()
+        with_cap[key] = above_head(drawings[key]) and not above_head(image)
+    check("o boné cobre o que sai do alto da cabeça em todos os modelos", all(with_cap.values()), str(with_cap))
+    faces = {key: mascot.face_pixmap("happy", 48, Look(design=key)).toImage() for key in look.DESIGNS}
+    check("o rosto dos avisos sai em todos os modelos",
+          all(image.pixelColor(image.width() // 2, image.height() // 2).alpha() > 200 for image in faces.values()))
 
     # ---- config e contexto
     defaults = Settings()

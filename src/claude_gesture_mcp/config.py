@@ -66,10 +66,12 @@ class Settings:
     mascot_name: str = ""
     # A aparência do mascote (Ajustes > Aparência). Cor do corpo: coral, azul, verde, lilas, mostarda,
     # grafite ou uma cor "#RRGGBB"; olhos: redondos, grandes, ovais ou pontinhos; acessório: oculos, bone,
-    # fone, gravata ou vazio. Vazio = o padrão (coral, olhos redondos, sem acessório).
+    # fone, gravata ou vazio; modelo: piu, orelhudo, orelhinha, cacho, pinguim, asas, pelucia ou original.
+    # Vazio = o padrão (Piu azul, olhos redondos, sem acessório).
     mascot_color: str = ""
     mascot_eyes: str = ""
     mascot_accessory: str = ""
+    mascot_design: str = ""
     # Fala as respostas do chat em voz alta (botão Voz).
     mascot_speak_replies: bool = True
 
