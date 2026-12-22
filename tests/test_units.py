@@ -2247,6 +2247,28 @@ def test_registration() -> None:
     check("se o nome piu já é de outra cópia, a entrada desta só troca o módulo",
           taken["nome-antigo"]["args"] == ["-m", "piu"] and taken["piu"]["command"] == other, str(taken))
 
+    # O mascote abre com a pasta do projeto como pasta atual: "python" e "npx" não podem parecer programas dela.
+    from piu import plugin
+
+    alheias = {"mcpServers": {"git": {"command": "python", "args": ["-m", "mcp_server_git"]},
+                              "tempo": {"command": "python.exe", "args": ["-m", "mcp_server_time"]},
+                              "relativo": {"command": ".venv\\Scripts\\python.exe", "args": ["-m", "outro_servidor"]},
+                              "npx": {"command": "npx", "args": ["-y", "pacote"]}}}
+    path = Path(TMP) / "alheias.json"
+    path.write_text(json.dumps(alheias), encoding="utf-8")
+    raw, others = path.read_bytes(), [(mcpservers.CLAUDE_CODE, "Claude Code", str(path))]
+    (here / ".venv" / "Scripts").mkdir(parents=True, exist_ok=True)
+    was = os.getcwd()
+    os.chdir(here)
+    try:
+        moved = registration.migrate(others, root=here) + registration.migrate(others, root=here, plugin=True)
+        mine = plugin._registered(here, others)
+    finally:
+        os.chdir(was)
+    check("com a pasta do projeto como pasta atual, os servidores dos outros ficam intactos",
+          moved == [] and path.read_bytes() == raw, str(moved))
+    check("e não contam como registro do Piu, que ligaria o plugin sem ninguém pedir", mine is False)
+
 
 def test_readme() -> None:
     import re

@@ -1,6 +1,6 @@
 {
   "name": "piu",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "description": "Controle do Windows pela IA: tela, mouse, teclado, janelas, arquivos, voz e gestos, com as skills que ensinam a usar tudo isso depressa e sem errar de janela.",
   "author": {
     "name": "Luis Felipe"
