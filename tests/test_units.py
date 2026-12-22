@@ -546,7 +546,9 @@ def test_look() -> None:
     body, dark = mascot.body_colors(Look())
     arms = paint(lambda p: mascot.draw_arms(p, 1.0, body, dark))
     left_only = paint(lambda p: mascot.draw_arms(p, 1.0, body, dark, right=False))
-    near = lambda c, ref: max(abs(c.red() - ref.red()), abs(c.green() - ref.green()), abs(c.blue() - ref.blue())) < 12
+    def near(c, ref):
+        return max(abs(c.red() - ref.red()), abs(c.green() - ref.green()), abs(c.blue() - ref.blue())) < 12
+
     check("os dois bracinhos aparecem na cor do corpo, com contorno mais escuro",
           near(arms.pixelColor(29, 90), body) and near(arms.pixelColor(87, 90), body)
           and arms.pixelColor(24, 90).lightness() < body.lightness())
