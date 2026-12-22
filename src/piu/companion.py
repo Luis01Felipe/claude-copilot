@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
-from . import mcpservers, registration  # noqa: E402
+from . import mcpservers, registration, wake  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera, list_cameras  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -1636,6 +1636,8 @@ class Companion(QWidget):
     gesture_answer = Signal(int, bool)
     mic_event = Signal(object)
     update_checked = Signal(object, str, str)  # o que a conferência achou, quem pediu, erro
+    wake_heard = Signal(str)  # da escuta do "Oi {nome}": o pedido dito junto, se houve
+    wake_error = Signal(str)
 
     def __init__(self, settings: Settings, chat=None) -> None:
         super().__init__()
@@ -1656,6 +1658,8 @@ class Companion(QWidget):
         self.speaker = Speaker(settings.tts_voice, settings.tts_rate, settings.tts_volume)
         self.transcriber = stt.Transcriber(settings)
         self.recorder = stt.Recorder(settings, self.transcriber, self._mic_callback)
+        self.wake = wake.WakeListener(self.transcriber, self.mascot_name, on_wake=self.wake_heard.emit,
+                                      busy=self._mic_taken, on_error=self.wake_error.emit)
         if chat is None:
             from .chat import ChatSession
 
@@ -1704,6 +1708,8 @@ class Companion(QWidget):
         self._update_timer.setInterval(updater.CHECK_EVERY * 1000)
         self._update_timer.timeout.connect(lambda: self.check_update("timer"))
         self.update_checked.connect(self._on_update_checked)
+        self.wake_heard.connect(self._on_wake)
+        self.wake_error.connect(self._on_wake_error)
         self._gmenu: GestureMenu | None = None  # menu de gestos aberto
         self._finger = FingerMenu()
         self._menu_path: list[list] = []  # páginas abertas, da raiz à atual: [nome, parte]
@@ -2519,6 +2525,8 @@ class Companion(QWidget):
         menu.row("Ler as respostas em voz alta", self._set_voice, "volume", checked=self.voice_on)
         menu.row("Modo conversa", self._set_talk, "mic", sub=self._talk_sub(), checked=self.talk_on,
                  keep_open=False)
+        menu.row(self._wake_label(), self._set_wake, "mic", sub="Microfone sempre aberto, só neste PC",
+                 checked=s.wake_word)
         menu.row("Usar skills", lambda value: self._set_chat_option("chat_skills", value), "spark",
                  checked=s.chat_skills)
         if self.chat.provider == "claude":
@@ -3635,6 +3643,46 @@ class Companion(QWidget):
         if not self.chat.busy and not self.recorder.active and self._overlay is None:
             self.start_dictation()
 
+    # ------------------------------------------------------- "Oi {nome}" ----
+    def _wake_label(self) -> str:
+        return f"Ouvir “Oi {self.mascot_name()}”"
+
+    def _mic_taken(self) -> bool:
+        """O mascote está usando o microfone ou falando: a escuta do "Oi {nome}" solta o microfone."""
+        try:
+            return bool(self._quitting or self.recorder.active or self.speaker.busy or self._overlay is not None
+                        or self._mark_dictation or self._name_dictation)
+        except AttributeError:  # ainda abrindo
+            return True
+
+    def _set_wake(self, enabled: bool) -> None:
+        """Liga ou desliga a escuta do "Oi {nome}"."""
+        self.settings.wake_word = bool(enabled)
+        self._save_session(wake_word=self.settings.wake_word)
+        name = self.mascot_name()
+        if self.settings.wake_word:
+            self.wake.start()
+            self._tell(f"Diga “Oi {name}” para me chamar. O microfone fica aberto, e o áudio não sai do computador.")
+        else:
+            self.wake.stop()
+            self._tell(f"Parei de ouvir o “Oi {name}”.")
+
+    def _on_wake(self, rest: str) -> None:
+        """Ouvi "Oi {nome}": o mascote vem para a tela do usuário e ouve o pedido. Se o pedido veio junto
+        ("Oi Piu, abre o bloco de notas"), ele vai direto para o chat."""
+        if self._quitting or not self.settings.wake_word:
+            return
+        self.summon()
+        if len(rest.split()) >= 2:
+            self._show_page(PAGE_CHAT)
+            self._on_mic_event(("text", rest))
+            return
+        self.start_dictation()
+
+    def _on_wake_error(self, error: str) -> None:
+        print(f"[mascote] escuta do “Oi”: {error}", file=sys.stderr)
+        self._note(f"Não consegui ouvir o “Oi {self.mascot_name()}”: {error}.")
+
     def _talk_sub(self) -> str:
         """A linha pequena do ajuste: o tempo da última fala medida, ou o que o modo faz."""
         if self._last_times is None:
@@ -4122,6 +4170,8 @@ class Companion(QWidget):
                               "run": lambda: self._set_chat_option("chat_browser", not s.chat_browser)})
             items += [
                 {"label": "Nome", "value": short_name(self.mascot_name(), 16), "run": self.start_name_dictation},
+                {"label": self._wake_label(), "value": on_off(s.wake_word), "stay": True,
+                 "run": lambda: self._set_wake(not s.wake_word)},
                 {"label": "Aparência", "go": "look", "value": self.look.summary()},
                 {"label": "Fechar o mascote", "run": self.quit},
             ]
@@ -5205,6 +5255,8 @@ class Companion(QWidget):
         # Atalhos criados por versões antigas abriam um terminal junto: são refeitos sem ninguém pedir.
         threading.Thread(target=shortcuts.repair, name="shortcut-repair", daemon=True).start()
         self._fix_registration()
+        if s.wake_word:
+            self.wake.start()
         self.sync_shortcut_icon()  # a primeira abertura de uma versão nova também troca o ícone antigo
         self._report_update()
         if s.auto_update:  # confere depois de tudo carregado, para não atrasar a abertura
@@ -5242,7 +5294,7 @@ class Companion(QWidget):
             self._overlay.cancel()
         if self.server is not None:
             self.server.close()
-        for step in (self.recorder.cancel, self.chat.close, self.engine.stop, self.hotkeys.stop,
+        for step in (self.wake.stop, self.recorder.cancel, self.chat.close, self.engine.stop, self.hotkeys.stop,
                      self.speaker.stop, win32_input.release_all):
             try:
                 step()

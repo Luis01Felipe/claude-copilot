@@ -2048,9 +2048,9 @@ def main() -> None:
     check("desligar os gestos, navegador e nome vêm em seguida",
           labels()[:3] == ["Desligar os gestos", "Navegador do Chrome", "Nome"], str(labels()))
     choose("four")
-    check("aparência e fechar o mascote ficam na última parte",
-          labels() == ["Aparência", "Fechar o mascote", "Mais opções"], str(labels()))
-    choose("pointing")
+    check("o “Oi”, a aparência e fechar o mascote ficam na última parte",
+          labels() == ["Ouvir “Oi Piu”", "Aparência", "Fechar o mascote", "Mais opções"], str(labels()))
+    choose("victory")  # dois dedos: a segunda linha, Aparência
     check("Aparência pelos dedos mostra modelo, tema e cor primeiro, com o valor atual",
           labels() == ["Modelo", "Tema", "Cor do corpo", "Mais opções"] and window._gmenu.rows[1].value.text() == "Piu",
           str(labels()))
@@ -2584,6 +2584,59 @@ def main() -> None:
     chat.finish("Olá de novo.")
     pump(0.1)
     check("com a voz desligada, nada é lido", voz.said == [])
+
+    # "Oi {nome}": a escuta de verdade abriria o microfone; aqui ela é trocada por uma que só anota
+    real_wake = window.wake
+
+    class FakeWake:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def start(self) -> None:
+            self.calls.append("start")
+
+        def stop(self) -> None:
+            self.calls.append("stop")
+
+    fake_wake = window.wake = FakeWake()
+    name = window.mascot_name()
+    check("o ajuste do “Oi” usa o nome do mascote", window._wake_label() == f"Ouvir “Oi {name}”", window._wake_label())
+    check("a escuta do “Oi” vem desligada", load_settings().wake_word is False
+          and next(r for r in window._settings_menu().rows if r.text == window._wake_label()).switch.on is False)
+    window._set_wake(True)
+    pump(0.1)
+    check("ligar o “Oi” guarda o ajuste, começa a ouvir e explica que o áudio fica no computador",
+          load_settings().wake_word is True and fake_wake.calls == ["start"]
+          and f"Oi {name}" in window.mic_hint.full() and "não sai do computador" in window.mic_hint.full(),
+          f"{fake_wake.calls} {window.mic_hint.full()}")
+    window._clear_hint(window.mic_hint.full())
+    _title, wake_items = window._menu_items("settings")
+    wake_item = next((item for item in wake_items if item["label"] == window._wake_label()), None)
+    check("o menu de gestos liga e desliga o “Oi” sem mouse nem teclado",
+          wake_item is not None and wake_item["value"] == "Ligado" and wake_item.get("stay"), str(wake_item))
+    voz.speaking = True
+    check("com o mascote falando, a escuta solta o microfone", window._mic_taken())
+    voz.speaking = False
+    check("parado, o microfone fica com a escuta", not window._mic_taken())
+    window._set_panel(False)
+    asked = len(dictations)
+    window._on_wake("")
+    pump(0.1)
+    check("ouvir “Oi” abre o painel e o microfone", window.panel.isVisible() and len(dictations) == asked + 1,
+          f"{window.panel.isVisible()} {len(dictations) - asked}")
+    window._on_wake("abre o bloco de notas")
+    pump(0.1)
+    check("“Oi, abre o bloco de notas”: o pedido vai direto, sem abrir o microfone de novo",
+          chat.sent[-1] == "abre o bloco de notas" and len(dictations) == asked + 1, f"{chat.sent[-1]!r}")
+    chat.finish("Abri.")
+    pump(0.1)
+    window._set_wake(False)
+    window._on_wake("")
+    check("desligado, um “Oi” atrasado não faz nada e a escuta para",
+          load_settings().wake_word is False and fake_wake.calls[-1] == "stop" and len(dictations) == asked + 1)
+    window._clear_hint(window.mic_hint.full())
+    window.wake = real_wake
+    window.input.clear()
 
     asked = len(dictations)
     window._set_talk(True)

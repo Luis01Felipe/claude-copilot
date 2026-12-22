@@ -50,6 +50,7 @@ class Transcriber:
         self.settings = settings
         self._model = None
         self._lock = threading.Lock()
+        self._busy = threading.Lock()  # uma transcrição por vez: o ditado e a escuta do "Oi {nome}" dividem o modelo
         self.error: str | None = None
 
     @property
@@ -90,14 +91,26 @@ class Transcriber:
     def transcribe(self, audio: np.ndarray) -> str:
         self.load()
         language = self.settings.stt_language or None
-        segments, _info = self._model.transcribe(
-            audio, language=language, beam_size=3, condition_on_previous_text=False,
-            # Filtro de voz mais tolerante que o padrão: não descarta trechos ditos baixo.
-            vad_filter=True, vad_parameters={"threshold": 0.35, "speech_pad_ms": 500},
-            initial_prompt="Conversa com o assistente Claude sobre o computador, em português do Brasil."
-            if language == "pt" else None,
-        )
-        return " ".join(segment.text.strip() for segment in segments).strip()
+        with self._busy:
+            segments, _info = self._model.transcribe(
+                audio, language=language, beam_size=3, condition_on_previous_text=False,
+                # Filtro de voz mais tolerante que o padrão: não descarta trechos ditos baixo.
+                vad_filter=True, vad_parameters={"threshold": 0.35, "speech_pad_ms": 500},
+                initial_prompt="Conversa com o assistente Claude sobre o computador, em português do Brasil."
+                if language == "pt" else None,
+            )
+            return " ".join(segment.text.strip() for segment in segments).strip()
+
+    def transcribe_short(self, audio: np.ndarray, prompt: str = "") -> str:
+        """Transcrição rápida de um trecho curto, já separado pelo detector de voz (a escuta do "Oi {nome}").
+        ``prompt`` puxa o Whisper para as palavras esperadas, como o nome do mascote."""
+        self.load()
+        with self._busy:
+            segments, _info = self._model.transcribe(
+                audio, language=self.settings.stt_language or None, beam_size=1, condition_on_previous_text=False,
+                without_timestamps=True, initial_prompt=prompt or None,
+            )
+            return " ".join(segment.text.strip() for segment in segments).strip()
 
 
 class Endpointer:
