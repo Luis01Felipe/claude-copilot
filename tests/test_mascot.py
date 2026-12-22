@@ -8,6 +8,7 @@ mãos e o chat são simulados. Grava capturas da janela na pasta dada em --shots
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import sys
@@ -2422,6 +2423,46 @@ def main() -> None:
     window.engine._emit("swipe", direction="right")
     pump(0.4)
     check("passar a mão de volta devolve o mascote ao lugar", window._anchor == home, f"{window._anchor} x {home}")
+
+    # abrir de novo pelo atalho com o mascote já aberto: ele vem para a tela do usuário
+    window._set_panel(False)
+    pump(0.2)
+    start = window.screen()
+    other = next((s for s in QGuiApplication.screens() if s != start), None)
+    check("o atalho chama o mascote aberto pelo canal", ipc.call(TMP, "ui", "summon") is True)
+    pump(0.4)
+    check("abrir de novo pelo atalho abre o painel", window.panel.isVisible())
+    window._set_panel(False)
+    pump(0.2)
+    window.summon((other or start).availableGeometry().center())
+    pump(0.4)
+    area = (other or start).availableGeometry()
+    fits = window.width() <= area.width() and window.height() <= area.height()  # o CI tem tela de 1024x768
+    check("abrir de novo pelo atalho traz o mascote para a tela do cursor, inteiro nela",
+          window.screen() == (other or start) and window.panel.isVisible()
+          and (not fits or area.adjusted(-4, -4, 4, 4).contains(window.geometry())),
+          f"{window.geometry()} em {window.screen().name()}, área {area}")
+    window.summon(start.availableGeometry().center())
+    pump(0.4)
+    check("e volta ao mesmo canto quando chamado na tela de antes", window._anchor == home, f"{window._anchor} x {home}")
+
+    # o Windows deixa a janela em outro monitor sem o Qt saber (monitores com escalas diferentes)
+    check("com a janela no lugar, a conferência do monitor não mexe em nada",
+          window._native_screen_ok() and not window._fix_native_place())
+    if other is not None:
+        far = other.geometry()
+        native = companion_module._window_rect(int(window.winId()))
+        window._hold = True  # o Qt não registra o desvio como um arrasto do usuário
+        ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(int(window.winId())), None, far.x() + 40, far.y() + 40,
+                                          0, 0, 0x0001 | 0x0004 | 0x0010)  # SWP_NOSIZE | NOZORDER | NOACTIVATE
+        pump(0.3)
+        window._hold = False
+        moved_away = not window._native_screen_ok()
+        fixed = window._fix_native_place()
+        pump(0.4)
+        check("janela deixada em outro monitor volta para o monitor do canto guardado",
+              moved_away and fixed and window._native_screen_ok() and window._anchor == home,
+              f"antes {native}, depois {companion_module._window_rect(int(window.winId()))}, canto {window._anchor}")
 
     # ----------------------------------------------------- canal com o servidor
     import piu.server as server

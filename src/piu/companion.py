@@ -1754,6 +1754,12 @@ class Companion(QWidget):
         self._position_timer.setSingleShot(True)
         self._position_timer.setInterval(1500)
         self._position_timer.timeout.connect(self._save_position)
+        # Confere de tempos em tempos se a janela está mesmo no monitor do canto guardado. Com monitores de
+        # escalas diferentes, o Windows pode deixá-la em outro monitor sem o Qt saber.
+        self._place_guard = QTimer(self)
+        self._place_guard.setInterval(3000)
+        self._place_guard.timeout.connect(self._fix_native_place)
+        self._place_guard.start()
         self._frozen: QSize | None = None  # tamanho fixo da janela enquanto o painel é redimensionado
         self._syncing = False
         self._hold = False
@@ -2306,6 +2312,53 @@ class Companion(QWidget):
             if cloaked:
                 _cloak(hwnd, False)
         self._note_mascot_spot()
+
+    def _native_screen_ok(self) -> bool:
+        """True quando a janela está, para o Windows, no monitor onde fica o canto guardado. Sem como
+        saber (janela escondida, canto fora das telas), considera que está."""
+        if self._anchor is None or not self.isVisible():
+            return True
+        native = _window_rect(int(self.winId()))
+        corner = self._anchor - QPoint(1, 1)
+        screen = QGuiApplication.screenAt(corner)
+        if native is None or screen is None:
+            return True
+        # No Windows o Qt mantém o canto de cima, à esquerda, de cada tela em pixels de verdade; dentro dela,
+        # as medidas são multiplicadas pela escala.
+        origin, ratio = screen.geometry().topLeft(), screen.devicePixelRatio()
+        expected = _Point(origin.x() + round((corner.x() - origin.x()) * ratio),
+                          origin.y() + round((corner.y() - origin.y()) * ratio))
+        actual = _Point(native[2] - 1, native[3] - 1)
+        try:
+            user32 = ctypes.windll.user32
+            user32.MonitorFromPoint.restype = ctypes.c_void_p
+            user32.MonitorFromPoint.argtypes = [_Point, ctypes.c_uint32]
+            return user32.MonitorFromPoint(expected, 2) == user32.MonitorFromPoint(actual, 2)  # 2 = o mais próximo
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            return True
+
+    def _fix_native_place(self) -> bool:
+        """Devolve a janela ao monitor do canto guardado se o Windows a deixou em outro. True se corrigiu."""
+        if self._hold or self._syncing or self._frozen is not None or self._native_screen_ok():
+            return False
+        screen = QGuiApplication.screenAt(self._anchor - QPoint(1, 1))
+        # Esconder e mostrar de novo é como a janela abre no lugar certo: o Qt recria a posição e a escala a
+        # partir do canto guardado. Mover a janela visível entre telas de escalas diferentes deixa a escala errada.
+        self._syncing = True  # nada disso conta como o usuário arrastando o mascote
+        try:
+            self.hide()
+            handle = self.windowHandle()
+            if handle is not None and screen is not None:
+                handle.setScreen(screen)
+            size = self._frozen or self.layout().sizeHint()
+            self.setGeometry(QRect(self._anchor.x() - size.width(), self._anchor.y() - size.height(),
+                                   size.width(), size.height()))
+            self.show()
+        finally:
+            self._syncing = False
+        print(f"[mascote] a janela estava em outro monitor; voltou para {screen.name() if screen else '?'}",
+              file=sys.stderr)
+        return True
 
     def _note_mascot_spot(self) -> None:
         """Guarda onde o mascote fica em relação ao canto parado, enquanto o conteúdo está bem arrumado."""
@@ -4369,14 +4422,22 @@ class Companion(QWidget):
         here = current.availableGeometry()
         step = -1 if direction == "left" else 1
         if len(screens) > 1 and current in screens:
-            there = screens[(screens.index(current) + step) % len(screens)].availableGeometry()
-            # Mesmo lugar na tela nova: a distância até o canto de baixo, à direita, é mantida.
-            x = there.right() - max(2, here.right() - self._anchor.x())
-            y = there.bottom() - max(4, here.bottom() - self._anchor.y())
-        else:
-            there = here
-            x = there.left() + self.width() + 2 if direction == "left" else there.right() - 2
-            y = self._anchor.y()
+            self._jump_to(screens[(screens.index(current) + step) % len(screens)])
+            return
+        there = here
+        x = there.left() + self.width() + 2 if direction == "left" else there.right() - 2
+        y = self._anchor.y()
+        self._place(there, x, y)
+
+    def _jump_to(self, screen) -> None:
+        """Leva o mascote para ``screen`` no mesmo lugar: a distância até o canto de baixo, à direita, é mantida."""
+        here = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        there = screen.availableGeometry()
+        x = there.right() - max(2, here.right() - self._anchor.x())
+        y = there.bottom() - max(4, here.bottom() - self._anchor.y())
+        self._place(there, x, y)
+
+    def _place(self, there, x: int, y: int) -> None:
         size = self.size()
         x = max(there.left() + min(size.width(), there.width()), min(x, there.right()))
         y = max(there.top() + min(size.height(), there.height()), min(y, there.bottom()))
@@ -4943,8 +5004,26 @@ class Companion(QWidget):
         elif name == "gestures":
             self._toggle_gestures()
 
+    def summon(self, point: QPoint | None = None) -> None:
+        """O usuário abriu o mascote de novo pelo atalho: ele vem para a tela onde o usuário está (a do
+        cursor, ou ``point``), passa para a frente e abre o painel. Sem isso, um mascote aberto em outro
+        monitor parece não abrir."""
+        self.show()
+        if self._anchor is not None and self._frozen is None:
+            target = QGuiApplication.screenAt(point if point is not None else QCursor.pos())
+            if target is not None and target != (self.screen() or QGuiApplication.primaryScreen()):
+                self._jump_to(target)
+            self._fix_native_place()
+        self.raise_()
+        self.activateWindow()
+        if not self.panel.isVisible():
+            self._set_panel(True)
+        self._happy_until = time.monotonic() + 1.0
+
     def _on_ui_request(self, method: str, payload) -> None:
-        if method == "show":
+        if method == "summon":
+            self.summon()
+        elif method == "show":
             self.show()
             self.raise_()
             if payload:
@@ -5001,7 +5080,7 @@ class Companion(QWidget):
                 return True
             if method == "where":
                 return self.where()
-            if method in ("show", "hide", "quit"):
+            if method in ("show", "summon", "hide", "quit"):
                 self.ui_request.emit(method, args[0] if args else None)
                 return True
         raise ValueError(f"chamada desconhecida: {target}.{method}")
@@ -5191,9 +5270,11 @@ def main() -> None:
         # Sem isso, o atalho só mostraria o mascote antigo e a versão nova nunca abriria.
         if ipc.close_running(settings.log_dir):
             running = None
-    if running:  # já existe um mascote desta versão: pede para ele aparecer e sai
+    if running:  # já existe um mascote desta versão: ele vem para a tela do usuário e esta sai
         try:
-            ipc.call(settings.log_dir, "ui", "show")
+            # Este processo veio do clique do usuário e pode passar o primeiro plano para o mascote aberto.
+            ctypes.windll.user32.AllowSetForegroundWindow(int(running.get("pid") or -1))
+            ipc.call(settings.log_dir, "ui", "summon")
             sys.exit(0)
         except ipc.CompanionError:
             pass
