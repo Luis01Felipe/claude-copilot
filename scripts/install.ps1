@@ -5,8 +5,10 @@ Instala o Piu (pacote piu) nesta pasta.
 .DESCRIPTION
 Cria o ambiente Python do projeto com o uv, instala as dependências nas versões do uv.lock,
 baixa o modelo de voz, roda uma verificação rápida e cria os atalhos do aplicativo no menu
-Iniciar e na área de trabalho. No final mostra como registrar o servidor no app do Claude.
-Fora da pasta do projeto, só os dois atalhos são criados (use -SemAtalhos para não criar).
+Iniciar e na área de trabalho. Se o Claude Code estiver instalado, registra nele o plugin do Piu:
+as ferramentas e as skills, que também valem na aba Code do app do Claude.
+Fora da pasta do projeto, só mudam os dois atalhos (-SemAtalhos para não criar) e o registro do
+plugin (-SemPlugin para não registrar).
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -17,6 +19,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -SemVoz
 param(
     [switch]$SemVoz,     # não baixa o modelo de voz agora (ele é baixado no primeiro uso do microfone)
     [switch]$SemTestes,  # não roda a verificação rápida no final
+    [switch]$SemPlugin,  # não registra o plugin (ferramentas e skills) no Claude Code
     [switch]$SemAtalhos  # não cria os atalhos no menu Iniciar e na área de trabalho
 )
 
@@ -95,21 +98,34 @@ if (-not $SemAtalhos) {
     }
 }
 
+$plugin = $false
+if (-not $SemPlugin) {
+    Passo "Ferramentas e skills no Claude Code"
+    & $python -m piu.plugin install
+    $plugin = $LASTEXITCODE -eq 0
+    if (-not $plugin) {
+        Write-Host "O mascote funciona do mesmo jeito. Para registrar depois, rode nesta pasta:" -ForegroundColor Yellow
+        Write-Host "  .venv\Scripts\python.exe -m piu.plugin install"
+    }
+}
+
 Passo "Pronto"
 $pythonJson = $python.Replace("\", "\\")
 Write-Host "1. Abra o mascote $abrir."
 Write-Host "   Para ele abrir junto com o Windows: Ajustes do mascote > Abrir com o Windows."
 Write-Host ""
-Write-Host "2. Para o app do Claude usar as ferramentas, adicione esta entrada em mcpServers"
+if ($plugin) {
+    Write-Host "2. No Claude Code e na aba Code do app do Claude, as ferramentas e as skills já estão prontas:"
+    Write-Host "   feche e abra o Claude. Para a aba Chat do app, adicione esta entrada em mcpServers"
+} else {
+    Write-Host "2. Para o app do Claude usar as ferramentas, adicione esta entrada em mcpServers"
+}
 Write-Host "   (Configurações > Desenvolvedor > Editar configuração) e reinicie o app:"
 Write-Host ""
 Write-Host "    `"piu`": {"
 Write-Host "      `"command`": `"$pythonJson`","
 Write-Host "      `"args`": [`"-m`", `"piu`"]"
 Write-Host "    }"
-Write-Host ""
-Write-Host "   No Claude Code (terminal), em vez disso:"
-Write-Host "    claude mcp add --transport stdio --scope user piu -- `"$python`" -m piu"
 Write-Host ""
 Write-Host "Atualizações: o mascote confere as versões novas ao abrir e se atualiza sozinho"
 Write-Host "(Ajustes > Atualizar sozinho). Sem o mascote, rode atualizar.cmd nesta pasta."

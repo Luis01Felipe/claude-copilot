@@ -2,6 +2,7 @@
 
     .venv\\Scripts\\python.exe tests\\run_all.py            # nada mexe no mouse, na câmera nem chama o Claude
     .venv\\Scripts\\python.exe tests\\run_all.py --input    # inclui as suítes que movem o mouse e digitam
+    .venv\\Scripts\\python.exe tests\\run_all.py --only-input   # só as que movem o mouse e digitam
     .venv\\Scripts\\python.exe tests\\run_all.py --camera   # inclui a webcam de verdade (implica --input)
     .venv\\Scripts\\python.exe tests\\run_all.py --visible  # mostra as janelas dos testes na tela
 
@@ -28,6 +29,7 @@ import hidden_desktop  # noqa: E402
 # (nome, arquivo, argumentos, grupo). Grupo "base" roda sempre; "input" move o mouse e digita.
 SUITES = [
     ("unidades", "test_units.py", [], "base"),
+    ("controle do Windows (janelas simuladas) e skills", "test_control.py", [], "base"),
     ("lógica dos gestos", "test_logic.py", [], "base"),
     ("motor de gestos (câmera e mãos simuladas)", "test_engine.py", [], "base"),
     ("mascote (janela, chat e conversas simulados)", "test_mascot.py", [], "base"),
@@ -36,6 +38,7 @@ SUITES = [
     ("ferramentas MCP sem entrada", "smoke_mcp.py", ["--no-input"], "base"),
 
     ("ferramentas MCP com mouse e teclado", "smoke_mcp.py", [], "input"),
+    ("sequências e volta ao campo certo", "test_input.py", [], "input"),
     ("ferramentas MCP com webcam", "smoke_mcp.py", ["--camera"], "camera"),
 ]
 
@@ -61,12 +64,13 @@ def _visible(command: list[str], env: dict, timeout: int) -> tuple[str, int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Roda as suítes de teste do projeto.")
     parser.add_argument("--input", action="store_true", help="inclui as suítes que movem o mouse e digitam")
+    parser.add_argument("--only-input", action="store_true", help="roda só as suítes que movem o mouse e digitam")
     parser.add_argument("--camera", action="store_true", help="inclui a webcam de verdade (implica --input)")
     parser.add_argument("--timeout", type=int, default=420, help="segundos por suíte (padrão: 420)")
     parser.add_argument("--visible", action="store_true", help="roda tudo na tela, sem a área de trabalho oculta")
     args = parser.parse_args()
 
-    groups = {"base"}
+    groups = {"input"} if args.only_input else {"base"}
     if args.input or args.camera:
         groups.add("input")
     if args.camera:
@@ -95,7 +99,7 @@ def main() -> None:
         lines = [line for line in output.splitlines() if line.strip()]
         # As verificações que falharam aparecem sempre, mesmo longe do fim; numa suíte que quebrou, o fim também.
         failures = [line for line in lines if line.startswith("FALHA")]
-        shown = failures if code == 0 else failures + [line for line in lines[-30:] if line not in failures]
+        shown = failures if code == 0 else failures + [line for line in lines[-60:] if line not in failures]
         print("\n".join(shown) if shown else "\n".join(lines[-1:]), flush=True)
         result = next((line.strip() for line in reversed(lines) if "passaram" in line.lower()), lines[-1] if lines else "")
         summary.append((name, code == 0, result, time.monotonic() - started))

@@ -40,6 +40,10 @@ KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
 
+# Marca que acompanha a nossa entrada simulada: é como ``focus.UserWatch`` separa o que o Piu fez do que o
+# usuário fez, inclusive quando há mais de um servidor aberto.
+MAGIC = 0x50495530
+
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
@@ -91,6 +95,14 @@ user32.MapVirtualKeyW.argtypes = (wintypes.UINT, wintypes.UINT)
 user32.MapVirtualKeyW.restype = wintypes.UINT
 user32.VkKeyScanW.argtypes = (wintypes.WCHAR,)
 user32.VkKeyScanW.restype = ctypes.c_short
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.GetTickCount.restype = wintypes.DWORD
+
+_injected = 0  # relógio do Windows (ms) da última entrada simulada por este processo
+
+
+def last_injected_tick() -> int:
+    return _injected
 
 
 class InputError(RuntimeError):
@@ -125,6 +137,7 @@ def get_cursor_pos() -> tuple[int, int]:
 
 
 def _send(*inputs: INPUT) -> None:
+    global _injected
     n = len(inputs)
     arr = (INPUT * n)(*inputs)
     sent = user32.SendInput(n, arr, ctypes.sizeof(INPUT))
@@ -133,11 +146,12 @@ def _send(*inputs: INPUT) -> None:
             "O Windows bloqueou a entrada simulada. Isso acontece quando a janela em "
             "primeiro plano roda como administrador, no prompt do UAC ou na tela de bloqueio."
         )
+    _injected = int(kernel32.GetTickCount())
 
 
 def _mouse(flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> INPUT:
     inp = INPUT(type=INPUT_MOUSE)
-    inp.mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, 0)
+    inp.mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, MAGIC)
     return inp
 
 
@@ -154,14 +168,18 @@ _held_buttons: set[str] = set()
 _held_keys: list[int] = []
 
 
-def move_to(x: float, y: float) -> None:
-    """Move o cursor para a posição absoluta (pixels físicos do desktop virtual)."""
+def _move_event(x: float, y: float) -> INPUT:
     vx, vy, vw, vh = virtual_screen()
     x = min(max(int(round(x)), vx), vx + vw - 1)
     y = min(max(int(round(y)), vy), vy + vh - 1)
     nx = int(round((x - vx) * 65535 / max(vw - 1, 1)))
     ny = int(round((y - vy) * 65535 / max(vh - 1, 1)))
-    _send(_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny))
+    return _mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny)
+
+
+def move_to(x: float, y: float) -> None:
+    """Move o cursor para a posição absoluta (pixels físicos do desktop virtual)."""
+    _send(_move_event(x, y))
 
 
 def move_smooth(x: float, y: float, duration: float = 0.3, steps: int | None = None) -> None:
@@ -178,10 +196,12 @@ def move_smooth(x: float, y: float, duration: float = 0.3, steps: int | None = N
             time.sleep(pause)
 
 
-def button_down(button: str = "left") -> None:
+def button_down(button: str = "left", at: tuple[int, int] | None = None) -> None:
+    """``at``: o ponto em que apertar. Vai junto com o clique, numa entrada só: se o usuário estiver mexendo
+    no mouse, o movimento dele não entra no meio."""
     flags = _BUTTON_FLAGS[button]
     with _held_lock:
-        _send(_mouse(flags[0]))
+        _send(*([_move_event(*at)] if at else []), _mouse(flags[0]))
         _held_buttons.add(button)
 
 
@@ -192,9 +212,9 @@ def button_up(button: str = "left") -> None:
         _held_buttons.discard(button)
 
 
-def click(button: str = "left", clicks: int = 1, interval: float = 0.08) -> None:
+def click(button: str = "left", clicks: int = 1, interval: float = 0.08, at: tuple[int, int] | None = None) -> None:
     for i in range(clicks):
-        button_down(button)
+        button_down(button, at)
         time.sleep(0.02)
         button_up(button)
         if i + 1 < clicks:
@@ -269,7 +289,7 @@ def _key(vk: int, up: bool) -> INPUT:
     if vk in _EXTENDED_VKS:
         flags |= KEYEVENTF_EXTENDEDKEY
     inp = INPUT(type=INPUT_KEYBOARD)
-    inp.ki = KEYBDINPUT(vk, user32.MapVirtualKeyW(vk, 0), flags, 0, 0)
+    inp.ki = KEYBDINPUT(vk, user32.MapVirtualKeyW(vk, 0), flags, 0, MAGIC)
     return inp
 
 
@@ -303,30 +323,41 @@ def press_combo(vks: list[int], hold: float = 0.03) -> None:
                 pass
 
 
-def type_text(text: str, delay: float = 0.005) -> int:
-    """Digita texto Unicode (acentos e emojis incluídos). Retorna o total de caracteres."""
-    count = 0
-    for ch in text:
-        if ch == "\r":
-            continue
-        if ch == "\n":
-            _send(_key(0x0D, False), _key(0x0D, True))
-        elif ch == "\t":
-            _send(_key(0x09, False), _key(0x09, True))
-        else:
-            units = ch.encode("utf-16-le")
-            events = []
-            for i in range(0, len(units), 2):
-                code = int.from_bytes(units[i : i + 2], "little")
-                for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
-                    inp = INPUT(type=INPUT_KEYBOARD)
-                    inp.ki = KEYBDINPUT(0, code, flags, 0, 0)
-                    events.append(inp)
-            _send(*events)
-        count += 1
+TYPE_CHUNK = 16  # caracteres enviados de uma vez; a pausa entre os blocos deixa o programa acompanhar
+
+
+def _char_events(ch: str, newline: str) -> list[INPUT]:
+    if ch == "\n":
+        enter = [_key(0x0D, False), _key(0x0D, True)]
+        return [_key(0x10, False), *enter, _key(0x10, True)] if newline == "shift+enter" else enter
+    if ch == "\t":
+        return [_key(0x09, False), _key(0x09, True)]
+    units = ch.encode("utf-16-le")
+    events = []
+    for i in range(0, len(units), 2):
+        code = int.from_bytes(units[i : i + 2], "little")
+        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+            inp = INPUT(type=INPUT_KEYBOARD)
+            inp.ki = KEYBDINPUT(0, code, flags, 0, MAGIC)
+            events.append(inp)
+    return events
+
+
+def type_text(text: str, delay: float = 0.01, newline: str = "enter", guard=None) -> int:
+    """Digita texto Unicode (acentos e emojis incluídos). Retorna o total de caracteres.
+
+    ``newline="shift+enter"`` pula linha sem enviar, como nos chats. ``guard`` é chamado antes de cada bloco:
+    é onde se confere que o foco continua no lugar, e uma exceção dele interrompe a digitação.
+    """
+    chars = [ch for ch in text if ch != "\r"]
+    for start in range(0, len(chars), TYPE_CHUNK):
+        if guard is not None:
+            guard()
+        events = [event for ch in chars[start : start + TYPE_CHUNK] for event in _char_events(ch, newline)]
+        _send(*events)
         if delay:
             time.sleep(delay)
-    return count
+    return len(chars)
 
 
 # --------------------------------------------------------------- limpeza ----

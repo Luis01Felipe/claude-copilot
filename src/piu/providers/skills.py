@@ -33,7 +33,7 @@ class Skill:
 def roots(settings: Settings) -> list[Path]:
     """Pastas onde procurar skills, na ordem de prioridade."""
     home = Path(os.path.expanduser("~"))
-    found = [PROJECT_ROOT / "skills", home / ".claude" / "skills", home / ".codex" / "skills",
+    found = [PROJECT_ROOT / "plugin" / "skills", PROJECT_ROOT / "skills", home / ".claude" / "skills", home / ".codex" / "skills",
              home / ".agents" / "skills"]
     extra = [Path(os.path.expandvars(os.path.expanduser(part.strip())))
              for part in settings.skill_dirs.split(";") if part.strip()]

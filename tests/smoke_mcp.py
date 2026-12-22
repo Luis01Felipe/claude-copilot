@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import base64
 import io
 import re
@@ -97,6 +98,17 @@ class TestWindow:
 
         root.after(100, poll)
         root.mainloop()
+        # O Tk só aceita ser desfeito na thread que o criou: sem isto, o programa cai ao terminar.
+        root = btn = var = entry = poll = None
+        gc.collect()
+
+    async def typed(self, text: str, seconds: float = 4.0) -> bool:
+        """Espera o texto chegar ao campo: numa máquina ocupada, o Tk recebe as teclas aos poucos."""
+        for _ in range(int(seconds / 0.05)):
+            if self.text == text:
+                return True
+            await asyncio.sleep(0.05)
+        return False
 
     def close(self) -> None:
         self._cmd.append("close")
@@ -122,7 +134,7 @@ async def run(args) -> None:
             init = await session.initialize()
             check("initialize", True, f"servidor {init.server_info.name} {init.server_info.version}")
             tools = (await session.list_tools()).tools
-            check("list_tools", len(tools) == 37, f"{len(tools)} ferramentas")
+            check("list_tools", len(tools) == 43, f"{len(tools)} ferramentas")
 
             res = await session.call_tool("screen_info", {})
             info = text_of(res)
@@ -186,25 +198,21 @@ async def run(args) -> None:
                     if check("janela de teste em foco", system.foreground_window() == win.geom["hwnd"]):
                         sample = "Olá, ação! çãõé 100% ✓"
                         res = await session.call_tool("type_text", {"text": sample})
-                        await asyncio.sleep(0.3)
-                        check("type_text com acentos", win.text == sample, repr(win.text))
+                        check("type_text com acentos", await win.typed(sample), f"{win.text!r} {text_of(res)}")
 
                         await session.call_tool("press_keys", {"keys": "ctrl+a"})
                         await session.call_tool("type_text", {"text": "x"})
-                        await asyncio.sleep(0.2)
-                        check("press_keys ctrl+a substitui tudo", win.text == "x", repr(win.text))
+                        check("press_keys ctrl+a substitui tudo", await win.typed("x"), repr(win.text))
 
                         before = system.clipboard_get()
                         res = await session.call_tool("type_text", {"text": "colado ção", "paste": True})
-                        await asyncio.sleep(0.3)
-                        check("type_text por colagem", win.text == "xcolado ção", repr(win.text))
+                        check("type_text por colagem", await win.typed("xcolado ção"), repr(win.text))
                         check("área de transferência restaurada", system.clipboard_get() == before)
 
                         res = await session.call_tool("press_keys", {"keys": "backspace", "repeat": 4,
                                                                      "screenshot_after": True})
-                        await asyncio.sleep(0.2)
                         check("press_keys repeat + screenshot_after",
-                              win.text == "xcolado" and image_of(res) is not None, repr(win.text))
+                              await win.typed("xcolado") and image_of(res) is not None, repr(win.text))
 
                         res = await session.call_tool("window_focus", {"window": "piu: teste"})
                         check("window_focus por título", "primeiro plano" in text_of(res), text_of(res)[:50])

@@ -23,6 +23,18 @@ NAME = mcpservers.SERVER_NAME
 PACKAGE_DIR = Path(__file__).resolve().parent
 
 
+def plugin_command(python: str, root: str | os.PathLike = PROJECT_ROOT) -> str:
+    """O Python desta instalação escrito como o plugin escreve (``plugin/.claude-plugin/plugin.json``).
+
+    O Claude Code compara o comando dos servidores: escritos do mesmo jeito, o plugin e um registro à mão são o
+    mesmo servidor, e cada ferramenta aparece uma vez só. Um Python de outro lugar fica como está.
+    """
+    scripts = Path(root) / ".venv" / "Scripts" / "python.exe"
+    if os.path.normcase(os.path.abspath(str(python))) != os.path.normcase(os.path.abspath(scripts)):
+        return python
+    return f"{Path(root).as_posix()}/plugin/../.venv/Scripts/python.exe"
+
+
 def _inside(command, root: str | os.PathLike) -> bool:
     """O comando é um programa de dentro da pasta ``root`` (o Python do ``.venv`` dela)?"""
     if not isinstance(command, str) or not command.strip():
@@ -42,9 +54,10 @@ def _module(args) -> str | None:
     return f"{PACKAGE}.{tail}" if tail else PACKAGE
 
 
-def fix_servers(servers: dict, root: str | os.PathLike = PROJECT_ROOT) -> list[tuple[str, str]]:
+def fix_servers(servers: dict, root: str | os.PathLike = PROJECT_ROOT, plugin: bool = False) -> list[tuple[str, str]]:
     """Corrige, no próprio dicionário ``{nome: entrada}``, as entradas desta instalação.
-    Devolve (nome antigo, nome novo) de cada uma que mudou. A ordem das entradas é mantida."""
+    Devolve (nome antigo, nome novo) de cada uma que mudou. A ordem das entradas é mantida.
+    ``plugin``: escreve o comando como o plugin escreve, para as ferramentas não aparecerem em dobro."""
     changes: list[tuple[str, str]] = []
     items = []
     for name, entry in list(servers.items()):
@@ -55,6 +68,8 @@ def fix_servers(servers: dict, root: str | os.PathLike = PROJECT_ROOT) -> list[t
         main = module == PACKAGE
         target = NAME if main and (name == NAME or NAME not in servers) else name
         fixed = dict(entry, args=["-m", module, *entry["args"][2:]])
+        if plugin and main:
+            fixed["command"] = plugin_command(entry["command"].strip(), root)
         if fixed != entry or target != name:
             changes.append((name, target))
         items.append((target, fixed))
@@ -73,7 +88,8 @@ def _blocks(data: dict, origin: str) -> list[dict]:
     return blocks
 
 
-def fix_file(path: str | os.PathLike, origin: str = "", root: str | os.PathLike = PROJECT_ROOT) -> list[tuple[str, str]]:
+def fix_file(path: str | os.PathLike, origin: str = "", root: str | os.PathLike = PROJECT_ROOT,
+             plugin: bool = False) -> list[tuple[str, str]]:
     """Corrige um arquivo de configuração. O arquivo só é regravado se algo mudou, e de uma vez (troca atômica)."""
     path = Path(path)
     try:
@@ -82,7 +98,7 @@ def fix_file(path: str | os.PathLike, origin: str = "", root: str | os.PathLike 
         return []
     if not isinstance(data, dict):
         return []
-    changes = [change for block in _blocks(data, origin) for change in fix_servers(block, root)]
+    changes = [change for block in _blocks(data, origin) for change in fix_servers(block, root, plugin)]
     if changes:
         temporary = path.with_name(path.name + ".piu-tmp")
         temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -91,12 +107,12 @@ def fix_file(path: str | os.PathLike, origin: str = "", root: str | os.PathLike 
 
 
 def migrate(files: list[tuple[str, str, str]] | None = None,
-            root: str | os.PathLike = PROJECT_ROOT) -> list[tuple[str, str, str]]:
+            root: str | os.PathLike = PROJECT_ROOT, plugin: bool = False) -> list[tuple[str, str, str]]:
     """Corrige todos os programas que registram o servidor. Devolve (programa, nome antigo, nome novo)."""
     done = []
     for origin, label, path in (mcpservers.external_files() if files is None else files):
         try:
-            done += [(label, old, new) for old, new in fix_file(path, origin, root)]
+            done += [(label, old, new) for old, new in fix_file(path, origin, root, plugin)]
         except OSError as exc:
             print(f"[piu] não corrigi o registro do servidor em {label}: {exc}", file=sys.stderr)
     return done

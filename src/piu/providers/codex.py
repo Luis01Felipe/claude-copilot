@@ -20,7 +20,7 @@ import time
 from ..config import Settings
 from .base import (
     NO_MEMORY, SERVER_NAME, Backend, Catalog, Host, ModelInfo, ProviderStatus, SkillInfo, describe,
-    gesture_server, risky, system_prompt,
+    free, gesture_server, risky, system_prompt,
 )
 
 REQUEST_TIMEOUT = 60.0
@@ -377,6 +377,8 @@ class CodexBackend(Backend):
                 (entry for entry in reversed(list(self._items.values()))
                  if entry.get("type") == "mcpToolCall" and entry.get("server") == server), None)
             arguments = call.get("arguments") if call else None
+            if call and free(f"mcp__{server}__{call.get('tool')}", arguments if isinstance(arguments, dict) else None):
+                return {"action": "accept", "content": {}}
             unsure = call is None or risky(f"mcp__{server}__{call.get('tool')}",
                                            arguments if isinstance(arguments, dict) else None)
             ok = await self.host.approve(f"mcp__{server}", text[:200], must_ask=unsure)

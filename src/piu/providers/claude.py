@@ -13,9 +13,9 @@ import re
 import sys
 from dataclasses import dataclass
 
-from ..config import Settings
+from ..config import PROJECT_ROOT, Settings
 from .base import (
-    AUTO_ALLOW, LOGIN_NEEDED, NO_MEMORY, PREFIX, SERVER_NAME, STEP_LIMIT, Backend, Catalog, describe,
+    AUTO_ALLOW, LOGIN_NEEDED, NO_MEMORY, PREFIX, SERVER_NAME, STEP_LIMIT, Backend, Catalog, describe, free,
     gesture_server, Host, ModelInfo, ProviderStatus, SkillInfo, system_prompt,
 )
 
@@ -183,6 +183,8 @@ class ClaudeBackend(Backend):
             strict_mcp_config=not s.chat_user_mcps,
             setting_sources=["user"] if user_config else [],
             skills="all" if s.chat_skills else None,
+            # As skills do próprio Piu, mesmo para quem não registrou o plugin no Claude Code.
+            plugins=[{"type": "local", "path": str(PROJECT_ROOT / "plugin")}] if s.chat_skills else [],
             system_prompt=system_prompt(self.who, browser=s.chat_browser),
             can_use_tool=self._can_use_tool,
             # No modo automático, a verificação de segurança do Claude Code aprova ou barra cada ação.
@@ -529,7 +531,7 @@ class ClaudeBackend(Backend):
                 return PermissionResultDeny(message="O usuário não respondeu à pergunta. Não insista: siga com a "
                                                     "opção mais segura ou pergunte de outro jeito, em texto.")
             return PermissionResultAllow(updated_input={**args, "answers": answers})
-        if await self.host.approve(tool, describe(tool, args), args, must_ask=bool(self._native)):
+        if free(tool, args) or await self.host.approve(tool, describe(tool, args), args, must_ask=bool(self._native)):
             return PermissionResultAllow(updated_input=args)
         return PermissionResultDeny(message="O usuário não aprovou esta ação. Não insista; pergunte o que ele prefere.")
 

@@ -250,7 +250,8 @@ class ChatSession(QObject):
         self.assistant_text.emit(text)
 
     def tool(self, summary: str) -> None:
-        self.tool_used.emit(summary)
+        summary = " ".join(summary.split())  # uma sequência vem com um passo por linha
+        self.tool_used.emit(summary if len(summary) <= 240 else summary[:239] + "…")
 
     def note(self, text: str) -> None:
         self.notice.emit(text)

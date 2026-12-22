@@ -15,8 +15,17 @@ permissions:
 
 jobs:
   testes:
-    name: Testes (Windows)
+    name: Testes (${{ matrix.nome }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nome: Windows
+            args: ""
+          # O runner do Windows tem uma área de trabalho em uso: dá para mover o mouse e digitar de verdade.
+          - nome: mouse e teclado
+            args: "--only-input"
     timeout-minutes: 30
     env:
       PYTHONUTF8: "1"
@@ -35,5 +44,5 @@ jobs:
       - name: Verificar o código (ruff)
         run: uvx ruff check src tests
 
-      - name: Testes sem mouse, câmera nem Claude
-        run: uv run --no-sync python tests/run_all.py
+      - name: Testes
+        run: uv run --no-sync python tests/run_all.py ${{ matrix.args }}
