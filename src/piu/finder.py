@@ -93,10 +93,16 @@ def resolve_folder(folder: str) -> str:
     raise FinderError(f"A pasta {folder!r} não existe. Use um caminho completo ou: {', '.join(folders)}.")
 
 
+_KIND_WORDS = {"imagen": "imagem", "foto": "imagem", "image": "imagem", "apresentacoe": "apresentacao",
+               "slide": "apresentacao", "powerpoint": "apresentacao", "excel": "planilha", "word": "documento",
+               "document": "documento", "musica": "audio", "zipado": "compactado"}
+
+
 def _extensions(kind: str) -> tuple[str, ...]:
     if not kind:
         return ()
     key = fold(kind).rstrip("s")
+    key = _KIND_WORDS.get(key, key)
     if key in KINDS:
         return KINDS[key]
     found = tuple(part.lstrip(".").lower() for part in re.split(r"[\s,;]+", kind) if part.strip("."))

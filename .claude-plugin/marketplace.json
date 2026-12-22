@@ -1,0 +1,15 @@
+{
+  "name": "piu",
+  "description": "O Piu: ferramentas e skills para a IA operar o Windows.",
+  "owner": {
+    "name": "Luis Felipe"
+  },
+  "plugins": [
+    {
+      "name": "piu",
+      "source": "./plugin",
+      "description": "Controle do Windows pela IA, com as skills que ensinam a usá-lo depressa e sem errar de janela.",
+      "category": "productivity"
+    }
+  ]
+}

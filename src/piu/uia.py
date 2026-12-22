@@ -13,6 +13,7 @@ pedido tem um prazo, e a thread presa é abandonada e trocada por outra.
 
 from __future__ import annotations
 
+import logging
 import queue
 import re
 import sys
@@ -21,6 +22,9 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+
+logging.getLogger("comtypes").setLevel(logging.WARNING)  # na primeira vez ele narra cada módulo que gera
 
 
 class UiaError(RuntimeError):

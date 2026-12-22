@@ -1,6 +1,6 @@
 """As skills do Piu, servidas pelo próprio servidor MCP.
 
-A pasta ``skills/`` do projeto é a fonte única. O Claude Code e o app do Claude carregam as skills pelo
+A pasta ``plugin/skills/`` do projeto é a fonte única. O Claude Code e o app do Claude carregam as skills pelo
 plugin; os outros clientes e os modelos locais chegam às mesmas páginas pela ferramenta ``guide`` e pelos
 recursos ``skill://piu/<nome>/SKILL.md``.
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 from .config import PROJECT_ROOT
 from .uia import fold
 
-FOLDER = PROJECT_ROOT / "skills"
+FOLDER = PROJECT_ROOT / "plugin" / "skills"
 
 
 @dataclass(frozen=True)

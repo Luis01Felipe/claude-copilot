@@ -1,0 +1,17 @@
+{
+  "name": "piu",
+  "version": "1.14.0",
+  "description": "Controle do Windows pela IA: tela, mouse, teclado, janelas, arquivos, voz e gestos, com as skills que ensinam a usar tudo isso depressa e sem errar de janela.",
+  "author": {
+    "name": "Luis Felipe"
+  },
+  "homepage": "https://github.com/Luis01Felipe/piu",
+  "license": "Apache-2.0",
+  "keywords": ["windows", "computer-use", "mcp", "automacao", "mascote"],
+  "mcpServers": {
+    "piu": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/../.venv/Scripts/python.exe",
+      "args": ["-m", "piu"]
+    }
+  }
+}

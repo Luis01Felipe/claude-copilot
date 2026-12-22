@@ -13,6 +13,7 @@ import sys
 from dataclasses import dataclass, field
 
 from ..config import PROJECT_ROOT, Settings
+from ..registration import plugin_command
 
 SERVER_NAME = "piu"
 PREFIX = f"mcp__{SERVER_NAME}__"
@@ -23,6 +24,7 @@ AUTO_ALLOW = {
     "window_list", "window_focus", "process_list", "system_info", "speak", "speech_stop", "speech_voices",
     "gestures_start", "gestures_stop", "gestures_status", "gestures_wait",
     "gesture_ask", "control_status", "wait", "mascot_show",
+    "screen_find", "screen_read", "wait_for", "file_search", "guide",
     "chats_list", "chats_read", "chats_search",  # só leem as conversas guardadas neste computador
     "memory_save", "memory_list", "memory_forget",  # notas do próprio mascote, num arquivo de texto
 }
@@ -53,6 +55,37 @@ _RISKY_COMMAND = re.compile(r"""(?ix) (?<![\w$.\\/\-]) (?:
     ) (?![\w.\\/\-])""")
 
 
+# Programas que recebem um comando pronto: abrir um deles vale o mesmo que rodar o comando.
+_SHELLS = {"powershell", "pwsh", "cmd", "wt", "bash", "wsl", "wscript", "cscript", "mshta"}
+
+
+def _opens_risky(target, arguments) -> bool:
+    text = str(target or "").strip().strip('"')
+    first = text.split(" ")[0]
+    # Um caminho pode ter espaços ("C:\\docs\\format final.docx"): aí o nome vai até o fim, ou até o executável.
+    exe = re.match(r"(.+?\.(?:exe|com))(?:\s|$)", text, re.I)
+    whole = exe.group(1) if exe else (text if re.search(r"[\\/]", first) else first)
+
+    def program(path: str) -> str:
+        return re.sub(r"\.(exe|com)$", "", re.split(r"[\\/]", path)[-1], flags=re.I).lower()
+
+    if _SHELLS & {program(first), program(whole)}:
+        return bool(_RISKY_COMMAND.search(f"{text} {arguments or ''}".replace('"', " ").replace("'", " ")))
+    return bool(whole) and _RISKY_COMMAND.fullmatch(program(whole)) is not None
+
+
+def free(tool: str, args: dict | None) -> bool:
+    """A chamada roda sem perguntar, em qualquer modo? Uma sequência só é livre se nenhum passo mexe em nada."""
+    if not tool.startswith(PREFIX):
+        return False
+    name = tool.removeprefix(PREFIX)
+    if name == "run_steps":
+        from ..steps import harmless
+
+        return harmless((args or {}).get("steps"))
+    return name in AUTO_ALLOW
+
+
 def risky(tool: str, args: dict | None) -> bool:
     """A chamada é difícil de desfazer? No modo automático, estas ainda pedem a confirmação do usuário.
 
@@ -63,6 +96,12 @@ def risky(tool: str, args: dict | None) -> bool:
     if name in ASK_ALWAYS or any(name.endswith("__" + item) for item in ASK_ALWAYS):
         return True
     a = args or {}
+    if name == "app_launch":
+        return _opens_risky(a.get("target"), a.get("arguments"))
+    if name == "run_steps":
+        from ..steps import parse
+
+        return any(step.do == "open" and _opens_risky(step.target, step.arguments) for step in parse(a.get("steps")))
     if name in SHELL_TOOLS or "command" in a:
         return bool(_RISKY_COMMAND.search(str(a.get("command") or "")))
     return False
@@ -165,18 +204,34 @@ Como escolher a ferramenta (do mais direto ao último recurso):
 2. Conversas guardadas: `chats_list`, `chats_read` e `chats_search`, para outro chat do Claude ou do mascote.
 3. Páginas públicas: `WebFetch` lê o texto da página e `WebSearch` pesquisa. Não abra o navegador só para ler.
 {browser}
-5. Abrir algo: `app_launch` com a URL, o caminho ou o URI (`ms-settings:`, `mailto:`) abre direto. Não \
-digite endereço na barra do navegador.
-6. Atalhos de teclado (`press_keys`) e `window_focus`, antes de procurar botões.
-7. Por último, a tela: `screenshot`, clique e digitação, para o que só existe na tela.
-- Para ler texto (uma conversa, um documento, uma página), pegue o texto por um dos caminhos acima. Ler por \
-capturas e rolagem é lento, perde trechos e enche a conversa de imagens.
-- Antes de digitar ou teclar, garanta que a janela certa está em primeiro plano: logo depois de o usuário \
-enviar a mensagem, o foco está no painel do mascote. Use `window_focus` ou clique no campo de destino.
+5. Achar um arquivo: `file_search`, pelo nome, tipo, pasta ou conteúdo.
+6. Abrir algo: `app_launch` com o nome do programa, a URL, o caminho ou o URI (`ms-settings:`, `mailto:`) abre \
+direto e espera a janela. Não digite endereço na barra do navegador.
+7. Por último, a tela, para o que só existe nela.
+- Para ler texto (uma conversa, um documento, uma página), use um dos caminhos acima ou `screen_read`, que traz \
+o texto da janela (`end=true` traz o fim). Ler por capturas e rolagem é lento, perde trechos e enche a conversa \
+de imagens.
 
-Como agir no computador:
-- Tire um `screenshot` antes de clicar e confira depois.
+Como agir na tela:
+- Pense uma vez, aja várias, confira uma. Planeje até o próximo ponto em que você precisa ver o resultado e \
+mande tudo num `run_steps`. Uma ação por chamada é lenta, e nesse tempo o usuário muda de janela. Exemplo: \
+[{{"do":"focus","window":"Cadastro"}},{{"do":"type","into":"Nome","text":"Ana"}},{{"do":"click","on":"botão Salvar"}},\
+{{"do":"wait_for","text":"Salvo"}}].
+- Chame botões, links e campos pelo nome (`on`, `into`): não precisa de captura, e o Piu espera eles \
+aparecerem. Sem saber o nome, `screen_find` procura e `screen_read` com what="controls" lista.
+- Coordenadas são para o que não tem nome. Valem para a última captura, tirada antes da chamada.
+- Para esperar um resultado, use `wait_for`, não `wait` seguido de captura.
+- Diga o destino do texto com `into`. Se você clicou por coordenada, ponha o clique e a digitação na mesma \
+sequência. Se o usuário foi para outra janela, o Piu volta ao campo antes de digitar. Se ele recusar, olhe a \
+tela e escolha o destino de novo; não force.
+- Confira a captura que vem no fim. Se um passo falhou, corrija e continue dele, sem refazer os anteriores.
+- `guide` traz o passo a passo de cada assunto (controlar o Windows, achar arquivos, abrir programas, entender \
+a tela, mensagens e chats). Leia o do assunto antes de uma tarefa com mais de dois ou três passos.
+
+Permissões e cuidados:
 - Ler é livre. O resto depende do modo de permissões, informado no bloco de contexto.
+- Uma sequência é aprovada de uma vez, com todos os passos à mostra. Deixe para depois do sim o que é difícil \
+de desfazer.
 - Modo "perguntar antes": comandos, edição de arquivos, cliques, digitação, área de transferência, webcam \
 e encerrar processos pedem a aprovação do usuário. Se ele negar, não insista: pergunte o que ele prefere.
 - Modo "automático": você age sem pedir aprovação a cada passo. Siga o que o usuário pediu e não vá além. \
@@ -219,8 +274,7 @@ BROWSER_RULES = """4. Páginas com login ou que precisam de clique (Gmail, Drive
 extensão Claude in Chrome (`navigate`, `get_page_text`, `find`, `form_input`, `computer`). Ele usa o Chrome do \
 usuário, com as contas já abertas, e lê a página como texto. Comece por `tabs_context_mcp`. Se a extensão não \
 responder, siga pela tela e diga ao usuário que o navegador não está conectado."""
-NO_BROWSER_RULES = """4. Páginas com login: abra com `app_launch` e use a tela, lendo o texto com `screen_zoom` quando for \
-pequeno."""
+NO_BROWSER_RULES = """4. Páginas com login: abra com `app_launch` e use a tela, lendo o texto com `screen_read`."""
 
 CONTEXT_TAG = "contexto-do-mascote"
 # Detalhe devolvido por ``turn`` quando a IA para no limite de passos (``chat_max_steps``). Não é uma
@@ -317,7 +371,7 @@ def gesture_server() -> dict:
     folder = os.path.dirname(sys.executable)
     python = os.path.join(folder, "python.exe")
     return {
-        "command": python if os.path.isfile(python) else sys.executable,
+        "command": plugin_command(python if os.path.isfile(python) else sys.executable),
         "args": ["-m", "piu"],
         # PIU_CHAT: este servidor atende o chat do mascote. `screenshot` sem monitor
         # captura a tela em que o mascote está, e não a primária.
@@ -341,7 +395,17 @@ def describe(tool: str, args: dict) -> str:
         return text if len(text) <= size else text[: size - 1] + "…"
 
     a = args or {}
+    if name == "run_steps":
+        from ..steps import describe_all
+
+        return describe_all(a.get("steps"))
     at = f" em ({a.get('x')}, {a.get('y')})" if a.get("x") is not None else ""
+    if a.get("on"):
+        at = f" em “{clip(a['on'], 50)}”"
+    into = f" em “{clip(a['into'], 40)}”" if a.get("into") else ""
+    inside = f" na janela “{clip(a['window'], 40)}”" if a.get("window") else ""
+    clicks = {2: " duas vezes", 3: " três vezes"}.get(a.get("clicks"), "")
+    button = {"right": " com o botão direito", "middle": " com o botão do meio"}.get(a.get("button"), "")
     path = clip(a.get("file_path", a.get("path", "")), 60)
     table = {
         "Bash": f"Executar no terminal: {clip(a.get('command', ''), 160)}",
@@ -365,17 +429,24 @@ def describe(tool: str, args: dict) -> str:
         "screen_info": "Consultar os monitores",
         "cursor_position": "Ver onde está o cursor",
         "mouse_move": f"Mover o cursor{at}",
-        "mouse_click": f"Clicar ({a.get('button', 'left')}){at}",
+        "mouse_click": f"Clicar{clicks}{button}{at}{inside}",
         "mouse_drag": "Arrastar com o mouse",
         "mouse_scroll": "Rolar a página",
-        "type_text": f"Digitar: “{clip(a.get('text', ''))}”",
-        "press_keys": f"Pressionar {clip(a.get('keys', ''))}",
+        "type_text": f"Digitar{into}{inside}: “{clip(a.get('text', ''))}”" + (" e teclar Enter" if a.get("press_enter")
+                                                                            else ""),
+        "press_keys": f"Pressionar {clip(a.get('keys', ''))}{inside}",
+        "screen_find": f"Procurar “{clip(a.get('query', ''), 50)}” na janela",
+        "screen_read": "Ler o texto da janela" + (f" “{clip(a['window'], 40)}”" if a.get("window") else ""),
+        "wait_for": f"Esperar “{clip(a.get('text') or a.get('window', ''), 50)}”",
+        "file_search": f"Procurar arquivos: {clip(a.get('query') or a.get('content') or a.get('kind', ''), 60)}",
+        "guide": f"Ler o guia {clip(a.get('topic', ''), 40)}".rstrip(),
         "clipboard_get": "Ler a área de transferência",
         "clipboard_set": f"Copiar para a área de transferência: “{clip(a.get('text', ''))}”",
         "window_list": "Listar as janelas abertas",
         "window_focus": f"Trazer a janela “{clip(a.get('window', a.get('title', '')), 40)}” para a frente",
         "window_action": f"Janela: {a.get('action', '')} “{clip(a.get('window', a.get('title', '')), 40)}”",
-        "app_launch": f"Abrir {clip(a.get('target', a.get('path', a.get('name', ''))))}",
+        "app_launch": f"Abrir {clip(a.get('target', a.get('path', a.get('name', ''))))}"
+                      + (f" {clip(a['arguments'], 160)}" if a.get("arguments") else ""),
         "process_list": "Listar os processos",
         "process_kill": f"Encerrar o processo {clip(a.get('pid', a.get('name', '')))}",
         "system_info": "Consultar informações do sistema",

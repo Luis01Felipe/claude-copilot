@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
-from . import mcpservers, registration, wake  # noqa: E402
+from . import mcpservers, plugin, registration, wake  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera, list_cameras  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -5275,6 +5275,18 @@ class Companion(QWidget):
         if places:
             self._note(f"Atualizei o registro do servidor MCP do Piu em: {', '.join(places)}. "
                        "Feche e abra esses programas para eles voltarem a usar as ferramentas do Piu.")
+        threading.Thread(target=self._ensure_plugin, name="plugin", daemon=True).start()
+
+    def _ensure_plugin(self) -> None:
+        """Quem já usa o Piu no Claude recebe as skills junto, uma vez por versão. Roda fora da thread da janela:
+        o Claude Code leva alguns segundos para responder."""
+        try:
+            said = plugin.ensure(self.settings.log_dir)
+        except Exception as exc:  # noqa: BLE001 - sem o plugin, o mascote e as ferramentas seguem iguais
+            print(f"[piu] não conferi o plugin do Claude Code: {exc}", file=sys.stderr)
+            return
+        if said:
+            self.notice.emit(said)
 
     def quit(self) -> None:
         if self._quitting:

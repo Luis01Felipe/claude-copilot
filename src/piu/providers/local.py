@@ -23,7 +23,7 @@ import uuid
 from ..config import Settings
 from . import localtools, skills
 from .base import (
-    AUTO_ALLOW, NO_MEMORY, PREFIX, STEP_LIMIT, Backend, Catalog, describe, Host, ModelInfo, ProviderStatus,
+    NO_MEMORY, PREFIX, STEP_LIMIT, Backend, Catalog, describe, free, Host, ModelInfo, ProviderStatus,
     SkillInfo, system_prompt,
 )
 from .mcpclient import McpPool, configured_servers
@@ -328,11 +328,11 @@ class LocalBackend(Backend):
                      f"chame a ferramenta Skill com o nome dela antes de começar.\n{listed}")
         return text
 
-    def _needs_approval(self, name: str) -> bool:
+    def _needs_approval(self, name: str, args: dict | None = None) -> bool:
         if name in localtools.AUTO or name in ("Skill", "Agent", "AskUserQuestion"):
             return False
         if name.startswith(PREFIX):
-            return name.removeprefix(PREFIX) not in AUTO_ALLOW
+            return not free(name, args)
         tool = next((t for t in (self._pool.tools if self._pool else []) if t.key[:64] == name), None)
         return not (tool is not None and tool.read_only)
 
@@ -342,7 +342,7 @@ class LocalBackend(Backend):
         known = {spec["name"] for spec in self._tools(None, depth)}
         if name not in known:
             return f"Ferramenta desconhecida: {name}. Use só as ferramentas oferecidas.", []
-        if self._needs_approval(name) and not await self.host.approve(name, summary, args):
+        if self._needs_approval(name, args) and not await self.host.approve(name, summary, args):
             return DENIED, []
         if name == "Skill":
             skill = self._skills.get(str(args.get("skill") or args.get("name") or "").strip().lower())

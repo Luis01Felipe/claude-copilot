@@ -330,7 +330,8 @@ def _claude_app_files() -> list[str]:
 def external_files() -> list[tuple[str, str, str]]:
     """(origem, rótulo, caminho) dos arquivos de outros programas que têm servidores MCP."""
     home = os.path.expanduser("~")
-    files = [(CLAUDE_CODE, ORIGIN_LABELS[CLAUDE_CODE], os.path.join(home, ".claude.json"))]
+    claude = os.environ.get("CLAUDE_CONFIG_DIR") or home  # quem muda a pasta do Claude Code leva este arquivo junto
+    files = [(CLAUDE_CODE, ORIGIN_LABELS[CLAUDE_CODE], os.path.join(claude, ".claude.json"))]
     files += [(CLAUDE_APP, ORIGIN_LABELS[CLAUDE_APP], path) for path in _claude_app_files()]
     files.append((LMSTUDIO, ORIGIN_LABELS[LMSTUDIO], os.path.join(home, ".lmstudio", "mcp.json")))
     return files
