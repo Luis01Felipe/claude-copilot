@@ -9,6 +9,10 @@ O Piu é um copiloto de mesa para o Windows. Ele é um mascote que fica no canto
 
 O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **LM Studio**. Você escolhe a IA, o modelo e o nível de inteligência no próprio chat.
 
+https://github.com/user-attachments/assets/fb9287b0-f320-4a0f-aa58-fcc9493cafab
+
+<p align="center"><em>O Piu em 30 segundos. Se o player não aparecer, <a href="docs/video/piu.mp4">baixe o vídeo</a>.</em></p>
+
 <p align="center">
   <img src="docs/img/piu.png" alt="O Piu, nos oito modelos que você pode escolher" width="720">
 </p>
