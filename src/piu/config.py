@@ -139,6 +139,9 @@ class Settings:
     # Depois de responder em voz alta, o mascote ouve de novo sem você pedir, e dá para interromper a
     # resposta falando por cima. Liga e desliga em Ajustes ou no menu de gestos.
     talk_mode: bool = False
+    # Dizer "Oi {nome do mascote}" abre o mascote e o microfone, como "Ok Google". O microfone fica aberto
+    # o tempo todo, mas o áudio não sai do computador e só o começo de cada fala é transcrito.
+    wake_word: bool = False
     # Falar por cima da voz do mascote interrompe a resposta (o microfone fica aberto enquanto ele fala).
     talk_barge_in: bool = True
     # No modo conversa, este tanto de silêncio encerra a sua fala (o ditado comum usa stt_silence_seconds).

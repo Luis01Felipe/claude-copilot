@@ -2085,6 +2085,120 @@ def test_mcp_servers() -> None:
         mcpservers.external_files = real_files
 
 
+def test_wake() -> None:
+    print("\n== Oi {nome}: a palavra de ativação ==")
+    from piu import wake
+
+    cases = [
+        ("Oi, Piu!", "Piu", True, ""), ("oi piu", "Piu", True, ""), ("Olá, Piu.", "Piu", True, ""),
+        ("E aí, Piu?", "Piu", True, ""), ("Ei Pio!", "Piu", True, ""), ("Piu!", "Piu", True, ""),
+        ("Oi Piu, abre o bloco de notas.", "Piu", True, "abre o bloco de notas"),
+        ("Oi, Eric Jr, que horas são?", "Eric Jr", True, "que horas são?"),
+        ("Oi Ericjr", "Eric Jr", True, ""), ("É, oi Piu", "Piu", True, ""),
+        ("Oi pai", "Piu", False, ""), ("Oi, tudo bem?", "Piu", False, ""), ("O Piu é legal", "Piu", False, ""),
+        ("Eu falei com o Piu ontem", "Piu", False, ""), ("Oi Bia", "Piu", False, ""), ("", "Piu", False, ""),
+        ("Oi Piu", "", False, ""), ("Oi, Eric", "Eric Jr", False, ""),
+    ]
+    for text, name, woke, rest in cases:
+        got = wake.wake_match(text, name)
+        check(f"wake_match({text!r}, {name!r}) = {(woke, rest)}", got == (woke, rest), str(got))
+
+    rate = wake.RATE
+
+    def tone(seconds: float, level: float = 0.2) -> np.ndarray:
+        t = np.arange(int(seconds * rate)) / rate
+        return (level * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    def quiet(seconds: float) -> np.ndarray:
+        return np.zeros(int(seconds * rate), dtype=np.float32)
+
+    class Stream:  # o microfone, simulado: entrega o áudio em blocos e, no fim, para a escuta
+        def __init__(self, audio: np.ndarray, listener_box: list) -> None:
+            self.audio, self.at, self.box, self.closed = audio, 0, listener_box, False
+
+        def read(self, size: int):
+            chunk = self.audio[self.at:self.at + size]
+            self.at += size
+            if len(chunk) < size:
+                self.box[0]._stop.set()
+                chunk = np.zeros(size, dtype=np.float32)
+            return chunk.reshape(-1, 1), False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class Whisper:  # o Whisper, simulado: devolve as falas combinadas, na ordem
+        def __init__(self, *texts: str) -> None:
+            self.texts, self.calls = list(texts), []
+
+        def transcribe_short(self, audio: np.ndarray, prompt: str = "") -> str:
+            self.calls.append((len(audio) / rate, prompt))
+            return self.texts.pop(0) if self.texts else ""
+
+    def listen(audio: np.ndarray, whisper: Whisper, busy=lambda: False, name: str = "Piu"):
+        woke: list[str] = []
+        box: list = [None]
+        streams: list[Stream] = []
+
+        def opener():
+            streams.append(Stream(audio, box))
+            return streams[-1]
+
+        listener = wake.WakeListener(whisper, lambda: name, woke.append, busy=busy, open_stream=opener, vad=None)
+        box[0] = listener
+        listener.start()
+        listener._thread.join(10)
+        return woke, streams, listener
+
+    woke, streams, listener = listen(np.concatenate([quiet(1.0), tone(0.7), quiet(1.0)]), Whisper("Oi, Piu!"))
+    check("ouvir “Oi Piu” chama o mascote, sem pedido junto", woke == [""], str(woke))
+    check("só o começo da fala vai para o Whisper, puxado para o nome",
+          len(listener.transcriber.calls) == 1 and listener.transcriber.calls[0][1] == "Oi, Piu."
+          and listener.transcriber.calls[0][0] <= wake.HEAD + wake.PRE_ROLL + 0.01, str(listener.transcriber.calls))
+    check("a escuta fecha o microfone ao parar", streams and streams[-1].closed and not listener.running)
+
+    woke, _streams, listener = listen(np.concatenate([quiet(1.0), tone(0.7), quiet(1.0)]), Whisper("Oi, tudo bem?"))
+    check("outra fala não chama o mascote", woke == [] and listener.heard == ["Oi, tudo bem?"], str(woke))
+
+    whisper = Whisper("Oi Piu, abre", "Oi Piu, abre o bloco de notas e escreve oi.")
+    woke, _streams, listener = listen(np.concatenate([quiet(1.0), tone(3.5), quiet(1.0)]), whisper)
+    check("“Oi Piu, abre o bloco de notas”: o resto da frase vira o pedido",
+          woke == ["abre o bloco de notas e escreve oi"] and len(whisper.calls) == 2
+          and whisper.calls[1][0] > whisper.calls[0][0], f"{woke} {whisper.calls}")
+
+    woke, _streams, listener = listen(np.concatenate([quiet(1.0), tone(0.1), quiet(1.0)]), Whisper("Oi, Piu!"))
+    check("um estalo curto não chega ao Whisper", woke == [] and listener.transcriber.calls == [], str(woke))
+
+    calls = {"n": 0}
+
+    def busy_once() -> bool:  # o mascote está gravando: a escuta solta o microfone e não examina nada
+        calls["n"] += 1
+        return calls["n"] < 5
+
+    woke, streams, listener = listen(np.concatenate([quiet(0.5), tone(0.7), quiet(1.0)]), Whisper("Oi, Piu!"), busy_once)
+    check("com o mascote ocupado, a escuta espera e depois volta a ouvir", woke == [""] and calls["n"] >= 5, str(woke))
+
+    def always_busy() -> bool:
+        return True
+
+    woke, streams, listener = listen(tone(0.7), Whisper("Oi, Piu!"), always_busy)
+    listener.stop()
+    check("com o mascote ocupado o tempo todo, o microfone nem abre", woke == [] and streams == [], str(streams))
+
+    errors: list[str] = []
+
+    def broken():
+        raise OSError("sem microfone")
+
+    failing = wake.WakeListener(Whisper(), lambda: "Piu", lambda rest: None, on_error=errors.append,
+                                open_stream=broken, vad=None)
+    failing.start()
+    time.sleep(0.3)
+    failing.stop()
+    check("sem microfone, a escuta avisa uma vez e não derruba nada", len(errors) == 1 and "microfone" in errors[0],
+          str(errors))
+
+
 def test_registration() -> None:
     from piu import mcpservers, registration
 
@@ -2153,7 +2267,7 @@ def test_readme() -> None:
 def main() -> None:
     for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_binary_choice, test_camera_switch, test_memory,
                  test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
-                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers, test_registration, test_readme):
+                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers, test_registration, test_wake, test_readme):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()
