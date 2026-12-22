@@ -1,13 +1,17 @@
-# Claude Copilot
+# Piu
 
-[![CI](https://github.com/Luis01Felipe/claude-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Luis01Felipe/claude-copilot/actions/workflows/ci.yml)
+[![CI](https://github.com/Luis01Felipe/piu/actions/workflows/ci.yml/badge.svg)](https://github.com/Luis01Felipe/piu/actions/workflows/ci.yml)
 [![Licença](https://img.shields.io/badge/licen%C3%A7a-Apache%202.0-blue.svg)](LICENSE)
 ![Windows 10 e 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6.svg)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 
-Um copiloto de mesa para o Windows. Um mascote fica no canto da tela: você conversa com ele por texto ou voz, aponta coisas na tela, e ele vê, clica, digita e roda comandos com a sua aprovação. Você também comanda o mascote com gestos de mão, pela webcam.
+O Piu é um copiloto de mesa para o Windows. Ele é um mascote que fica no canto da tela: você conversa com ele por texto ou voz, aponta coisas na tela, e ele vê, clica, digita e roda comandos com a sua aprovação. Você também comanda o mascote com gestos de mão, pela webcam.
 
 O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **LM Studio**. Você escolhe a IA, o modelo e o nível de inteligência no próprio chat.
+
+<p align="center">
+  <img src="docs/img/piu.png" alt="O Piu, nos oito modelos que você pode escolher" width="720">
+</p>
 
 <p align="center">
   <img src="docs/img/chat.png" alt="Conversa com o mascote" width="300">
@@ -15,7 +19,7 @@ O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **L
   <img src="docs/img/gestos.png" alt="Gestos pela webcam" width="300">
 </p>
 
-<p align="center"><em>Imagens geradas com conversa e mão simuladas.</em></p>
+<p align="center"><em>Imagens geradas com conversa e mão simuladas, por <code>scripts/docs_images.py</code>.</em></p>
 
 São duas peças que funcionam juntas ou separadas:
 
@@ -76,7 +80,7 @@ Use um modelo local que aceite ferramentas. Sem isso, ele só conversa, e o sele
 
 No Claude, as skills da sua conta vêm ligadas. Os MCPs da sua conta vêm desligados, porque gastam mais do plano: ligue em **Ajustes > MCPs da conta do Claude**.
 
-O suporte ao Codex, ao Ollama e ao LM Studio é novo. Os testes automáticos usam servidores simulados. Relate problemas nas [issues](https://github.com/Luis01Felipe/claude-copilot/issues).
+O suporte ao Codex, ao Ollama e ao LM Studio é novo. Os testes automáticos usam servidores simulados. Relate problemas nas [issues](https://github.com/Luis01Felipe/piu/issues).
 
 ## Requisitos
 
@@ -89,11 +93,11 @@ O suporte ao Codex, ao Ollama e ao LM Studio é novo. Os testes automáticos usa
 ## Instalação
 
 ```powershell
-git clone https://github.com/Luis01Felipe/claude-copilot.git
+git clone https://github.com/Luis01Felipe/piu.git
 ```
 
 ```powershell
-cd claude-copilot
+cd piu
 ```
 
 ```powershell
@@ -102,7 +106,7 @@ cd claude-copilot
 
 O instalador cria o ambiente em `.venv`, instala as dependências nas versões do `uv.lock`, baixa o modelo de voz e roda uma verificação rápida. Fora da pasta do projeto, ele cria só dois atalhos: um no menu Iniciar e um na área de trabalho. No final, mostra a entrada pronta para registrar o servidor no app do Claude.
 
-Depois, abra o mascote pelo atalho **Claude Copilot**, no menu Iniciar ou na área de trabalho. Ele abre sem janela de terminal.
+Depois, abra o mascote pelo atalho **Piu**, no menu Iniciar ou na área de trabalho. Ele abre sem janela de terminal.
 
 Para ele abrir junto com o Windows, ligue **Ajustes > Abrir com o Windows** no mascote. Ele abre minimizado, só o bichinho.
 
@@ -112,7 +116,7 @@ Para remover os atalhos:
 .venv\Scripts\python.exe -m claude_gesture_mcp.shortcuts remove
 ```
 
-O passo a passo completo, com o registro no app do Claude e no Claude Code, está em [Instalação](https://github.com/Luis01Felipe/claude-copilot/wiki/Instalação).
+O passo a passo completo, com o registro no app do Claude e no Claude Code, está em [Instalação](https://github.com/Luis01Felipe/piu/wiki/Instalação).
 
 ## Atalhos
 
@@ -130,7 +134,7 @@ Todos podem ser trocados no `config.json`.
 
 ## Segurança e privacidade
 
-Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. Leia [Segurança e privacidade](https://github.com/Luis01Felipe/claude-copilot/wiki/Segurança-e-privacidade) antes de usar. O essencial:
+Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. Leia [Segurança e privacidade](https://github.com/Luis01Felipe/piu/wiki/Segurança-e-privacidade) antes de usar. O essencial:
 
 - **O que sai da máquina.** Capturas de tela, fotos da webcam pedidas pelo Claude, arquivos lidos, saídas de comandos, marcações e texto selecionado entram na conversa e são enviados ao serviço da IA em uso (Anthropic no Claude, OpenAI no Codex). Com o Ollama e o LM Studio, a conversa fica na sua máquina. Não deixe na tela dados que você não pode compartilhar. Siga a política de segurança da informação da sua empresa.
 - **O que fica na máquina.** O vídeo da câmera e o áudio do microfone são processados localmente (MediaPipe e Whisper) e não são gravados. As conversas do mascote ficam em `logs/chats`, a memória das conversas com modelos locais em `logs/local_sessions` e os fatos que a IA guardou em `logs/memoria.md`, sem criptografia.
@@ -143,16 +147,16 @@ Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. 
 
 ## Documentação
 
-A [wiki](https://github.com/Luis01Felipe/claude-copilot/wiki) tem o guia completo:
+A [wiki](https://github.com/Luis01Felipe/piu/wiki) tem o guia completo:
 
-- [Instalação](https://github.com/Luis01Felipe/claude-copilot/wiki/Instalação)
-- [Mascote](https://github.com/Luis01Felipe/claude-copilot/wiki/Mascote)
-- [Gestos](https://github.com/Luis01Felipe/claude-copilot/wiki/Gestos)
-- [Ferramentas MCP](https://github.com/Luis01Felipe/claude-copilot/wiki/Ferramentas-MCP)
-- [Configuração](https://github.com/Luis01Felipe/claude-copilot/wiki/Configuração)
-- [Segurança e privacidade](https://github.com/Luis01Felipe/claude-copilot/wiki/Segurança-e-privacidade)
-- [Solução de problemas](https://github.com/Luis01Felipe/claude-copilot/wiki/Solução-de-problemas)
-- [Desenvolvimento](https://github.com/Luis01Felipe/claude-copilot/wiki/Desenvolvimento)
+- [Instalação](https://github.com/Luis01Felipe/piu/wiki/Instalação)
+- [Mascote](https://github.com/Luis01Felipe/piu/wiki/Mascote)
+- [Gestos](https://github.com/Luis01Felipe/piu/wiki/Gestos)
+- [Ferramentas MCP](https://github.com/Luis01Felipe/piu/wiki/Ferramentas-MCP)
+- [Configuração](https://github.com/Luis01Felipe/piu/wiki/Configuração)
+- [Segurança e privacidade](https://github.com/Luis01Felipe/piu/wiki/Segurança-e-privacidade)
+- [Solução de problemas](https://github.com/Luis01Felipe/piu/wiki/Solução-de-problemas)
+- [Desenvolvimento](https://github.com/Luis01Felipe/piu/wiki/Desenvolvimento)
 
 ## Testes
 

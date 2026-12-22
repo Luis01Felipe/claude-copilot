@@ -68,7 +68,7 @@ def risky(tool: str, args: dict | None) -> bool:
     return False
 
 
-_PROMPT = """Você é {who}, dentro do Claude Copilot: um mascote que fica numa janela flutuante sobre a área \
+_PROMPT = """Você é {who}, dando vida ao Piu: um mascote que fica numa janela flutuante sobre a área \
 de trabalho do Windows do usuário, com um painel de chat pequeno ao lado. Você é o copiloto dele.
 
 Onde você está rodando:
@@ -266,7 +266,7 @@ def mascot_context(info: dict) -> str:
     lines = []
     name = " ".join(str(info.get("name") or "").split())
     if name:
-        lines.append(f"Seu nome, dado pelo usuário: “{name}”. Atenda por ele e fale de si com esse nome.")
+        lines.append(f"Seu nome: “{name}”. Atenda por ele e fale de si com esse nome.")
     look = " ".join(str(info.get("look") or "").split())
     if look:
         lines.append(f"Sua aparência na tela: {look}. O usuário muda em Ajustes > Aparência, pelo menu de gestos "

@@ -62,7 +62,7 @@ class Settings:
     mascot_position: list = field(default_factory=list)
     mascot_panel_open: bool = True
     mascot_gestures_on: bool = False
-    # O nome do seu mascote: aparece no painel e a IA atende por ele. Vazio = "Gesto".
+    # O nome do seu mascote: aparece no painel e a IA atende por ele. Vazio = "Piu".
     mascot_name: str = ""
     # A aparência do mascote (Ajustes > Aparência). Cor do corpo: coral, azul, verde, lilas, mostarda,
     # grafite ou uma cor "#RRGGBB"; olhos: redondos, grandes, ovais ou pontinhos; acessório: oculos, bone,
@@ -82,6 +82,10 @@ class Settings:
     # O mascote grava estes valores quando você escolhe no menu do compositor.
     chat_models: dict = field(default_factory=dict)
     chat_efforts: dict = field(default_factory=dict)
+    # Modelos que a lista do provedor mostra, mas que a conta não pode usar (o Claude Code lista o Fable
+    # até para quem não tem acesso). O mascote grava aqui quando a IA recusa o modelo e o esconde da
+    # lista por 7 dias, por provedor e plano: {"claude:Claude Pro|claude-fable-5-2": "AAAA-MM-DD"}.
+    chat_unavailable_models: dict = field(default_factory=dict)
     # Skills (pastas com SKILL.md). No Claude e no Codex, as que você já tem neles; nos modelos locais,
     # as de ~/.claude/skills, ~/.codex/skills, <projeto>/skills e das pastas de skill_dirs (separadas por ;).
     chat_skills: bool = True

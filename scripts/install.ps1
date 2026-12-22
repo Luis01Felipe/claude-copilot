@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Instala o Claude Copilot (pacote claude-gesture-mcp) nesta pasta.
+Instala o Piu (pacote claude-gesture-mcp) nesta pasta.
 
 .DESCRIPTION
 Cria o ambiente Python do projeto com o uv, instala as dependências nas versões do uv.lock,
@@ -89,7 +89,7 @@ if (-not $SemAtalhos) {
     Passo "Atalhos do aplicativo"
     & $python -m claude_gesture_mcp.shortcuts install
     if ($LASTEXITCODE -eq 0) {
-        $abrir = "pelo atalho Claude Copilot, no menu Iniciar ou na área de trabalho"
+        $abrir = "pelo atalho Piu, no menu Iniciar ou na área de trabalho"
     } else {
         Write-Host "Não consegui criar os atalhos. O mascote abre normalmente por mascote.cmd." -ForegroundColor Yellow
     }

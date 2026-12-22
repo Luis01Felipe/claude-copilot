@@ -450,7 +450,7 @@ def binary_choice(text: str) -> tuple[str, str] | None:
 
 
 NAME_MAX = 24
-DEFAULT_NAME = "Gesto"
+DEFAULT_NAME = "Piu"
 _NAMING = re.compile(
     r"^(?:(?:ok|certo|beleza|olha|entao|e|a partir de agora|de agora em diante|agora)[\s,]+)*"
     r"(?:(?:eu\s+)?vou\s+te\s+chamar\s+de|(?:eu\s+)?quero\s+te\s+chamar\s+de|te\s+chamo\s+de|"

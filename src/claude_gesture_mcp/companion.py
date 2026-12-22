@@ -2643,8 +2643,8 @@ class Companion(QWidget):
         return bool(talk.clean_name(self.settings.mascot_name))
 
     def _speaker_name(self) -> str:
-        """Quem fala nos pedidos e nas perguntas: o nome do mascote, ou a IA em uso se ele não tem nome."""
-        return self.mascot_name() if self.named() else f"O {self.chat.label}"
+        """Quem fala nos pedidos e nas perguntas: o nome do mascote (Piu, se o usuário não deu outro)."""
+        return self.mascot_name()
 
     def _show_name_menu_here(self) -> None:
         """O mesmo campo do nome, aberto a partir da tela vazia."""
@@ -3635,7 +3635,7 @@ class Companion(QWidget):
             title = system._title(self._foreign_hwnd)
         return mascot_context({**self._where, "window": title, "auto": self.chat.auto, "spoken": spoken,
                                "talk": talking, "gestures": self.engine.running, "voice": self.voice_on,
-                               "name": talk.clean_name(self.settings.mascot_name),
+                               "name": self.mascot_name(),
                                "look": "" if self.look == looks.Look() else self.look.describe(),
                                "memory": memory.context(self.settings.log_dir)})
 
@@ -3801,7 +3801,7 @@ class Companion(QWidget):
         texts = {"listening": "Ouvindo… pode falar.", "speech": "Ouvindo… envio quando você parar.",
                  "transcribing": "Transcrevendo…"}
         self.input.setPlaceholderText(texts.get(
-            self._mic_state, "Diga o que fazer com o anexo…" if self._attachments else f"Fale com {self.mascot_name() if self.named() else 'o ' + self.chat.label}…"))
+            self._mic_state, "Diga o que fazer com o anexo…" if self._attachments else f"Fale com {self.mascot_name() if self.named() else 'o ' + self.mascot_name()}…"))
 
     def _remove_attachment(self, index: int) -> None:
         if 0 <= index < len(self._attachments):
@@ -5171,7 +5171,13 @@ def main() -> None:
             sys.exit(0)
     settings = load_settings()
     _prepare_process(settings.log_dir)
-    if ipc.alive(settings.log_dir, max_age=0):  # já existe um mascote: pede para ele aparecer e sai
+    running = ipc.alive(settings.log_dir, max_age=0)
+    if running and ipc.outdated(running):
+        # Uma versão anterior ficou aberta durante a atualização: ela fecha e esta abre no lugar dela.
+        # Sem isso, o atalho só mostraria o mascote antigo e a versão nova nunca abriria.
+        if ipc.close_running(settings.log_dir):
+            running = None
+    if running:  # já existe um mascote desta versão: pede para ele aparecer e sai
         try:
             ipc.call(settings.log_dir, "ui", "show")
             sys.exit(0)

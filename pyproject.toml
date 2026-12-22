@@ -1,7 +1,7 @@
 [project]
 name = "claude-gesture-mcp"
-version = "1.10.0"
-description = "Copiloto de mesa para o Claude no Windows: mascote com chat, voz e gestos, e um servidor MCP com tela, mouse, teclado, processos e câmera."
+version = "1.11.0"
+description = "Piu: copiloto de mesa no Windows, com Claude, Codex ou modelos locais: mascote com chat, voz e gestos, e um servidor MCP com tela, mouse, teclado, processos e câmera."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -20,14 +20,14 @@ dependencies = [
     "psutil>=5.9",
     "pywin32>=306; sys_platform == 'win32'",
     "PySide6-Essentials>=6.7",
-    "claude-agent-sdk>=0.2",
+    "claude-agent-sdk>=0.2.202",  # a partir desta, o Claude Code embutido conhece o Opus 5.6 e o Sonnet 5.6
     "faster-whisper>=1.1",
     "sounddevice>=0.4",
 ]
 
 [project.urls]
-Repository = "https://github.com/Luis01Felipe/claude-copilot"
-Documentation = "https://github.com/Luis01Felipe/claude-copilot/wiki"
+Repository = "https://github.com/Luis01Felipe/piu"
+Documentation = "https://github.com/Luis01Felipe/piu/wiki"
 
 [project.scripts]
 claude-gesture-mcp = "claude_gesture_mcp.__main__:main"

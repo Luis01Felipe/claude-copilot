@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 import psutil
 
+from . import __version__
 from . import launch as launch_mod
 from .config import PROJECT_ROOT
 
@@ -74,6 +75,31 @@ def alive(log_dir: str, max_age: float = 1.0) -> dict | None:
     info = read_info(log_dir)
     _alive[log_dir] = (now, info)
     return info
+
+
+def outdated(info: dict | None, version: str = __version__) -> bool:
+    """O mascote aberto é de outra versão? Acontece quando ele ficou aberto durante uma atualização:
+    os atalhos já abrem a versão nova, mas o processo antigo continua com o código antigo."""
+    return bool(info) and str(info.get("version") or "") != version
+
+
+def close_running(log_dir: str, timeout: float = 15.0) -> bool:
+    """Pede para o mascote aberto fechar e espera o processo sair. True quando não há mais mascote aberto."""
+    info = read_info(log_dir)
+    if not info:
+        return True
+    try:
+        call(log_dir, "ui", "quit")
+    except CompanionError:
+        pass
+    try:
+        psutil.Process(int(info["pid"])).wait(timeout)
+    except psutil.NoSuchProcess:
+        pass
+    except (psutil.TimeoutExpired, psutil.AccessDenied):
+        return False
+    _alive.pop(log_dir, None)
+    return True
 
 
 def call(log_dir: str, target: str, method: str, *args: Any, **kwargs: Any) -> Any:
@@ -140,7 +166,7 @@ class CompanionServer:
         os.makedirs(log_dir, exist_ok=True)
         tmp = info_path(log_dir) + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"pid": os.getpid(), "address": self.address, "key": self._key.hex()}, fh)
+            json.dump({"pid": os.getpid(), "address": self.address, "key": self._key.hex(), "version": __version__}, fh)
         os.replace(tmp, info_path(log_dir))
 
     def start(self) -> None:

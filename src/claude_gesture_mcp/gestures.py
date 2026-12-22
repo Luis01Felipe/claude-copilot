@@ -18,7 +18,7 @@ from .camera import Camera, CameraError
 from .config import Settings
 from .gesture_logic import (
     COLORS,
-    CopilotLogic,
+    GestureLogic,
     HandFeatures,
     PoseHold,
     StepResult,
@@ -54,7 +54,7 @@ class GestureEngine:
         self.settings = settings
         self.camera = camera
         self.state = state
-        self.logic = CopilotLogic()
+        self.logic = GestureLogic()
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -111,7 +111,7 @@ class GestureEngine:
             self._stop.clear()
             self._started.clear()
             self._error = None
-            self.logic = CopilotLogic()
+            self.logic = GestureLogic()
             self._thread = threading.Thread(target=self._run, name="gestures", daemon=True)
             self._thread.start()
             self._started.wait(timeout)

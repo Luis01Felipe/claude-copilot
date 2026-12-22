@@ -136,6 +136,10 @@ def explain(raw: str, who: str = "a IA") -> Problem:
     if has("usage policy", "content policy", "content_filter", "safety reasons", "violat"):
         return Problem("refused", "A IA recusou este pedido",
                        "Reescreva o pedido com mais contexto sobre o que você quer fazer.", [], "asking", detail)
+    if has("issue with the selected model", "may not have access to it"):
+        return Problem("model", "A sua conta não tem este modelo",
+                       "Voltei para o modelo padrão. Envie de novo, ou escolha outro modelo.", [RETRY, MODEL],
+                       "asking", detail)
     if kind == "not_found_error" or status == 404 or has("model not found", "model_not_found", "does not exist",
                                                          "não aceita ferramentas", "does not support tools"):
         return Problem("model", "Este modelo não está disponível",
