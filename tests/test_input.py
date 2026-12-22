@@ -56,6 +56,15 @@ class Chat:
             except ValueError:
                 pass
 
+    def calm(self, quiet: float = 0.7, seconds: float = 8.0) -> None:
+        """Espera a janela parar de mudar."""
+        end, last, since = time.monotonic() + seconds, None, time.monotonic()
+        while time.monotonic() < end and time.monotonic() - since < quiet:
+            now = (self.state["message"], self.state["name"], self.state["city"])
+            if now != last:
+                last, since = now, time.monotonic()
+            time.sleep(0.05)
+
     def until(self, test, seconds: float = 3.0) -> bool:
         limit = time.monotonic() + seconds
         while time.monotonic() < limit:
@@ -235,6 +244,7 @@ async def right_place(call, capture, alfa: Chat, beta: Chat) -> None:
           repr(beta.state["message"]))
 
     # Outra janela cobriu o ponto escolhido na captura.
+    alfa.calm()  # as teclas do teste anterior ainda podem estar chegando
     alfa.tell(clear=True)
     beta.tell(clear=True)
     system.focus_window(alfa.hwnd)

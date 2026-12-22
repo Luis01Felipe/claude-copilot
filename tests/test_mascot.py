@@ -1393,6 +1393,20 @@ def main() -> None:
     window._decide(False)
     pump(0.2)
     check("Negar responde ao chat", chat.resolved == [(7, False, False)], str(chat.resolved))
+    small = window.approval_area.height()
+    many = [{"do": "focus", "window": "Conversas"}, {"do": "click", "on": "Bia"},
+            {"do": "type", "into": "Mensagem", "text": "Chego às 15h. Levo os documentos que faltavam.", "enter": True}]
+    chat.permission_requested.emit(8, "run_steps", describe("mcp__piu__run_steps", {"steps": many * 4}))
+    pump(0.2)
+    bar = window.approval_area.verticalScrollBar()
+    check("uma sequência longa aparece inteira no pedido, com um passo por linha e rolagem",
+          window.approval_text.text().count("Chego às 15h") == 4 and "<br>12. " in window.approval_text.text()
+          and bar.maximum() > 0 and small < window.approval_area.height() <= window.S(230),
+          f"{small} {window.approval_area.height()} {bar.maximum()}")
+    shot("3b-aprovacao-sequencia")
+    window._decide(False)
+    pump(0.2)
+    chat.resolved.clear()
     check("pedido some depois da resposta", not window.approval.isVisible())
     chat.auto = True
     chat.permission_requested.emit(70, "process_kill", "Encerrar o processo 4")

@@ -1913,8 +1913,21 @@ class Companion(QWidget):
         approval_box.setSpacing(S(8))
         self.approval_text = QLabel("")
         self.approval_text.setWordWrap(True)
-        self.approval_text.setMaximumHeight(S(130))
-        approval_box.addWidget(self.approval_text)
+        self.approval_text.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # Uma sequência de passos pode ser longa: o pedido rola, em vez de esconder o fim de quem vai aprovar.
+        self.approval_area = QScrollArea()
+        self.approval_area.setObjectName("poplist")
+        self.approval_area.setWidgetResizable(True)
+        self.approval_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.approval_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.approval_area.viewport().setAutoFillBackground(False)
+        holder = QWidget()
+        holder.setObjectName("poplistbody")
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.approval_text)
+        self.approval_area.setWidget(holder)
+        approval_box.addWidget(self.approval_area)
         row = QHBoxLayout()
         row.setSpacing(S(6))
         row.addWidget(self._text_button("Permitir", "primary", lambda: self._decide(True), "Permite só esta ação"))
@@ -4593,12 +4606,15 @@ class Companion(QWidget):
         if self.chat.auto:  # no modo automático, só chega aqui o que não pôde seguir sozinho
             hint = (f"<br><span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>Modo automático: esta ação é "
                     "difícil de desfazer ou não pôde ser verificada.</span>") + hint
-        shown = summary if len(summary) <= 260 else summary[:259] + "…"
+        shown = html.escape(summary if len(summary) <= 1200 else summary[:1199] + "…").replace("\n", "<br>")
         self.approval_text.setText(
-            f"<span style='color:{ui.MUTED}'>{html.escape(self._speaker_name())} quer:</span><br><b>{html.escape(shown)}</b>{hint}")
-        self.approval_text.setToolTip(summary)
+            f"<span style='color:{ui.MUTED}'>{html.escape(self._speaker_name())} quer:</span><br><b>{shown}</b>{hint}")
         self._show_page(PAGE_CHAT)
         self.approval.show()
+        self.approval_text.ensurePolished()
+        width = self.view.width() - self.S(24) - self.S(10)  # as margens do cartão e a barra de rolagem
+        self.approval_area.setFixedHeight(min(self.S(230), self.approval_text.heightForWidth(width) + self.S(2)))
+        self.approval_area.verticalScrollBar().setValue(0)
 
     def _show_approval(self) -> None:
         request_id, summary = self._approvals[0]
@@ -4633,7 +4649,7 @@ class Companion(QWidget):
         if allow:
             self._happy_until = time.monotonic() + 1.5
         else:
-            self._on_tool(f"✕ Negado: {summary}")
+            self._on_tool(f"✕ Negado: {' '.join(summary.split())[:240]}")
         self.chat.resolve(request_id, allow, always)
 
     def _on_permission_closed(self, request_id: int) -> None:

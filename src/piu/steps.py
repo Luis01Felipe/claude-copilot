@@ -174,24 +174,24 @@ def parse(raw: Any) -> list[Step]:
     return found
 
 
-def describe_all(raw: Any, size: int = 700) -> str:
+def describe_all(raw: Any, size: int = 1100) -> str:
     """A sequência inteira, para o usuário aprovar sabendo o que vai acontecer."""
     steps = parse(raw)
     total = len(raw) if isinstance(raw, list) else 0
     if not steps:
         return f"Executar {total} passos" if total else "Executar uma sequência de passos"
     parts = [f"{i}. {summary(step, 160)}" for i, step in enumerate(steps, 1)]
-    text = "; ".join(parts)
+    text = "\n".join(parts)
     if len(text) > size:
         shown = []
         for part in parts:
             if sum(map(len, shown)) + len(part) > size - 40:
                 break
             shown.append(part)
-        text = "; ".join(shown) + f"; e mais {len(parts) - len(shown)} passo(s)"
+        text = "\n".join(shown) + f"\ne mais {len(parts) - len(shown)} passo(s)"
     if len(steps) < total:  # um passo que não se lê ainda é um passo: o usuário precisa saber
-        text += f" ({total - len(steps)} passo(s) que não consegui ler)"
-    return f"Em sequência: {text}"
+        text += f"\n{total - len(steps)} passo(s) que não consegui ler"
+    return f"Fazer em sequência:\n{text}"
 
 
 def harmless(raw: Any) -> bool:

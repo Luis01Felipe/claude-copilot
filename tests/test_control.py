@@ -249,7 +249,7 @@ def test_steps() -> None:
     told = steps.describe_all(raw + [{"do": "voar"}])
     check("um passo ilegível não some da aprovação", "1 passo(s) que não consegui ler" in told, told)
     told = steps.describe_all([{"do": "type", "text": "x" * 150}] * 20)
-    check("sequência longa diz quantos passos ficaram de fora", len(told) < 800 and "mais" in told, told[-60:])
+    check("sequência longa diz quantos passos ficaram de fora", len(told) < 1200 and "mais" in told, told[-60:])
 
 
 def test_permissions() -> None:

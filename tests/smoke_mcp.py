@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import base64
 import io
 import re
@@ -97,6 +98,9 @@ class TestWindow:
 
         root.after(100, poll)
         root.mainloop()
+        # O Tk só aceita ser desfeito na thread que o criou: sem isto, o programa cai ao terminar.
+        root = btn = var = entry = poll = None
+        gc.collect()
 
     async def typed(self, text: str, seconds: float = 4.0) -> bool:
         """Espera o texto chegar ao campo: numa máquina ocupada, o Tk recebe as teclas aos poucos."""
