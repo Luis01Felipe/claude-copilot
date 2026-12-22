@@ -5,4 +5,4 @@ if not exist "%~dp0.venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
-"%~dp0.venv\Scripts\python.exe" -m claude_gesture_mcp.launch %*
+"%~dp0.venv\Scripts\python.exe" -m piu.launch %*

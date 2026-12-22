@@ -104,7 +104,7 @@ def _scaled_size(w: int, h: int, max_edge: int) -> tuple[int, int]:
 
 
 def _grab(left: int, top: int, width: int, height: int) -> Image.Image:
-    if os.environ.get("CLAUDE_GESTURE_FAKE_SCREEN") == "1":  # testes numa área de trabalho oculta: sem tela
+    if os.environ.get("PIU_FAKE_SCREEN") == "1":  # testes numa área de trabalho oculta: sem tela
         return _fake_screen(left, top, width, height)
     with mss.MSS() as sct:
         shot = sct.grab({"left": left, "top": top, "width": width, "height": height})

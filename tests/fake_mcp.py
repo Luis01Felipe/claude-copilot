@@ -5,7 +5,7 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
-mcp = MCPServer("claude-gesture")
+mcp = MCPServer("piu")
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=False)

@@ -95,7 +95,7 @@ def run(args: list[str], env: dict[str, str], timeout: float) -> tuple[int, str]
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
     k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
 
-    name = f"claude-gesture-testes-{uuid.uuid4().hex[:8]}"
+    name = f"piu-testes-{uuid.uuid4().hex[:8]}"
     desktop = u32.CreateDesktopW(name, None, None, 0, GENERIC_ALL, None)
     if not desktop:
         raise OSError(ctypes.get_last_error(), "CreateDesktopW falhou")

@@ -22,7 +22,7 @@ INNER = "--na-area-oculta"
 def outside(target: Path) -> int:
     import hidden_desktop
 
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", CLAUDE_GESTURE_FAKE_SCREEN="1")
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PIU_FAKE_SCREEN="1")
     command = [sys.executable, str(Path(__file__).resolve()), str(target), INNER]
     if not hidden_desktop.available():
         print("A área de trabalho oculta não está disponível; nada foi gerado.", file=sys.stderr)
@@ -39,10 +39,10 @@ def inside(target: Path) -> int:
     import mediapipe as mp
     from PySide6.QtWidgets import QApplication
 
-    from claude_gesture_mcp import shortcuts
-    from claude_gesture_mcp.chat import describe
-    from claude_gesture_mcp.companion import Companion
-    from claude_gesture_mcp.config import Settings
+    from piu import shortcuts
+    from piu.chat import describe
+    from piu.companion import Companion
+    from piu.config import Settings
     from test_engine import FakeCamera, Script
     from test_logic import OPEN, hand
 
@@ -68,7 +68,7 @@ def inside(target: Path) -> int:
     shortcuts.pinned_folder = lambda: Path(tm.TMP) / "fixados"
     from dataclasses import replace
 
-    from claude_gesture_mcp.providers import Catalog
+    from piu.providers import Catalog
 
     claude = tm.FakeChat.CATALOGS["claude"]  # o padrão de hoje no Claude Code: Opus 5.6
     tm.FakeChat.CATALOGS["claude"] = Catalog(
@@ -99,7 +99,7 @@ def inside(target: Path) -> int:
     save("chat")
 
     window._send()
-    chat.permission_requested.emit(8, "press_keys", describe("mcp__claude-gesture__press_keys", {"keys": "ctrl+w"}))
+    chat.permission_requested.emit(8, "press_keys", describe("mcp__piu__press_keys", {"keys": "ctrl+w"}))
     save("aprovacao")
     window._decide(True)
     chat.finish("Fechei 12 abas paradas há mais de um dia. O navegador caiu para 1,3 GB.")
@@ -135,9 +135,9 @@ def lineup(path: Path, pump) -> None:
     from PySide6.QtGui import QColor, QFont, QImage, QPainter, QRegion
     from PySide6.QtWidgets import QWidget
 
-    from claude_gesture_mcp import ui
-    from claude_gesture_mcp.look import DESIGNS, Look
-    from claude_gesture_mcp.mascot import MascotWidget
+    from piu import ui
+    from piu.look import DESIGNS, Look
+    from piu.mascot import MascotWidget
 
     ratio, cell, label = 2, 170, 34
     width, height = cell * len(DESIGNS) + 40, 200 + label + 40

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Instala o Piu (pacote claude-gesture-mcp) nesta pasta.
+Instala o Piu (pacote piu) nesta pasta.
 
 .DESCRIPTION
 Cria o ambiente Python do projeto com o uv, instala as dependências nas versões do uv.lock,
@@ -87,7 +87,7 @@ if (-not $SemTestes) {
 $abrir = "com dois cliques em mascote.cmd"
 if (-not $SemAtalhos) {
     Passo "Atalhos do aplicativo"
-    & $python -m claude_gesture_mcp.shortcuts install
+    & $python -m piu.shortcuts install
     if ($LASTEXITCODE -eq 0) {
         $abrir = "pelo atalho Piu, no menu Iniciar ou na área de trabalho"
     } else {
@@ -103,13 +103,13 @@ Write-Host ""
 Write-Host "2. Para o app do Claude usar as ferramentas, adicione esta entrada em mcpServers"
 Write-Host "   (Configurações > Desenvolvedor > Editar configuração) e reinicie o app:"
 Write-Host ""
-Write-Host "    `"claude-gesture`": {"
+Write-Host "    `"piu`": {"
 Write-Host "      `"command`": `"$pythonJson`","
-Write-Host "      `"args`": [`"-m`", `"claude_gesture_mcp`"]"
+Write-Host "      `"args`": [`"-m`", `"piu`"]"
 Write-Host "    }"
 Write-Host ""
 Write-Host "   No Claude Code (terminal), em vez disso:"
-Write-Host "    claude mcp add --transport stdio --scope user claude-gesture -- `"$python`" -m claude_gesture_mcp"
+Write-Host "    claude mcp add --transport stdio --scope user piu -- `"$python`" -m piu"
 Write-Host ""
 Write-Host "Atualizações: o mascote confere as versões novas ao abrir e se atualiza sozinho"
 Write-Host "(Ajustes > Atualizar sozinho). Sem o mascote, rode atualizar.cmd nesta pasta."

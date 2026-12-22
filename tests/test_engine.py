@@ -21,10 +21,10 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import gesture_logic, gestures, win32_input  # noqa: E402
-from claude_gesture_mcp.config import Settings  # noqa: E402
-from claude_gesture_mcp.gestures import GestureEngine  # noqa: E402
-from claude_gesture_mcp.safety import ControlState  # noqa: E402
+from piu import gesture_logic, gestures, win32_input  # noqa: E402
+from piu.config import Settings  # noqa: E402
+from piu.gestures import GestureEngine  # noqa: E402
+from piu.safety import ControlState  # noqa: E402
 from test_logic import FIST, OPEN, frame_hands, hand  # noqa: E402
 
 results: list[tuple[str, bool, str]] = []
@@ -81,7 +81,7 @@ def main() -> None:
     mp.tasks.vision.HandLandmarker.create_from_options = staticmethod(lambda _opts: script)
 
     settings = Settings(gesture_show_preview=False)
-    state = ControlState(priority_seconds=1.0, log_dir=tempfile.mkdtemp(prefix="cgm-test-"))
+    state = ControlState(priority_seconds=1.0, log_dir=tempfile.mkdtemp(prefix="piu-test-"))
     camera = FakeCamera()
     engine = GestureEngine(settings, camera, state)
     previews: list = []

@@ -59,7 +59,7 @@ enviar mensagens, compras, encerrar processos).
 - O Windows não aceita entrada simulada em janelas de administrador, no UAC nem na tela de bloqueio.
 """
 
-mcp = MCPServer("claude-gesture", title="Claude Gesture (controle do PC)", instructions=INSTRUCTIONS, version=__version__)
+mcp = MCPServer("piu", title="Piu (controle do PC)", instructions=INSTRUCTIONS, version=__version__)
 
 
 class Runtime:
@@ -170,7 +170,7 @@ def _mascot_monitor() -> Optional[int]:
 def _capture(monitor: Optional[int], fmt: str = "jpeg", max_size: Optional[int] = None, show_cursor: bool = True):
     r = rt()
     home = None
-    if monitor is None and os.environ.get("CLAUDE_GESTURE_CHAT") == "mascot":
+    if monitor is None and os.environ.get("PIU_CHAT") == "mascot":
         # No chat do mascote, "a tela" é a tela em que ele está, que pode não ser a primária.
         home = monitor = _mascot_monitor()
     edge = max(320, min(int(max_size), 3840)) if max_size else r.max_edge
@@ -990,7 +990,7 @@ def _on_pause_hotkey() -> None:
     if paused:
         r.speaker.stop()
     beep("stop" if paused else "ok")
-    print(f"[claude-gesture] controle do Claude {'PAUSADO' if paused else 'liberado'}", file=sys.stderr)
+    print(f"[piu] controle do Claude {'PAUSADO' if paused else 'liberado'}", file=sys.stderr)
 
 
 def _on_gesture_hotkey() -> None:
@@ -999,7 +999,7 @@ def _on_gesture_hotkey() -> None:
         on = r.engine.toggle()
     except GestureError as exc:
         beep("warn")
-        print(f"[claude-gesture] gestos: {exc}", file=sys.stderr)
+        print(f"[piu] gestos: {exc}", file=sys.stderr)
         return
     beep("ok" if on else "warn")
 
@@ -1029,14 +1029,14 @@ def start_runtime(autostart_gestures: Optional[bool] = None) -> Runtime:
         r.state.clear_stale_pause()  # esta instância é a dona do atalho: zera pausa de execução anterior
     atexit.register(_shutdown)
     if r.hotkeys.failed:
-        print(f"[claude-gesture] atalhos não registrados: {', '.join(r.hotkeys.failed)}", file=sys.stderr)
+        print(f"[piu] atalhos não registrados: {', '.join(r.hotkeys.failed)}", file=sys.stderr)
     if r.settings.gesture_autostart if autostart_gestures is None else autostart_gestures:
 
         def _auto() -> None:
             try:
                 r.engine.start()
             except GestureError as exc:
-                print(f"[claude-gesture] gestos não iniciaram: {exc}", file=sys.stderr)
+                print(f"[piu] gestos não iniciaram: {exc}", file=sys.stderr)
 
         threading.Thread(target=_auto, name="gesture-autostart", daemon=True).start()
     return r
@@ -1044,7 +1044,7 @@ def start_runtime(autostart_gestures: Optional[bool] = None) -> Runtime:
 
 def main() -> None:
     if sys.platform != "win32":
-        print("claude-gesture-mcp só funciona no Windows.", file=sys.stderr)
+        print("piu só funciona no Windows.", file=sys.stderr)
         sys.exit(1)
     start_runtime()
     mcp.run()

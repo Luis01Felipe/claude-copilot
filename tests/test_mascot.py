@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-TMP = tempfile.mkdtemp(prefix="cgm-mascot-")
-os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # o teste não toca no config.json real
-with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as _fh:
+TMP = tempfile.mkdtemp(prefix="piu-mascot-")
+os.environ["PIU_CONFIG"] = os.path.join(TMP, "config.json")  # o teste não toca no config.json real
+with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as _fh:
     json.dump({"log_dir": TMP}, _fh)
 
 import mediapipe as mp  # noqa: E402
@@ -32,13 +32,13 @@ from PySide6.QtGui import QColor, QEnterEvent, QImage, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
-from claude_gesture_mcp import companion as companion_module  # noqa: E402
-from claude_gesture_mcp import ipc, mcpservers, shortcuts, stt, ui  # noqa: E402
-from claude_gesture_mcp.chat import describe  # noqa: E402
-from claude_gesture_mcp.companion import ClaudeText, ClickFrame, Companion  # noqa: E402
-from claude_gesture_mcp.config import Settings  # noqa: E402
-from claude_gesture_mcp.gesture_logic import analyze_hand  # noqa: E402
-from claude_gesture_mcp.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
+from piu import companion as companion_module  # noqa: E402
+from piu import ipc, mcpservers, shortcuts, stt, ui  # noqa: E402
+from piu.chat import describe  # noqa: E402
+from piu.companion import ReplyText, ClickFrame, Companion  # noqa: E402
+from piu.config import Settings  # noqa: E402
+from piu.gesture_logic import analyze_hand  # noqa: E402
+from piu.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 from test_engine import FakeCamera, Script  # noqa: E402
 from test_logic import FIST, OPEN, POINTING, VICTORY, frame_hands, hand, thumbs  # noqa: E402
@@ -588,7 +588,7 @@ def main() -> None:
     check("os ajustes do chat têm skills e MCPs da conta",
           "Usar skills" in menu.labels() and "MCPs da conta do Claude" in menu.labels())
     menu.trigger("Usar skills")
-    with open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8") as fh:
+    with open(os.environ["PIU_CONFIG"], encoding="utf-8") as fh:
         check("desligar as skills grava a escolha e reabre a conexão",
               settings.chat_skills is False and chat.reloaded == 1 and json.load(fh).get("chat_skills") is False)
     menu.trigger("Usar skills")
@@ -677,16 +677,16 @@ def main() -> None:
           and companion_module._monitor_at(5000, 10, pair) is None)
     check("o servidor pergunta ao mascote em que tela ele está",
           ipc.call(TMP, "ui", "where") == where, str(ipc.call(TMP, "ui", "where")))
-    from claude_gesture_mcp import server as server_module
+    from piu import server as server_module
 
     check("o servidor sabe o monitor do mascote", server_module._mascot_monitor() == where.get("monitor"))
     check("`screen_info` marca o monitor em que o mascote está",
           server_module.screen_info().count("[o mascote está aqui]") == 1, server_module.screen_info())
-    os.environ["CLAUDE_GESTURE_CHAT"] = "mascot"
+    os.environ["PIU_CHAT"] = "mascot"
     try:
         said = server_module._capture(None)[0].text
     finally:
-        del os.environ["CLAUDE_GESTURE_CHAT"]
+        del os.environ["PIU_CHAT"]
     check("no chat do mascote, a captura sem monitor é a da tela em que ele está",
           said.startswith(f"Monitor {where.get('monitor')} (onde o mascote está)"), said)
     plain = server_module._capture(None)[0].text
@@ -698,7 +698,7 @@ def main() -> None:
     check("mascote pensa enquanto o Claude responde", window.mascot.mood == "thinking", window.mascot.mood)
     window._send_or_stop()
     check("Parar interrompe", chat.interrupted == 1)
-    chat.tool_used.emit(describe("mcp__claude-gesture__screenshot", {}))
+    chat.tool_used.emit(describe("mcp__piu__screenshot", {}))
     chat.tool_used.emit(describe("PowerShell", {"command": "Get-Date"}))
     pump(0.1)
     check("ações seguidas ficam num grupo só, recolhido",
@@ -745,8 +745,8 @@ def main() -> None:
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QGuiApplication
 
-    from claude_gesture_mcp import richtext
-    from claude_gesture_mcp.config import load_settings
+    from piu import richtext
+    from piu.config import load_settings
 
     chat.send("explique")
     chat.finish("## Passos\n\n1. Instale:\n\n```powershell\nuv sync\n```\n\n| Nome | Valor |\n|---|---|\n| a | 1 |\n\n"
@@ -823,9 +823,9 @@ def main() -> None:
     check("nome vazio volta ao padrão", window.mascot_name() == "Piu" and window.settings.mascot_name == "")
 
     # ------------------------------------------------------------- aparência
-    from claude_gesture_mcp import errors, mascot as mascot_module
-    from claude_gesture_mcp.appearance import LookPicker
-    from claude_gesture_mcp.look import DESIGNS, Look
+    from piu import errors, mascot as mascot_module
+    from piu.appearance import LookPicker
+    from piu.look import DESIGNS, Look
 
     def pixel_of(widget, x: float, y: float) -> QColor:
         """A cor do mascote num ponto do desenho (coordenadas sem escala)."""
@@ -987,7 +987,7 @@ def main() -> None:
     from PySide6.QtCore import QRect
     from PySide6.QtGui import QGuiApplication
 
-    from claude_gesture_mcp.annotate import AnnotationOverlay
+    from piu.annotate import AnnotationOverlay
 
     results_seen: list = []
     overlay = AnnotationOverlay(QGuiApplication.primaryScreen())
@@ -1277,7 +1277,7 @@ def main() -> None:
           f"{window.frameGeometry().bottomRight()} != {anchor}")
     check("conversa e rascunho continuam depois de mudar o tamanho",
           "Olá!" in window.transcript_text() and window.input.toPlainText() == "rascunho" and window._empty is None)
-    with open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8") as fh:
+    with open(os.environ["PIU_CONFIG"], encoding="utf-8") as fh:
         check("tamanho fica gravado na configuração", json.load(fh).get("mascot_scale") == 1.3)
     shot("9-grande")
     window.set_scale(1.0)
@@ -1286,7 +1286,7 @@ def main() -> None:
     width, height = window.panel.width(), window.panel.height()
     spot = window.mascot.mapToGlobal(window.mascot.rect().bottomRight())
     corner = window.panel.mapToGlobal(window.panel.rect().bottomRight())
-    view, answers = window.view, window.view.findChildren(ClaudeText)
+    view, answers = window.view, window.view.findChildren(ReplyText)
     window._on_grip(-5, -5)
     pump(0.05)
     frozen, seen, steady, fitted = window.geometry(), set(), True, set()
@@ -1383,7 +1383,7 @@ def main() -> None:
     pump(0.3)
 
     # ------------------------------------------------------------ aprovações
-    chat.permission_requested.emit(7, "type_text", describe("mcp__claude-gesture__type_text", {"text": "olá"}))
+    chat.permission_requested.emit(7, "type_text", describe("mcp__piu__type_text", {"text": "olá"}))
     pump(0.2)
     check("pedido de aprovação aparece", window.approval.isVisible() and "Digitar" in window.approval_text.text())
     check("mascote pergunta", window.mascot.mood == "asking", window.mascot.mood)
@@ -2001,7 +2001,7 @@ def main() -> None:
     choose("pointing")
     check("escolher de novo desfaz", window.voice_on is voice)
     # ---- câmera dos gestos escolhida pelos dedos
-    from claude_gesture_mcp.config import load_settings as saved_settings
+    from piu.config import load_settings as saved_settings
 
     companion_module.list_cameras = lambda: ["Câmera da mesa", "Câmera do notebook"]
     window._cameras = None
@@ -2372,7 +2372,7 @@ def main() -> None:
     answer["error"] = ""
 
     window._set_auto_update(False)
-    with open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8") as fh:
+    with open(os.environ["PIU_CONFIG"], encoding="utf-8") as fh:
         stored = json.load(fh)
     check("desligar a atualização automática grava o ajuste e para a conferência de rotina",
           stored.get("auto_update") is False and not window._update_timer.isActive())
@@ -2424,7 +2424,7 @@ def main() -> None:
     check("passar a mão de volta devolve o mascote ao lugar", window._anchor == home, f"{window._anchor} x {home}")
 
     # ----------------------------------------------------- canal com o servidor
-    import claude_gesture_mcp.server as server
+    import piu.server as server
 
     done: dict = {}
 
@@ -2465,8 +2465,8 @@ def main() -> None:
     check("câmera some do painel com os gestos desligados", window.camera_view.isHidden())
 
     # ------------------------------------------------------- modo conversa
-    from claude_gesture_mcp import talk
-    from claude_gesture_mcp.config import load_settings
+    from piu import talk
+    from piu.config import load_settings
 
     class FakeSpeaker:
         """A voz de mentira: anota o que seria dito, as pausas e as paradas."""

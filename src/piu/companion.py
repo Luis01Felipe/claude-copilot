@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
-from . import mcpservers  # noqa: E402
+from . import mcpservers, registration  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera, list_cameras  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -65,7 +65,7 @@ from . import look as looks  # noqa: E402
 from .appearance import LookPicker  # noqa: E402
 from .mascot import MascotWidget, face_pixmap, icon_pixmap, set_look  # noqa: E402
 from .mcppage import LOCAL_PROVIDERS, McpPage  # noqa: E402
-from .richtext import ClaudeText  # noqa: E402
+from .richtext import ReplyText  # noqa: E402
 from .providers.base import LOGIN_NEEDED, STEP_LIMIT, mascot_context  # noqa: E402
 from .safety import ControlState, HotkeyListener, beep  # noqa: E402
 from .speech import Speaker, SpeechError  # noqa: E402
@@ -1585,8 +1585,8 @@ class ChatView(QScrollArea):
             box.addWidget(label)
             self._add(bubble, "right", fit_bubble)
 
-    def add_claude(self, text: str) -> ClaudeText:
-        widget = ClaudeText(text, self.content_width, round(13 * self.k))
+    def add_claude(self, text: str) -> ReplyText:
+        widget = ReplyText(text, self.content_width, round(13 * self.k))
         self._add(widget, refit=widget.set_width)
         return widget
 
@@ -1672,7 +1672,7 @@ class Companion(QWidget):
         # perguntas, qual está na tela, as respostas já dadas e as opções marcadas (múltipla escolha).
         self._questions: list[dict] = []
         self._attachments: list[dict] = []
-        self._stream: ClaudeText | None = None
+        self._stream: ReplyText | None = None
         self._stream_msg: dict | None = None
         self._stream_dirty = False
         self._tools: ToolGroup | None = None
@@ -5125,11 +5125,25 @@ class Companion(QWidget):
         QTimer.singleShot(1500, self.chat.warm_up)
         # Atalhos criados por versões antigas abriam um terminal junto: são refeitos sem ninguém pedir.
         threading.Thread(target=shortcuts.repair, name="shortcut-repair", daemon=True).start()
+        self._fix_registration()
         self.sync_shortcut_icon()  # a primeira abertura de uma versão nova também troca o ícone antigo
         self._report_update()
         if s.auto_update:  # confere depois de tudo carregado, para não atrasar a abertura
             QTimer.singleShot(6000, lambda: self.check_update("startup"))
             self._update_timer.start()
+
+    def _fix_registration(self) -> None:
+        """O registro do servidor MCP feito por uma versão com outro nome de pacote deixa de abrir: é corrigido
+        aqui, e o painel avisa em quais programas, que precisam ser reabertos para usar o registro novo."""
+        try:
+            done = registration.migrate()
+        except Exception as exc:  # noqa: BLE001 - um arquivo de outro programa não impede o mascote de abrir
+            print(f"[piu] não corrigi o registro do servidor MCP: {exc}", file=sys.stderr)
+            return
+        places = sorted({label for label, _old, _new in done})
+        if places:
+            self._note(f"Atualizei o registro do servidor MCP do Piu em: {', '.join(places)}. "
+                       "Feche e abra esses programas para eles voltarem a usar as ferramentas do Piu.")
 
     def quit(self) -> None:
         if self._quitting:

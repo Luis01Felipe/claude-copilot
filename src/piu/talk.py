@@ -4,7 +4,7 @@ Tudo aqui é lógica pura, sem áudio nem interface: cortar a resposta em frases
 antes de o texto acabar, perceber que o usuário falou por cima da voz do mascote, decidir quais
 falas vão para o modelo rápido e medir quanto cada etapa demora.
 
-``python -m claude_gesture_mcp.talk`` mostra a média dos tempos medidos nas últimas falas.
+``python -m piu.talk`` mostra a média dos tempos medidos nas últimas falas.
 """
 
 from __future__ import annotations

@@ -8,7 +8,7 @@ do mesmo jeito que o lançador oficial do venv faz.
 Usa só a biblioteca padrão e não importa o pacote, para poder rodar pelo Python base:
 
     <base>\\pythonw.exe caminho\\launch.py [--minimized]     (atalhos do Windows)
-    python -m claude_gesture_mcp.launch [--minimized]       (mascote.cmd)
+    python -m piu.launch [--minimized]       (mascote.cmd)
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-MODULE = "claude_gesture_mcp.companion"
-RELAUNCHED = "CLAUDE_GESTURE_WINDOWLESS"  # marca o processo que já foi reaberto sem console
+MODULE = "piu.companion"
+RELAUNCHED = "PIU_WINDOWLESS"  # marca o processo que já foi reaberto sem console
 
 
 def venv_dir() -> Path | None:

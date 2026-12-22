@@ -6,6 +6,6 @@ if not exist "%~dp0.venv\Scripts\python.exe" (
   exit /b 1
 )
 set PYTHONUTF8=1
-"%~dp0.venv\Scripts\python.exe" -m claude_gesture_mcp.updater %*
+"%~dp0.venv\Scripts\python.exe" -m piu.updater %*
 echo.
 pause

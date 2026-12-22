@@ -1,4 +1,4 @@
-"""Gestos sem o mascote nem o Claude: ``python -m claude_gesture_mcp.standalone``.
+"""Gestos sem o mascote nem o Claude: ``python -m piu.standalone``.
 
 Serve para testar o reconhecimento: mostra a pose, a moldura e o passar a mão. Ctrl+C encerra.
 """

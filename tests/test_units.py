@@ -21,17 +21,17 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-TMP = tempfile.mkdtemp(prefix="cgm-units-")
-os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
+TMP = tempfile.mkdtemp(prefix="piu-units-")
+os.environ["PIU_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
 
 import numpy as np  # noqa: E402
 
-from claude_gesture_mcp import __version__, attachments, history, ipc, mcpservers, talk, ui, updater  # noqa: E402
-from claude_gesture_mcp.chat import describe  # noqa: E402
-from claude_gesture_mcp.chats import ChatStore, day_group, when  # noqa: E402
-from claude_gesture_mcp.config import Settings, load_settings, save_settings  # noqa: E402
-from claude_gesture_mcp.providers import base  # noqa: E402
-from claude_gesture_mcp.stt import BLOCK, RATE, VAD_STEP, Endpointer, Listener  # noqa: E402
+from piu import __version__, attachments, history, ipc, mcpservers, talk, ui, updater  # noqa: E402
+from piu.chat import describe  # noqa: E402
+from piu.chats import ChatStore, day_group, when  # noqa: E402
+from piu.config import Settings, load_settings, save_settings  # noqa: E402
+from piu.providers import base  # noqa: E402
+from piu.stt import BLOCK, RATE, VAD_STEP, Endpointer, Listener  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 
@@ -269,7 +269,7 @@ def test_listener() -> None:
 
 
 def test_shortcuts() -> None:
-    from claude_gesture_mcp import shortcuts
+    from piu import shortcuts
 
     check("ícone do aplicativo acompanha o pacote", shortcuts.ICON.is_file() and shortcuts.ICON.stat().st_size > 2000)
     check("o Windows informa as pastas do menu Iniciar, da área de trabalho e de inicialização",
@@ -281,12 +281,12 @@ def test_shortcuts() -> None:
     check("atalho do menu abre o mascote sem console, na pasta do projeto e com o ícone",
           path.name == "Piu.lnk" and shortcuts.exists("menu", menu)
           and info["target"].lower().endswith("pythonw.exe")
-          and info["args"] in (f'"{shortcuts.LAUNCHER}"', "-m claude_gesture_mcp.companion")
+          and info["args"] in (f'"{shortcuts.LAUNCHER}"', "-m piu.companion")
           and os.path.samefile(info["folder"], shortcuts.PROJECT_ROOT) and "gesto.ico" in info["icon"], str(info))
     startup = os.path.join(TMP, "atalhos", "inicializar")
     info = shortcuts.read(shortcuts.create("startup", startup))
     check("atalho de abrir com o Windows abre o mascote minimizado",
-          info["args"] in (f'"{shortcuts.LAUNCHER}" --minimized', "-m claude_gesture_mcp.companion --minimized"),
+          info["args"] in (f'"{shortcuts.LAUNCHER}" --minimized', "-m piu.companion --minimized"),
           info["args"])
     shortcuts.create("startup", startup)
     check("criar de novo só refaz o atalho", os.listdir(startup) == ["Piu.lnk"], str(os.listdir(startup)))
@@ -296,7 +296,7 @@ def test_shortcuts() -> None:
 
 
 def test_config() -> None:
-    path = os.environ["CLAUDE_GESTURE_CONFIG"]
+    path = os.environ["PIU_CONFIG"]
     if os.path.exists(path):
         os.remove(path)
     defaults = Settings()
@@ -337,11 +337,11 @@ def test_config() -> None:
 
 def test_describe() -> None:
     check("comando do terminal", describe("PowerShell", {"command": "Get-Process"}) == "Executar no PowerShell: Get-Process")
-    check("captura de tela", describe("mcp__claude-gesture__screenshot", {}) == "Ver a tela")
+    check("captura de tela", describe("mcp__piu__screenshot", {}) == "Ver a tela")
     check("leitura de arquivo", describe("Read", {"file_path": "C:\\notas.txt"}).startswith("Ler "))
     check("gravação de arquivo",
           describe("Write", {"file_path": "C:\\notas.txt", "content": "x"}) == "Gravar o arquivo C:\\notas.txt")
-    text = describe("mcp__claude-gesture__type_text", {"text": "olá"})
+    text = describe("mcp__piu__type_text", {"text": "olá"})
     check("texto digitado aparece no pedido de aprovação", "Digitar" in text and "olá" in text, text)
     check("ferramenta desconhecida ainda tem descrição", bool(describe("ferramenta_nova", {"a": 1})))
     unknown = describe("ferramenta_nova", {"cidade": "Porto Alegre", "extra": {"a": 1}})
@@ -350,7 +350,7 @@ def test_describe() -> None:
 
 
 def test_richtext() -> None:
-    from claude_gesture_mcp import richtext
+    from piu import richtext
 
     pieces = richtext.split("Olá\n\n```python\nx = 1\n```\n\n> citação\n\n---\n\nFim")
     check("o texto é cortado em texto, código, citação, linha e texto",
@@ -379,7 +379,7 @@ def test_richtext() -> None:
 
 
 def test_errors() -> None:
-    from claude_gesture_mcp import errors
+    from piu import errors
 
     def kind(raw: str) -> str:
         return errors.explain(raw, "o Claude").kind
@@ -442,8 +442,8 @@ def test_look() -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    from claude_gesture_mcp import look, mascot
-    from claude_gesture_mcp.look import Look
+    from piu import look, mascot
+    from piu.look import Look
 
     check("a aparência padrão é o azul de olhos redondos, sem acessório",
           Look() == Look("azul", "redondos", "") and Look.of("", "", "") == Look())
@@ -689,7 +689,7 @@ def test_binary_choice() -> None:
 
 
 def test_camera_switch() -> None:
-    from claude_gesture_mcp import camera as camera_module
+    from piu import camera as camera_module
 
     cam = camera_module.Camera(0)
     cam.switch(2)
@@ -722,9 +722,9 @@ def test_camera_switch() -> None:
 def test_memory() -> None:
     from datetime import datetime
 
-    from claude_gesture_mcp import memory
+    from piu import memory
 
-    folder = tempfile.mkdtemp(prefix="cgm-memoria-")
+    folder = tempfile.mkdtemp(prefix="piu-memoria-")
     day = datetime(2026, 12, 18)
     check("memória vazia no começo", memory.facts(folder) == [] and memory.context(folder) == "")
     check("guardar um fato", memory.save(folder, "O servidor Atena só responde com a VPN ligada.", day) == "Guardado.")
@@ -772,29 +772,29 @@ def test_browser_and_prompt() -> None:
           describe("mcp__claude-in-chrome__navigate", {"url": "https://example.com"}) == "Navegador: abrir https://example.com"
           and describe("mcp__claude-in-chrome__computer", {"action": "left_click"}) == "Navegador: clicar"
           and describe("mcp__claude-in-chrome__get_page_text", {}) == "Navegador: ler o texto da página")
-    check("trazer janela mostra o nome dela", describe("mcp__claude-gesture__window_focus", {"window": "Bloco de Notas"})
+    check("trazer janela mostra o nome dela", describe("mcp__piu__window_focus", {"window": "Bloco de Notas"})
           == "Trazer a janela “Bloco de Notas” para a frente")
-    check("memória tem rótulo", describe("mcp__claude-gesture__memory_save", {"fact": "usa Vivaldi"})
+    check("memória tem rótulo", describe("mcp__piu__memory_save", {"fact": "usa Vivaldi"})
           == "Guardar na memória: usa Vivaldi")
-    from claude_gesture_mcp.config import load_settings
+    from piu.config import load_settings
 
-    saved = os.environ.get("CLAUDE_GESTURE_CONFIG")
-    folder = tempfile.mkdtemp(prefix="cgm-config-")
-    os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(folder, "config.json")
+    saved = os.environ.get("PIU_CONFIG")
+    folder = tempfile.mkdtemp(prefix="piu-config-")
+    os.environ["PIU_CONFIG"] = os.path.join(folder, "config.json")
     try:
-        with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as fh:
+        with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as fh:
             fh.write('{"mascot_position": [960, 516], "mascot_panel_open": false}')
         loaded = load_settings()
         check("o lugar salvo volta como lista de números", loaded.mascot_position == [960, 516]
               and loaded.mascot_panel_open is False, repr(loaded.mascot_position))
-        with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as fh:
+        with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as fh:
             fh.write('{"mascot_position": "canto"}')
         check("um lugar inválido é ignorado", load_settings().mascot_position == [])
     finally:
         if saved is None:
-            os.environ.pop("CLAUDE_GESTURE_CONFIG", None)
+            os.environ.pop("PIU_CONFIG", None)
         else:
-            os.environ["CLAUDE_GESTURE_CONFIG"] = saved
+            os.environ["PIU_CONFIG"] = saved
     defaults = Settings()
     check("navegador ligado por padrão e o lugar do mascote vazio",
           defaults.chat_browser and defaults.mascot_position == [] and defaults.mascot_panel_open
@@ -818,13 +818,13 @@ def test_hidden_desktop() -> None:
     code, output = hidden_desktop.run(
         [sys.executable, "-c", WHICH_DESKTOP], dict(os.environ), 30)
     check("um programa roda na área de trabalho oculta e devolve a saída",
-          code == 0 and "claude-gesture-testes" in output, output)
+          code == 0 and "piu-testes" in output, output)
     code, _output = hidden_desktop.run([sys.executable, "-c", "import time; time.sleep(30)"], dict(os.environ), 1)
     check("tempo esgotado encerra o programa", code == -1)
 
 
 def test_attachments() -> None:
-    folder = tempfile.mkdtemp(prefix="cgm-anexos-")
+    folder = tempfile.mkdtemp(prefix="piu-anexos-")
     check("tamanhos no formato brasileiro",
           [attachments.size_text(n) for n in (820, 4009, 12 * 1024, 1_258_291, 48 * 1024 ** 2, 3 * 1024 ** 3)]
           == ["820 bytes", "4 KB", "12 KB", "1,2 MB", "48 MB", "3,0 GB"],
@@ -935,7 +935,7 @@ def test_auto_and_context() -> None:
     check("comandos e skills vão sem o bloco, para o agente reconhecê-los",
           base.with_context("/compact", alone) == "/compact" and base.with_context("oi", "") == "oi")
     check("o servidor do chat do mascote sabe que atende o mascote",
-          base.gesture_server()["env"].get("CLAUDE_GESTURE_CHAT") == "mascot")
+          base.gesture_server()["env"].get("PIU_CHAT") == "mascot")
     check("o modo automático vem desligado e é uma chave do config.json", Settings().chat_auto is False)
     check("a atualização automática vem ligada e é uma chave do config.json", Settings().auto_update is True)
     check("o limite de passos por mensagem é uma chave do config.json e dá para uma tarefa longa",
@@ -1123,8 +1123,12 @@ def test_updater() -> None:
           and updater.same_repo("git@github.com:luis01felipe/piu", updater.REPO)
           and not updater.same_repo("https://github.com/outro/piu.git", updater.REPO)
           and not updater.same_repo("https://exemplo.com/x/Luis01Felipe/piu", updater.REPO))
-    check("o nome antigo do repositório continua valendo para as cópias clonadas com ele",
-          "Luis01Felipe/claude-copilot" in updater.OLD_REPOS)
+    check("o dono e o nome saem do endereço do GitHub, por https ou ssh",
+          updater.github_slug("https://github.com/Dono/nome-velho.git") == "Dono/nome-velho"
+          and updater.github_slug("git@github.com:Dono/nome") == "Dono/nome"
+          and updater.github_slug("https://exemplo.com/Dono/nome") == ""
+          and updater.github_slug("https://github.com/Dono/nome/../x") == "")
+    check("o código não guarda nomes antigos do repositório", not hasattr(updater, "OLD_REPOS"))
 
     # ---- o GitHub, simulado
     answers: dict = {"code": 200, "body": {}}
@@ -1174,6 +1178,15 @@ def test_updater() -> None:
         failed = str(exc)
     check("sem internet, a conferência avisa em vez de quebrar", "GitHub" in failed, failed)
     answers["code"] = 200
+    repo_api = f"http://127.0.0.1:{httpd.server_address[1]}/repos/{{repo}}"
+    answers["body"] = {"full_name": "Luis01Felipe/piu"}
+    check("o GitHub diz o nome atual de um repositório renomeado",
+          updater.canonical_repo("Luis01Felipe/nome-de-antes", api=repo_api) == "Luis01Felipe/piu")
+    answers["code"] = 404
+    check("repositório que não existe não tem nome atual", updater.canonical_repo("x/y", api=repo_api) == "")
+    answers["code"] = 200
+    check("sem internet, o nome atual fica vazio em vez de quebrar",
+          updater.canonical_repo("x/y", api="http://127.0.0.1:9/{repo}", timeout=2) == "")
 
     logs = os.path.join(TMP, "update-logs")
     check("o estado começa vazio e guarda o que é gravado",
@@ -1182,8 +1195,8 @@ def test_updater() -> None:
 
     # ---- instalação por zip (pasta baixada sem o git)
     def project(folder: Path, version: str, extra: str = "") -> None:
-        (folder / "src" / "claude_gesture_mcp").mkdir(parents=True, exist_ok=True)
-        (folder / "src" / "claude_gesture_mcp" / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+        (folder / "src" / "piu").mkdir(parents=True, exist_ok=True)
+        (folder / "src" / "piu" / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
         (folder / "pyproject.toml").write_text(
             f'[project]\nname = "demo"\nversion = "{version}"\nrequires-python = ">=3.10"\n{extra}', encoding="utf-8")
 
@@ -1191,8 +1204,8 @@ def test_updater() -> None:
         os.makedirs(logs, exist_ok=True)
         with zipfile.ZipFile(updater.zip_path(logs, tag), "w") as archive:
             archive.writestr("dono-repo-abc123/pyproject.toml", f'[project]\nname = "demo"\nversion = "{version}"\n')
-            archive.writestr("dono-repo-abc123/src/claude_gesture_mcp/__init__.py", f'__version__ = "{version}"\n')
-            archive.writestr("dono-repo-abc123/src/claude_gesture_mcp/novo.py", "NOVO = True\n")
+            archive.writestr("dono-repo-abc123/src/piu/__init__.py", f'__version__ = "{version}"\n')
+            archive.writestr("dono-repo-abc123/src/piu/novo.py", "NOVO = True\n")
             if evil:
                 archive.writestr("dono-repo-abc123/../../fora.txt", "não devia sair da pasta")
 
@@ -1213,7 +1226,7 @@ def test_updater() -> None:
     ok, detail = updater.apply("v1.2.0", "zip", plain, logs, sync=sync_ok)
     result = updater.read_state(logs).get("result") or {}
     check("a pasta sem git é atualizada pelo zip da release",
-          ok and updater.installed_version(plain) == "1.2.0" and (plain / "src" / "claude_gesture_mcp" / "novo.py").is_file(),
+          ok and updater.installed_version(plain) == "1.2.0" and (plain / "src" / "piu" / "novo.py").is_file(),
           detail)
     check("o config.json do usuário não é tocado",
           (plain / "config.json").read_text(encoding="utf-8") == '{"meu": "ajuste"}')
@@ -1287,6 +1300,16 @@ def test_updater() -> None:
         check("pasta clonada e sem mudanças pode ser atualizada pelo git", kind == ("git", ""), str(kind))
         kind = updater.install_kind(clean)
         check("pasta clonada de outro lugar não é atualizada", kind[0] == "git" and "não foi clonada" in kind[1], str(kind))
+        git(clean, "remote", "set-url", "origin", "https://github.com/Luis01Felipe/nome-de-antes.git")
+        asked = []
+        kind = updater.install_kind(clean, resolve=lambda slug: asked.append(slug) or "Outro/projeto")
+        check("endereço do GitHub que leva a outro repositório não é atualizado",
+              "não foi clonada" in kind[1] and asked == ["Luis01Felipe/nome-de-antes"], f"{kind} {asked}")
+        kind = updater.install_kind(clean, resolve=lambda slug: updater.REPO if slug == "Luis01Felipe/nome-de-antes" else "")
+        _code, url = updater._git(clean, "remote", "get-url", "origin")
+        check("pasta clonada quando o repositório tinha outro nome é reconhecida e o origin passa ao nome atual",
+              kind == ("git", "") and updater.same_repo(url, updater.REPO), f"{kind} {url}")
+        git(clean, "remote", "set-url", "origin", str(origin))
         blocked = updater.prepare(new, "git", clean, logs, repo="")
         check("preparar baixa a release sem mexer nos arquivos em uso",
               blocked == "" and updater.installed_version(clean) == "1.0.0", blocked)
@@ -1356,7 +1379,7 @@ def test_updater() -> None:
         git(origin, "commit", "--quiet", "-m", "1.2.0")
         git(origin, "tag", "v1.2.0")
         updater.prepare(updater.Release("v1.2.0", "1.2.0"), "git", target, logs, repo="")
-        script = str(ROOT / "src" / "claude_gesture_mcp" / "updater.py")
+        script = str(ROOT / "src" / "piu" / "updater.py")
         run_logs = os.path.join(TMP, "processo-logs")
         done = subprocess.run([sys.executable, "-I", script, "apply", "--tag", "v1.2.0", "--kind", "git", "--root",
                                str(target), "--logs", run_logs, "--wait", str(quick.pid)],
@@ -1418,7 +1441,7 @@ def test_ipc() -> None:
     old = os.path.join(TMP, "antigo")
     child = subprocess.Popen([sys.executable, "-c", (
         "import json, sys, threading, time\n"
-        "from claude_gesture_mcp import ipc\n"
+        "from piu import ipc\n"
         "done = threading.Event()\n"
         "def handler(target, method, args, kwargs):\n"
         "    if method == 'quit':\n"
@@ -1629,7 +1652,7 @@ def test_talk() -> None:
     loaded = load_settings()
     check("os ajustes do modo conversa são gravados e lidos", loaded.talk_mode is True
           and loaded.talk_silence_seconds == 0.5)
-    os.remove(os.environ["CLAUDE_GESTURE_CONFIG"])
+    os.remove(os.environ["PIU_CONFIG"])
 
 
 class _Stream:
@@ -1658,7 +1681,7 @@ def test_recorder_talk() -> None:
     import threading
     import types
 
-    from claude_gesture_mcp import stt
+    from piu import stt
 
     settings = Settings(log_dir=TMP)
     listener = Listener(settings, None, silence=0.3, start_timeout=1.0)
@@ -1871,7 +1894,7 @@ def test_recorder_talk() -> None:
 
 
 def test_speaker_pause() -> None:
-    from claude_gesture_mcp.speech import Speaker, SpeechError
+    from piu.speech import Speaker, SpeechError
 
     def wait(condition, timeout: float) -> bool:
         end = time.monotonic() + timeout
@@ -1953,7 +1976,7 @@ def test_mcp_servers() -> None:
           and "linha 1" in error('{"a": {"command": "x" "args": []}}'), error('{"a": {"command": "x" "args": []}}'))
     check("sem command nem url, explica", "falta \"command\"" in error('{"a": {"args": []}}'), error('{"a": {"args": []}}'))
     check("args que não é lista, explica", "precisa ser uma lista" in error('{"a": {"command": "x", "args": "y"}}'))
-    check("nome do servidor do mascote é recusado", "próprio mascote" in error('{"claude-gesture": {"command": "x"}}'))
+    check("nome do servidor do mascote é recusado", "próprio mascote" in error('{"piu": {"command": "x"}}'))
     check("url sem http é recusada", "http://" in error('{"a": {"url": "ftp://x"}}'))
     check("barra invertida sozinha ganha dica de caminho", "barra invertida" in error('{"a": {"command": "C:\\x"}}'.replace("\\\\", "\\")))
 
@@ -1994,6 +2017,55 @@ def test_mcp_servers() -> None:
         mcpservers.external_files = real_files
 
 
+def test_registration() -> None:
+    from piu import mcpservers, registration
+
+    here = Path(TMP) / "instalacao"
+    python = str(here / ".venv" / "Scripts" / "python.exe")
+    other = str(Path(TMP) / "outra-copia" / ".venv" / "Scripts" / "python.exe")
+    app = {"mcpServers": {
+        "nome-antigo": {"command": python, "args": ["-m", "pacote_antigo"], "env": {"X": "1"}},
+        "sozinho": {"command": python, "args": ["-m", "pacote_antigo.standalone"]},
+        "copia": {"command": other, "args": ["-m", "pacote_antigo"]},
+        "playwright": {"command": "npx", "args": ["@playwright/mcp"]},
+        "script": {"command": python, "args": ["-m", "pacote_antigo.nao_existe"]}}}
+    code = {"mcpServers": {"piu": {"command": python, "args": ["-m", "piu"]}},
+            "projects": {"C:/p": {"mcpServers": {"nome-antigo": {"command": python, "args": ["-m", "pacote_antigo"]}}}},
+            "outra": {"chave": [1, 2]}}
+    paths = {}
+    for name, data in (("app.json", app), ("code.json", code)):
+        paths[name] = Path(TMP) / name
+        paths[name].write_text(json.dumps(data, indent=2), encoding="utf-8")
+    files = [(mcpservers.CLAUDE_APP, "App do Claude", str(paths["app.json"])),
+             (mcpservers.CLAUDE_CODE, "Claude Code", str(paths["code.json"])),
+             (mcpservers.LMSTUDIO, "LM Studio", str(Path(TMP) / "nao-existe.json"))]
+    done = registration.migrate(files, root=here)
+    app2 = json.loads(paths["app.json"].read_text(encoding="utf-8"))["mcpServers"]
+    code2 = json.loads(paths["code.json"].read_text(encoding="utf-8"))
+    check("a entrada desta instalação passa a se chamar piu e abrir o módulo piu, mantendo o resto",
+          list(app2)[0] == "piu" and app2["piu"] == {"command": python, "args": ["-m", "piu"], "env": {"X": "1"}}, str(app2))
+    check("uma entrada com um módulo do pacote aponta para o mesmo módulo no pacote novo, com o mesmo nome",
+          app2["sozinho"]["args"] == ["-m", "piu.standalone"], str(app2["sozinho"]))
+    check("entradas de outra cópia, de outro programa e com módulo que não existe ficam como estão",
+          app2["copia"]["args"] == ["-m", "pacote_antigo"] and app2["playwright"]["command"] == "npx"
+          and app2["script"]["args"] == ["-m", "pacote_antigo.nao_existe"], str(app2))
+    check("no Claude Code, a entrada de projeto é corrigida sem tomar o nome já usado e o resto do arquivo fica",
+          code2["mcpServers"] == {"piu": {"command": python, "args": ["-m", "piu"]}}
+          and code2["projects"]["C:/p"]["mcpServers"] == {"piu": {"command": python, "args": ["-m", "piu"]}}
+          and code2["outra"] == {"chave": [1, 2]}, str(code2))
+    check("a migração conta o que mudou em cada programa",
+          sorted(done) == sorted([("App do Claude", "nome-antigo", "piu"), ("App do Claude", "sozinho", "sozinho"),
+                                  ("Claude Code", "nome-antigo", "piu")]), str(done))
+    before = {name: p.read_bytes() for name, p in paths.items()}
+    check("rodar de novo não muda nada nem regrava os arquivos",
+          registration.migrate(files, root=here) == [] and all(p.read_bytes() == before[n] for n, p in paths.items()))
+    taken = {"piu": {"command": other, "args": ["-m", "piu"]},
+             "nome-antigo": {"command": python, "args": ["-m", "pacote_antigo"]}}
+    registration.fix_servers(taken, root=here)
+    check("se o nome piu já é de outra cópia, a entrada desta só troca o módulo",
+          taken["nome-antigo"]["args"] == ["-m", "piu"] and taken["piu"]["command"] == other, str(taken))
+
+
 def test_readme() -> None:
     import re
 
@@ -2013,7 +2085,7 @@ def test_readme() -> None:
 def main() -> None:
     for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_binary_choice, test_camera_switch, test_memory,
                  test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
-                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers, test_readme):
+                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers, test_registration, test_readme):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

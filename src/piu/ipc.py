@@ -40,7 +40,7 @@ class CompanionError(RuntimeError):
 
 def address(log_dir: str) -> str:
     digest = hashlib.sha1(os.path.abspath(log_dir).lower().encode("utf-8")).hexdigest()[:12]
-    return rf"\\.\pipe\claude-gesture-{digest}"
+    return rf"\\.\pipe\piu-{digest}"
 
 
 def info_path(log_dir: str) -> str:
