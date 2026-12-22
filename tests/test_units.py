@@ -1994,10 +1994,26 @@ def test_mcp_servers() -> None:
         mcpservers.external_files = real_files
 
 
+def test_readme() -> None:
+    import re
+
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    local = sorted({m for m in re.findall(r'(?:src|href)="([^"#:]+)"|\]\(([^)#:]+)\)', text) for m in m if m})
+    missing = [p for p in local if not (ROOT / p).exists()]
+    check("todo arquivo citado no README existe", local and not missing, str(missing or local))
+    video = ROOT / "docs" / "video" / "piu.mp4"
+    head = video.read_bytes()[:12] if video.exists() else b""
+    check("o vídeo do README é um MP4 com menos de 10 MB",
+          head[4:8] == b"ftyp" and video.stat().st_size < 10 * 1024 * 1024, str(video.stat().st_size if video.exists() else None))
+    check("o README mostra o vídeo e aponta o arquivo para quem não tem o player",
+          re.search(r"^https://github\.com/user-attachments/assets/[0-9a-f-]{36}$", text, re.M) is not None
+          and 'href="docs/video/piu.mp4"' in text)
+
+
 def main() -> None:
     for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_binary_choice, test_camera_switch, test_memory,
                  test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
-                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers):
+                 test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers, test_readme):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()
