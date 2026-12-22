@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from ..config import PROJECT_ROOT, Settings
 
-SERVER_NAME = "claude-gesture"
+SERVER_NAME = "piu"
 PREFIX = f"mcp__{SERVER_NAME}__"
 
 # Ferramentas deste servidor que rodam sem perguntar: só leem, ou não mexem em nada além do mascote.
@@ -318,10 +318,10 @@ def gesture_server() -> dict:
     python = os.path.join(folder, "python.exe")
     return {
         "command": python if os.path.isfile(python) else sys.executable,
-        "args": ["-m", "claude_gesture_mcp"],
-        # CLAUDE_GESTURE_CHAT: este servidor atende o chat do mascote. `screenshot` sem monitor
+        "args": ["-m", "piu"],
+        # PIU_CHAT: este servidor atende o chat do mascote. `screenshot` sem monitor
         # captura a tela em que o mascote está, e não a primária.
-        "env": {"PYTHONPATH": str(PROJECT_ROOT / "src"), "CLAUDE_GESTURE_CHAT": "mascot"},
+        "env": {"PYTHONPATH": str(PROJECT_ROOT / "src"), "PIU_CHAT": "mascot"},
     }
 
 

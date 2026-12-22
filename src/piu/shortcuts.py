@@ -12,10 +12,10 @@ O ícone dos atalhos é o mascote com a aparência escolhida (modelo, cor, olhos
 na pasta de dados (``logs/icones``), com o nome tirado do próprio desenho: o Windows guarda os ícones
 em cache pelo caminho, e um caminho novo é o que faz a barra de tarefas mostrar o desenho novo.
 
-    python -m claude_gesture_mcp.shortcuts install [--no-desktop] [--startup]
-    python -m claude_gesture_mcp.shortcuts repair
-    python -m claude_gesture_mcp.shortcuts remove
-    python -m claude_gesture_mcp.shortcuts status
+    python -m piu.shortcuts install [--no-desktop] [--startup]
+    python -m piu.shortcuts repair
+    python -m piu.shortcuts remove
+    python -m piu.shortcuts status
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from . import launch
 from .config import PROJECT_ROOT, load_settings
 
 APP_NAME = "Piu"
-OLD_NAMES = ("Claude Copilot",)  # nomes anteriores do aplicativo: os atalhos com eles são trocados
 DESCRIPTION = "Piu: mascote com chat, voz, gestos e controle do computador"
 LAUNCHER = Path(launch.__file__).resolve()
 ICON = Path(__file__).resolve().parent / "assets" / "gesto.ico"
@@ -48,13 +47,13 @@ LABELS = {"menu": "menu Iniciar", "desktop": "área de trabalho", "startup": "ab
 PINNED = Path("Microsoft") / "Internet Explorer" / "Quick Launch" / "User Pinned"
 
 _CREATE = (
-    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CGM_LINK);"
-    "$s.TargetPath = $env:CGM_TARGET; $s.Arguments = $env:CGM_ARGS;"
-    "$s.WorkingDirectory = $env:CGM_DIR; $s.IconLocation = $env:CGM_ICON;"
-    "$s.Description = $env:CGM_DESC; $s.Save()"
+    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PIU_LINK);"
+    "$s.TargetPath = $env:PIU_TARGET; $s.Arguments = $env:PIU_ARGS;"
+    "$s.WorkingDirectory = $env:PIU_DIR; $s.IconLocation = $env:PIU_ICON;"
+    "$s.Description = $env:PIU_DESC; $s.Save()"
 )
 _READ = (
-    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CGM_LINK);"
+    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PIU_LINK);"
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
     "@{target = $s.TargetPath; args = $s.Arguments; folder = $s.WorkingDirectory;"
     " icon = $s.IconLocation; description = $s.Description} | ConvertTo-Json -Compress"
@@ -63,15 +62,16 @@ _READ = (
 
 _SET_ICON = (
     "$sh = New-Object -ComObject WScript.Shell;"
-    "foreach ($link in ($env:CGM_LINKS -split [char]10)) {"
-    " if ($link) { $s = $sh.CreateShortcut($link); $s.IconLocation = $env:CGM_ICON; $s.Save() } }"
+    "foreach ($link in ($env:PIU_LINKS -split [char]10)) {"
+    " if ($link) { $s = $sh.CreateShortcut($link); $s.IconLocation = $env:PIU_ICON; $s.Save() } }"
 )
 
 
 _SCAN = (
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
     "$sh = New-Object -ComObject WScript.Shell;"
-    "$found = @(Get-ChildItem -LiteralPath $env:CGM_DIR -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |"
+    "$deep = $env:PIU_DEEP -eq '1';"
+    "$found = @(Get-ChildItem -LiteralPath $env:PIU_DIR -Recurse:$deep -Filter *.lnk -ErrorAction SilentlyContinue |"
     " ForEach-Object { $s = $sh.CreateShortcut($_.FullName);"
     " @{path = $_.FullName; target = $s.TargetPath; args = $s.Arguments; folder = $s.WorkingDirectory} });"
     "ConvertTo-Json -Compress -InputObject $found"
@@ -133,8 +133,8 @@ def _powershell(script: str, values: dict[str, str]) -> str:
 def _write(path: Path, place: str) -> None:
     """Grava em ``path`` o atalho que abre o mascote do jeito de ``place``."""
     _powershell(_CREATE, {
-        "CGM_LINK": str(path), "CGM_TARGET": str(launcher()), "CGM_ARGS": arguments(place),
-        "CGM_DIR": str(PROJECT_ROOT), "CGM_ICON": f"{current_icon()},0", "CGM_DESC": DESCRIPTION,
+        "PIU_LINK": str(path), "PIU_TARGET": str(launcher()), "PIU_ARGS": arguments(place),
+        "PIU_DIR": str(PROJECT_ROOT), "PIU_ICON": f"{current_icon()},0", "PIU_DESC": DESCRIPTION,
     })
 
 
@@ -162,7 +162,7 @@ def remove(place: str, base: str | os.PathLike | None = None) -> bool:
 
 def read(path: str | os.PathLike) -> dict:
     """O que um atalho .lnk abre: target, args, folder, icon e description."""
-    return json.loads(_powershell(_READ, {"CGM_LINK": str(path)}))
+    return json.loads(_powershell(_READ, {"PIU_LINK": str(path)}))
 
 
 def _here() -> str:
@@ -191,18 +191,38 @@ def pinned(base: str | os.PathLike | None = None) -> list[dict]:
     if root is None or not root.is_dir():
         return []
     try:
-        found = json.loads(_powershell(_SCAN, {"CGM_DIR": str(root)}) or "[]")
+        found = json.loads(_powershell(_SCAN, {"PIU_DIR": str(root), "PIU_DEEP": "1"}) or "[]")
     except ValueError as exc:
         raise ShortcutError(f"Não entendi a lista de atalhos fixados: {exc}") from exc
-    ours = []
-    for item in found if isinstance(found, list) else [found]:
-        args = item.get("args") or ""
-        if os.path.normcase(os.path.normpath(item.get("folder") or "")) != _here():
-            continue
-        if launch.MODULE not in args and LAUNCHER.name.lower() not in args.lower():
-            continue  # outro programa aberto a partir desta pasta
-        ours.append({**item, "place": "startup" if MINIMIZED in args else "menu"})
-    return ours
+    return [{**item, "place": "startup" if MINIMIZED in (item.get("args") or "") else "menu"}
+            for item in (found if isinstance(found, list) else [found]) if _ours(item)]
+
+
+def _ours(item: dict) -> bool:
+    """O atalho lido abre o mascote desta instalação (e não outro programa aberto a partir desta pasta)?"""
+    args = item.get("args") or ""
+    return (os.path.normcase(os.path.normpath(item.get("folder") or "")) == _here()
+            and (launch.MODULE in args or LAUNCHER.name.lower() in args.lower()))
+
+
+def adopt(place: str, base: str | os.PathLike | None = None) -> bool:
+    """Troca pelo atalho com o nome atual um atalho desta instalação que ficou com outro nome (o de uma versão
+    anterior do aplicativo). Só age quando ainda não há o atalho com o nome atual e há um único candidato:
+    uma cópia que você mesmo fez, com outro nome, ao lado do atalho certo, fica como está."""
+    root = Path(base) if base is not None else folder(place)
+    if link_path(place, root).is_file() or not root.is_dir():
+        return False
+    try:
+        found = json.loads(_powershell(_SCAN, {"PIU_DIR": str(root), "PIU_DEEP": "0"}) or "[]")
+    except ValueError as exc:
+        raise ShortcutError(f"Não entendi a lista de atalhos: {exc}") from exc
+    items = [item for item in (found if isinstance(found, list) else [found]) if isinstance(item, dict)]
+    others = [item for item in items if _ours(item) and Path(item.get("path") or "").name != link_path(place).name]
+    if len(others) != 1:
+        return False
+    create(place, root)
+    Path(others[0]["path"]).unlink()
+    return True
 
 
 def repair_pinned(base: str | os.PathLike | None = None) -> list[Path]:
@@ -286,7 +306,7 @@ def set_icon(icon: str | os.PathLike, links: list | None = None) -> list[Path]:
     redesenha o menu Iniciar, a área de trabalho e a barra de tarefas. Devolve os atalhos trocados."""
     targets = ours() if links is None else [Path(link) for link in links]
     if targets:
-        _powershell(_SET_ICON, {"CGM_LINKS": "\n".join(str(link) for link in targets), "CGM_ICON": f"{icon},0"})
+        _powershell(_SET_ICON, {"PIU_LINKS": "\n".join(str(link) for link in targets), "PIU_ICON": f"{icon},0"})
         try:
             ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED: refaz os ícones
         except (AttributeError, OSError):
@@ -303,20 +323,12 @@ def repair() -> list[str]:
     fixed = []
     here = _here()
     for place in PLACES:
-        for old_name in OLD_NAMES:  # atalho com o nome antigo do aplicativo: vira um com o nome novo
-            old = link_path(place).with_name(f"{old_name}.lnk")
-            try:
-                if not old.is_file():
-                    continue
-                if os.path.normcase(os.path.normpath(read(old).get("folder") or "")) != here:
-                    continue
-                create(place)
-                old.unlink()
+        try:
+            if adopt(place):  # atalho com o nome de uma versão anterior: vira um com o nome atual
                 fixed.append(place)
-            except (ShortcutError, ValueError, OSError):
                 continue
-        if place in fixed:
-            continue
+        except (ShortcutError, ValueError, OSError):
+            pass
         try:
             if not exists(place):
                 continue

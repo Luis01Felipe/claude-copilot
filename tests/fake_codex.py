@@ -90,7 +90,7 @@ def main() -> None:
                 pass  # fica em andamento até o turn/interrupt
             else:
                 send({"method": "item/started", "params": {"item": {
-                    "type": "mcpToolCall", "id": "mcp_1", "server": "claude-gesture", "tool": "screenshot",
+                    "type": "mcpToolCall", "id": "mcp_1", "server": "piu", "tool": "screenshot",
                     "arguments": {}}}})
                 send({"method": "item/started", "params": {"item": {
                     "type": "commandExecution", "id": "cmd_1", "command": "Remove-Item teste.txt"}}})

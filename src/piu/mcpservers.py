@@ -25,7 +25,7 @@ from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 from .config import PROJECT_ROOT, Settings, save_settings
 
-SERVER_NAME = "claude-gesture"  # o servidor do próprio mascote, sempre ligado (igual a providers.base)
+SERVER_NAME = "piu"  # o servidor do próprio mascote, sempre ligado (igual a providers.base)
 MASK = "•••"
 
 OWN = "mascote"

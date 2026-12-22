@@ -42,7 +42,7 @@ SUITES = [
 
 def _hidden(command: list[str], env: dict, timeout: int) -> tuple[str, int]:
     # Fora da área de trabalho em uso o Windows não deixa capturar a tela: os testes recebem uma tela inventada.
-    code, output = hidden_desktop.run(command, dict(env, CLAUDE_GESTURE_FAKE_SCREEN="1"), timeout)
+    code, output = hidden_desktop.run(command, dict(env, PIU_FAKE_SCREEN="1"), timeout)
     if code == -1:
         output += f"\nTEMPO ESGOTADO depois de {timeout} s"
     return output, code

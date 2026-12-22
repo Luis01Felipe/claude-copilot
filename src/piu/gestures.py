@@ -27,7 +27,7 @@ from .gesture_logic import (
 )
 from .safety import ControlState
 
-PREVIEW_TITLE = "Claude Gesture"
+PREVIEW_TITLE = "Piu"
 
 POSE_PT = {
     "thumbs_up": "joinha (polegar para cima)",
@@ -317,7 +317,7 @@ class GestureEngine:
             self._error = str(exc)
         except Exception as exc:
             self._error = f"{type(exc).__name__}: {exc}"
-            print(f"[claude-gesture] motor de gestos parou: {self._error}", file=sys.stderr)
+            print(f"[piu] motor de gestos parou: {self._error}", file=sys.stderr)
         finally:
             try:
                 landmarker.close()

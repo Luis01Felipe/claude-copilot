@@ -178,7 +178,7 @@ class Speaker:
             voice = win32com_client.Dispatch("SAPI.SpVoice")
             tokens = self._tokens(win32com_client)
         except Exception as exc:
-            print(f"[claude-gesture] voz indisponível: {exc}", file=sys.stderr)
+            print(f"[piu] voz indisponível: {exc}", file=sys.stderr)
             while True:
                 item = self._queue.get()
                 done, result = (item[5], item[6]) if item[0] == "speak" else (item[1], item[2])

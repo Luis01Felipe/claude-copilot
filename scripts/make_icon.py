@@ -1,4 +1,4 @@
-"""Gera o ícone do aplicativo (src/claude_gesture_mcp/assets/gesto.ico) a partir do desenho do mascote.
+"""Gera o ícone do aplicativo (src/piu/assets/gesto.ico) a partir do desenho do mascote.
 
     .venv\\Scripts\\python.exe scripts\\make_icon.py
 """
@@ -17,7 +17,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QPixmap, QRegion  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from claude_gesture_mcp.mascot import MascotWidget  # noqa: E402
+from piu.mascot import MascotWidget  # noqa: E402
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
@@ -42,7 +42,7 @@ def main() -> None:
     side = round(max(image.size) * 1.06)
     square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     square.paste(image, ((side - image.width) // 2, (side - image.height) // 2), image)
-    target = ROOT / "src" / "claude_gesture_mcp" / "assets" / "gesto.ico"
+    target = ROOT / "src" / "piu" / "assets" / "gesto.ico"
     target.parent.mkdir(parents=True, exist_ok=True)
     square.resize((256, 256), Image.LANCZOS).save(target, format="ICO", sizes=[(s, s) for s in SIZES])
     square.resize((256, 256), Image.LANCZOS).save(target.with_suffix(".png"))

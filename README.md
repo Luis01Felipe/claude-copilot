@@ -5,7 +5,7 @@
 ![Windows 10 e 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6.svg)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 
-O Piu é um copiloto de mesa para o Windows. Ele é um mascote que fica no canto da tela: você conversa com ele por texto ou voz, aponta coisas na tela, e ele vê, clica, digita e roda comandos com a sua aprovação. Você também comanda o mascote com gestos de mão, pela webcam.
+O Piu é um copiloto de mesa. Ele é um mascote que fica no canto da tela: você conversa com ele por texto ou voz, aponta coisas na tela, e ele vê, clica, digita e roda comandos com a sua aprovação. Você também comanda o mascote com gestos de mão, pela webcam.
 
 O chat funciona com a IA que você tem: **Claude**, **Codex**, **Ollama** ou **LM Studio**. Você escolhe a IA, o modelo e o nível de inteligência no próprio chat.
 
@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/fb9287b0-f320-4a0f-aa58-fcc9493cafab
 São duas peças que funcionam juntas ou separadas:
 
 - **Mascote.** Janela com chat próprio, seletor de IA e de modelo, skills, microfone, voz, marcações na tela, histórico de conversas e o painel dos gestos.
-- **Servidor MCP `claude-gesture`.** Dá ao app do Claude e ao Claude Code 34 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz, gestos e leitura das outras conversas.
+- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 34 ferramentas: tela, mouse, teclado, janelas, processos, webcam, voz, gestos e leitura das outras conversas.
 
 Projeto independente, sem vínculo com a Anthropic.
 
@@ -117,7 +117,7 @@ Para ele abrir junto com o Windows, ligue **Ajustes > Abrir com o Windows** no m
 Para remover os atalhos:
 
 ```powershell
-.venv\Scripts\python.exe -m claude_gesture_mcp.shortcuts remove
+.venv\Scripts\python.exe -m piu.shortcuts remove
 ```
 
 O passo a passo completo, com o registro no app do Claude e no Claude Code, está em [Instalação](https://github.com/Luis01Felipe/piu/wiki/Instalação).
@@ -181,7 +181,7 @@ Inclui as suítes que movem o mouse e digitam numa janela de teste. Essas rodam 
 ## Estrutura
 
 ```
-src/claude_gesture_mcp/
+src/piu/
   server.py         ferramentas MCP e instruções para o Claude
   companion.py      janela do mascote (dona da câmera e dos gestos enquanto aberta)
   mcppage.py        aba MCPs do painel: servidores dos modelos locais, colar JSON, ligar e desligar

@@ -2,7 +2,7 @@
 
 Os valores padrão ficam aqui. Para alterar, crie um ``config.json`` na raiz do
 projeto (veja ``config.example.json``) ou aponte a variável de ambiente
-``CLAUDE_GESTURE_CONFIG`` para outro arquivo.
+``PIU_CONFIG`` para outro arquivo.
 """
 
 from __future__ import annotations
@@ -168,7 +168,7 @@ class Settings:
 
 
 def config_path() -> str:
-    return os.environ.get("CLAUDE_GESTURE_CONFIG") or str(PROJECT_ROOT / "config.json")
+    return os.environ.get("PIU_CONFIG") or str(PROJECT_ROOT / "config.json")
 
 
 def save_settings(changes: dict) -> str:
@@ -193,12 +193,12 @@ def load_settings() -> Settings:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError) as exc:
-            print(f"[claude-gesture] config ignorada ({path}): {exc}", file=sys.stderr)
+            print(f"[piu] config ignorada ({path}): {exc}", file=sys.stderr)
             return settings
         known = {f.name: f for f in fields(Settings)}
         for key, value in data.items():
             if key not in known:
-                print(f"[claude-gesture] chave de config desconhecida: {key}", file=sys.stderr)
+                print(f"[piu] chave de config desconhecida: {key}", file=sys.stderr)
                 continue
             default = getattr(settings, key)
             try:
@@ -217,7 +217,7 @@ def load_settings() -> Settings:
                 else:
                     value = str(value)
             except (TypeError, ValueError):
-                print(f"[claude-gesture] valor inválido para {key}: {value!r}", file=sys.stderr)
+                print(f"[piu] valor inválido para {key}: {value!r}", file=sys.stderr)
                 continue
             setattr(settings, key, value)
     return settings

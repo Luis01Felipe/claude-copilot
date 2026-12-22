@@ -4,8 +4,8 @@ O mascote confere a release mais recente ao abrir. Se ela for mais nova que esta
 fecha, um processo solto troca os arquivos, atualiza as dependências e abre o mascote de novo. O
 servidor MCP e os atalhos usam a mesma pasta, então passam a usar a versão nova junto.
 
-    python -m claude_gesture_mcp.updater            confere e atualiza agora (atualizar.cmd)
-    python -m claude_gesture_mcp.updater --check    só confere
+    python -m piu.updater            confere e atualiza agora (atualizar.cmd)
+    python -m piu.updater --check    só confere
 
 Usa só a biblioteca padrão e não importa o pacote: a troca dos arquivos roda pelo Python base,
 depois de o mascote fechar, porque um programa aberto prende os arquivos do ambiente virtual.
@@ -36,8 +36,8 @@ from pathlib import Path
 REPO = "Luis01Felipe/piu"
 # Nomes anteriores do repositório. O GitHub redireciona os endereços antigos, e as cópias clonadas
 # com eles continuam se atualizando.
-OLD_REPOS = ("Luis01Felipe/claude-copilot",)
 API = "https://api.github.com/repos/{repo}/releases/latest"
+REPO_API = "https://api.github.com/repos/{repo}"
 ZIPBALL = "https://api.github.com/repos/{repo}/zipball/{tag}"
 ROOT = Path(__file__).resolve().parents[2]
 STATE = "update.json"  # dentro da pasta de registros
@@ -81,7 +81,7 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
 
 def installed_version(root: str | os.PathLike = ROOT) -> str:
     """A versão dos arquivos que estão na pasta, lida do código sem importá-lo."""
-    places = ((Path(root) / "src" / "claude_gesture_mcp" / "__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
+    places = ((Path(root) / "src" / "piu" / "__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
               (Path(root) / "pyproject.toml", r'^version\s*=\s*"([^"]+)"'))  # versões antigas só tinham esta
     for path, pattern in places:
         try:
@@ -182,7 +182,34 @@ def same_repo(url: str, repo: str) -> bool:
     return text.endswith("github.com/" + slug) or text.endswith("github.com:" + slug)
 
 
-def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO) -> tuple[str, str]:
+def github_slug(url: str) -> str:
+    """O ``dono/nome`` de um endereço do GitHub (https ou ssh), ou vazio."""
+    text = url.strip().rstrip("/")
+    if text.lower().endswith(".git"):
+        text = text[:-4]
+    for marker in ("github.com/", "github.com:"):
+        at = text.lower().rfind(marker)
+        if at >= 0:
+            parts = text[at + len(marker):].split("/")
+            if len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts):
+                return "/".join(parts)
+    return ""
+
+
+def canonical_repo(slug: str, api: str = REPO_API, timeout: float = 8.0) -> str:
+    """O nome atual de um repositório no GitHub. Um repositório renomeado responde com o nome novo, então uma
+    pasta clonada pelo endereço antigo é reconhecida sem guardar nomes antigos aqui. Vazio se não deu."""
+    request = urllib.request.Request(api.format(repo=slug),
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read(2_000_000).decode("utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(data.get("full_name") or "") if isinstance(data, dict) else ""
+
+
+def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO, resolve=canonical_repo) -> tuple[str, str]:
     """Como esta pasta é atualizada (``git`` ou ``zip``) e, se não puder ser, o motivo."""
     root = Path(root)
     if shutil.which("uv") is None:
@@ -198,9 +225,15 @@ def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO) -> tuple[str,
         return "git", "esta pasta tem mudanças locais no código (cópia de desenvolvimento)"
     if repo:
         code, out = _git(root, "remote", "get-url", "origin")
-        known = [repo] + (list(OLD_REPOS) if repo == REPO else [])
-        if code != 0 or not any(same_repo(out, name) for name in known):
+        if code != 0:
             return "git", f"esta pasta não foi clonada de github.com/{repo}"
+        if not same_repo(out, repo):
+            # Endereço de quando o repositório tinha outro nome: o GitHub diz o nome atual, e o origin passa a usá-lo.
+            slug = github_slug(out)
+            if not slug or resolve(slug).lower() != repo.lower():
+                return "git", f"esta pasta não foi clonada de github.com/{repo}"
+            _git(root, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
+    return "git", ""
     return "git", ""
 
 
@@ -402,9 +435,9 @@ def relaunch(root: str | os.PathLike, arguments: list[str]) -> bool:
     if not python.is_file():
         return False
     env = {key: value for key, value in os.environ.items()
-           if key.upper() not in ("__PYVENV_LAUNCHER__", "CLAUDE_GESTURE_WINDOWLESS")}
+           if key.upper() not in ("__PYVENV_LAUNCHER__", "PIU_WINDOWLESS")}
     try:
-        subprocess.Popen([str(python), "-m", "claude_gesture_mcp.launch", *arguments], cwd=str(root), env=env,
+        subprocess.Popen([str(python), "-m", "piu.launch", *arguments], cwd=str(root), env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=NO_WINDOW, close_fds=True)
     except OSError:

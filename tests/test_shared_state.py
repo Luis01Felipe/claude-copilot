@@ -23,12 +23,12 @@ sys.path.insert(0, str(ROOT / "tests"))
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 
-from claude_gesture_mcp.safety import ControlPaused, ControlState  # noqa: E402
+from piu.safety import ControlPaused, ControlState  # noqa: E402
 from smoke_mcp import check, is_error, results, text_of  # noqa: E402
 
 
 async def main() -> None:
-    log_dir = tempfile.mkdtemp(prefix="cgm-shared-")
+    log_dir = tempfile.mkdtemp(prefix="piu-shared-")
     a = ControlState(priority_seconds=0.5, log_dir=log_dir)
     b = ControlState(priority_seconds=0.5, log_dir=log_dir)
 
@@ -61,8 +61,8 @@ async def main() -> None:
     with open(cfg, "w", encoding="utf-8") as fh:
         json.dump({"log_dir": log_dir}, fh)
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "claude_gesture_mcp"],
-        env={**os.environ, "CLAUDE_GESTURE_CONFIG": cfg},
+        command=sys.executable, args=["-m", "piu"],
+        env={**os.environ, "PIU_CONFIG": cfg},
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:

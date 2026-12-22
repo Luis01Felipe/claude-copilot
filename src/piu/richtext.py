@@ -457,7 +457,7 @@ class CodePiece(QFrame):
 _WIDGETS = {"text": TextPiece, "quote": QuotePiece, "rule": RulePiece, "code": CodePiece}
 
 
-class ClaudeText(QWidget):
+class ReplyText(QWidget):
     """Resposta da IA: texto corrido, sem balão."""
 
     copied = Signal()

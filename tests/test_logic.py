@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from claude_gesture_mcp import screen, win32_input  # noqa: E402
-from claude_gesture_mcp.gesture_logic import (  # noqa: E402
+from piu import screen, win32_input  # noqa: E402
+from piu.gesture_logic import (  # noqa: E402
     FRAME_HOLD_SECONDS,
     SWIPE_COOLDOWN_SECONDS,
     GestureLogic,

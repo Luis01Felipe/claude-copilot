@@ -24,7 +24,7 @@ from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from claude_gesture_mcp import screen, system, win32_input  # noqa: E402
+from piu import screen, system, win32_input  # noqa: E402
 
 results: list[tuple[str, bool, str]] = []
 
@@ -69,7 +69,7 @@ class TestWindow:
         import tkinter as tk
 
         root = tk.Tk()
-        root.title("claude-gesture-mcp: teste")
+        root.title("piu: teste")
         root.geometry("460x240+220+220")
         root.attributes("-topmost", True)
         btn = tk.Button(root, text="CLIQUE AQUI", command=lambda: setattr(self, "clicked", self.clicked + 1),
@@ -110,12 +110,12 @@ async def run(args) -> None:
     import os
     import tempfile
 
-    cfg = os.path.join(tempfile.mkdtemp(prefix="cgm-smoke-"), "config.json")
+    cfg = os.path.join(tempfile.mkdtemp(prefix="piu-smoke-"), "config.json")
     with open(cfg, "w", encoding="utf-8") as fh:
         json.dump({"mascot_enabled": False}, fh)
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "claude_gesture_mcp"], cwd=str(ROOT),
-        env={**os.environ, "CLAUDE_GESTURE_CONFIG": cfg},
+        command=sys.executable, args=["-m", "piu"], cwd=str(ROOT),
+        env={**os.environ, "PIU_CONFIG": cfg},
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
@@ -206,7 +206,7 @@ async def run(args) -> None:
                         check("press_keys repeat + screenshot_after",
                               win.text == "xcolado" and image_of(res) is not None, repr(win.text))
 
-                        res = await session.call_tool("window_focus", {"window": "claude-gesture-mcp: teste"})
+                        res = await session.call_tool("window_focus", {"window": "piu: teste"})
                         check("window_focus por título", "primeiro plano" in text_of(res), text_of(res)[:50])
                 finally:
                     win.close()
@@ -222,7 +222,7 @@ async def run(args) -> None:
 
             res = await session.call_tool("window_list", {})
             # Na área de trabalho oculta dos testes não há janela com título: a resposta certa é dizer isso.
-            hidden = os.environ.get("CLAUDE_GESTURE_FAKE_SCREEN") == "1"
+            hidden = os.environ.get("PIU_FAKE_SCREEN") == "1"
             check("window_list", "hwnd" in text_of(res) or (hidden and "Nenhuma janela" in text_of(res)),
                   f"{len(text_of(res).splitlines())} janelas")
             res = await session.call_tool("system_info", {})
@@ -257,7 +257,7 @@ async def run(args) -> None:
                     fps = re.search(r"\(([\d.]+) fps\)", st)
                     check("motor de gestos processando quadros", bool(fps) and float(fps.group(1)) > 5,
                           st.replace("\n", " | ")[:160])
-                    preview = bool(system.user32.FindWindowW(None, "Claude Gesture"))
+                    preview = bool(system.user32.FindWindowW(None, "Piu"))
                     check("janela de preview aberta", preview)
                     res = await session.call_tool("camera_snapshot", {"max_size": 320})
                     img = image_of(res)

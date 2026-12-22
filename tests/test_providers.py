@@ -24,18 +24,18 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-TMP = tempfile.mkdtemp(prefix="cgm-providers-")
-os.environ["CLAUDE_GESTURE_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
+TMP = tempfile.mkdtemp(prefix="piu-providers-")
+os.environ["PIU_CONFIG"] = os.path.join(TMP, "config.json")  # nunca o config.json real
 
-from claude_gesture_mcp import launch, mcpservers, providers, shortcuts  # noqa: E402
-from claude_gesture_mcp.config import Settings, load_settings  # noqa: E402
-from claude_gesture_mcp.providers import base, codex, local, localtools, mcpclient, skills  # noqa: E402
-from claude_gesture_mcp.providers.base import Host, describe  # noqa: E402
-from claude_gesture_mcp.providers.claude import ClaudeBackend, parse_catalog  # noqa: E402
+from piu import launch, mcpservers, providers, shortcuts  # noqa: E402
+from piu.config import Settings, load_settings  # noqa: E402
+from piu.providers import base, codex, local, localtools, mcpclient, skills  # noqa: E402
+from piu.providers.base import Host, describe  # noqa: E402
+from piu.providers.claude import ClaudeBackend, parse_catalog  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 PYTHON = os.path.join(os.path.dirname(sys.executable), "python.exe")
-FAKE_MCP = {"claude-gesture": {"command": PYTHON if os.path.isfile(PYTHON) else sys.executable,
+FAKE_MCP = {"piu": {"command": PYTHON if os.path.isfile(PYTHON) else sys.executable,
                                "args": [str(ROOT / "tests" / "fake_mcp.py")], "env": {}}}
 
 
@@ -187,9 +187,9 @@ def test_launch() -> None:
         check("o atalho roda o launch.py", shortcuts.arguments("menu") == f'"{shortcuts.LAUNCHER}"'
               and shortcuts.arguments("startup").endswith(shortcuts.MINIMIZED), shortcuts.arguments("startup"))
     else:
-        check("sem Python base, o atalho usa o módulo direto", "-m claude_gesture_mcp.companion" in shortcuts.arguments("menu"))
+        check("sem Python base, o atalho usa o módulo direto", "-m piu.companion" in shortcuts.arguments("menu"))
     argv, child_env = launch.command(["--minimized"])
-    check("a linha de comando abre o mascote com os argumentos", argv[1:] == ["-m", "claude_gesture_mcp.companion", "--minimized"])
+    check("a linha de comando abre o mascote com os argumentos", argv[1:] == ["-m", "piu.companion", "--minimized"])
     check("o processo reaberto é marcado para não reabrir de novo", child_env.get(launch.RELAUNCHED) == "1")
     os.environ[launch.RELAUNCHED] = "1"
     check("um processo já reaberto não se considera dono de console", launch.owns_console() is False)
@@ -206,8 +206,8 @@ def test_launch() -> None:
             link = shortcuts.link_path(place)
             link.parent.mkdir(parents=True, exist_ok=True)
             shortcuts._powershell(shortcuts._CREATE, {
-                "CGM_LINK": str(link), "CGM_TARGET": old_target, "CGM_ARGS": "-m claude_gesture_mcp.companion",
-                "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
+                "PIU_LINK": str(link), "PIU_TARGET": old_target, "PIU_ARGS": "-m piu.companion",
+                "PIU_DIR": where, "PIU_ICON": f"{shortcuts.ICON},0", "PIU_DESC": "antigo"})
         fixed = shortcuts.repair()
         mine, other = shortcuts.read(shortcuts.link_path("menu")), shortcuts.read(shortcuts.link_path("desktop"))
         check("o atalho antigo desta instalação é refeito sem console",
@@ -222,15 +222,15 @@ def test_launch() -> None:
         taskbar = Path(TMP) / "fixados" / "TaskBar"
         taskbar.mkdir(parents=True, exist_ok=True)
         check("sem nada fixado, não há o que consertar", shortcuts.pinned() == [] and shortcuts.repair_pinned() == [])
-        links = {"meu": (taskbar / "Piu.lnk", "-m claude_gesture_mcp.companion", str(shortcuts.PROJECT_ROOT)),
-                 "minimizado": (taskbar / "Piu minimizado.lnk", "-m claude_gesture_mcp.companion --minimized",
+        links = {"meu": (taskbar / "Piu.lnk", "-m piu.companion", str(shortcuts.PROJECT_ROOT)),
+                 "minimizado": (taskbar / "Piu minimizado.lnk", "-m piu.companion --minimized",
                                 str(shortcuts.PROJECT_ROOT)),
                  "outro programa": (taskbar / "Outro.lnk", "-m http.server", str(shortcuts.PROJECT_ROOT)),
-                 "outra cópia": (taskbar / "Piu de outra pasta.lnk", "-m claude_gesture_mcp.companion", TMP)}
+                 "outra cópia": (taskbar / "Piu de outra pasta.lnk", "-m piu.companion", TMP)}
         for link, link_args, where in links.values():
             shortcuts._powershell(shortcuts._CREATE, {
-                "CGM_LINK": str(link), "CGM_TARGET": old_target, "CGM_ARGS": link_args,
-                "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
+                "PIU_LINK": str(link), "PIU_TARGET": old_target, "PIU_ARGS": link_args,
+                "PIU_DIR": where, "PIU_ICON": f"{shortcuts.ICON},0", "PIU_DESC": "antigo"})
         found = sorted(Path(item["path"]).name for item in shortcuts.pinned())
         check("só os atalhos fixados desta instalação são reconhecidos",
               found == ["Piu minimizado.lnk", "Piu.lnk"], str(found))
@@ -247,21 +247,41 @@ def test_launch() -> None:
               and untouched[0]["args"] == "-m http.server", str(untouched))
         check("atalho fixado já certo não é refeito de novo", shortcuts.repair() == [])
 
-        # O aplicativo se chamava Claude Copilot: os atalhos com o nome antigo viram atalhos do Piu.
-        renamed = {}
-        for place, where in (("menu", str(shortcuts.PROJECT_ROOT)), ("desktop", TMP)):
-            old_link = shortcuts.link_path(place).with_name("Claude Copilot.lnk")
+        # Atalho de uma versão anterior, com outro nome e o lançador no caminho antigo: vira o atalho Piu.
+        old_launcher = f'"{shortcuts.PROJECT_ROOT}\\src\\pacote_antigo\\launch.py"'
+
+        def old_link(place: str, name: str, where: str) -> Path:
+            link = shortcuts.link_path(place).with_name(name)
             shortcuts._powershell(shortcuts._CREATE, {
-                "CGM_LINK": str(old_link), "CGM_TARGET": exe, "CGM_ARGS": shortcuts.arguments(place),
-                "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
-            renamed[place] = old_link
+                "PIU_LINK": str(link), "PIU_TARGET": exe, "PIU_ARGS": old_launcher,
+                "PIU_DIR": where, "PIU_ICON": f"{shortcuts.ICON},0", "PIU_DESC": "antigo"})
+            return link
+
+        desktop_link = shortcuts.link_path("desktop")  # o da outra cópia: guardado e devolvido no fim
+        desktop_saved = desktop_link.read_bytes() if desktop_link.is_file() else None
+        shortcuts.remove("menu")
+        shortcuts.remove("desktop")
+        renamed = {"menu": old_link("menu", "Nome de antes.lnk", str(shortcuts.PROJECT_ROOT)),
+                   "desktop": old_link("desktop", "Nome de antes.lnk", TMP)}
         fixed = shortcuts.repair()
-        check("o atalho desta instalação com o nome antigo vira o atalho Piu, e o antigo some",
+        check("o atalho desta instalação com o nome de uma versão anterior vira o atalho Piu, e o antigo some",
               "menu" in fixed and not renamed["menu"].exists() and shortcuts.exists("menu")
               and shortcuts.read(shortcuts.link_path("menu"))["description"] == shortcuts.DESCRIPTION, str(fixed))
-        check("o atalho com o nome antigo de outra cópia do projeto fica como está",
+        check("o atalho com outro nome de outra cópia do projeto fica como está",
               renamed["desktop"].exists() and "desktop" not in fixed, str(fixed))
         renamed["desktop"].unlink()
+        copy = old_link("menu", "Meu Piu.lnk", str(shortcuts.PROJECT_ROOT))
+        check("uma cópia com outro nome ao lado do atalho Piu fica como está",
+              shortcuts.adopt("menu") is False and copy.exists() and shortcuts.exists("menu"))
+        copy.unlink()
+        shortcuts.remove("menu")
+        twins = [old_link("menu", name, str(shortcuts.PROJECT_ROOT)) for name in ("Um.lnk", "Dois.lnk")]
+        check("com dois candidatos, nenhum é trocado", shortcuts.adopt("menu") is False and all(t.exists() for t in twins))
+        for twin in twins:
+            twin.unlink()
+        shortcuts.create("menu")
+        if desktop_saved is not None:
+            desktop_link.write_bytes(desktop_saved)
 
         # O ícone dos atalhos segue a aparência do mascote: um .ico por desenho, na pasta de dados.
         from PIL import Image
@@ -290,8 +310,8 @@ def test_launch() -> None:
         mine_links = [links["meu"][0], links["minimizado"][0]]
         changed = shortcuts.set_icon(second, mine_links)
         icon_of = {link.name: shortcuts._powershell(
-            "(New-Object -ComObject WScript.Shell).CreateShortcut($env:CGM_LINK).IconLocation",
-            {"CGM_LINK": str(link)}).strip() for link, _args, _where in links.values()}
+            "(New-Object -ComObject WScript.Shell).CreateShortcut($env:PIU_LINK).IconLocation",
+            {"PIU_LINK": str(link)}).strip() for link, _args, _where in links.values()}
         check("trocar o ícone muda só os atalhos pedidos",
               changed == mine_links and icon_of["Piu.lnk"] == f"{second},0"
               and icon_of["Piu minimizado.lnk"] == f"{second},0"
@@ -515,7 +535,7 @@ def test_claude_catalog() -> None:
     # ---- login vencido: o erro em inglês não vai para o balão; o mascote recebe um aviso próprio
     from claude_agent_sdk import AssistantMessage, TextBlock
 
-    from claude_gesture_mcp.providers.claude import friendly, login_problem
+    from piu.providers.claude import friendly, login_problem
 
     expired = ("Failed to authenticate: this login reached its time limit and cannot be renewed. "
                "Run `claude auth login` to sign in again")
@@ -757,7 +777,7 @@ def test_claude_questions_and_background() -> None:
 
     asyncio.run(scenario())
 
-    from claude_gesture_mcp.providers.claude import _task_note
+    from piu.providers.claude import _task_note
 
     check("comando em segundo plano que falha diz o código de saída",
           _task_note(finished_task('Background command "Subir o servidor" failed (exit code 1)').__class__(
@@ -778,7 +798,7 @@ def test_codex_parsing() -> None:
     check("edição do Codex lista os arquivos", codex.summarize({"type": "fileChange", "changes": [
         {"path": "C:/a/nota.txt"}, {"path": "C:/a/b.py"}]}) == "Editar arquivos: nota.txt, b.py")
     check("ferramenta MCP do Codex usa o resumo do projeto", codex.summarize({
-        "type": "mcpToolCall", "server": "claude-gesture", "tool": "screenshot", "arguments": {}}) == "Ver a tela")
+        "type": "mcpToolCall", "server": "piu", "tool": "screenshot", "arguments": {}}) == "Ver a tela")
     check("ferramenta de outro servidor MCP mostra servidor e nome",
           describe("mcp__github__create_issue", {"title": "x"}) == "github: create issue (title: x)")
 
@@ -825,7 +845,7 @@ async def _ollama(server: FakeServer) -> None:
     off = local.OllamaBackend.status(settings_for(ollama_host="http://127.0.0.1:9"))
     check("Ollama parado fica indisponível e diz o motivo", not off.available and "Ollama" in off.reason, off.reason)
 
-    host = RecordingHost({"mcp__claude-gesture__type_text": False, "PowerShell": True})
+    host = RecordingHost({"mcp__piu__type_text": False, "PowerShell": True})
     backend = local.OllamaBackend(settings, host)
     catalog = await backend.catalog()
     names = [model.id for model in catalog.models]
@@ -840,8 +860,8 @@ async def _ollama(server: FakeServer) -> None:
     # ---- um turno com ferramentas: uma livre, uma negada, uma aprovada
     backend.model, backend.effort = "qwen3:8b", "on"
     server.plays = [
-        [ollama_call("mcp__claude-gesture__screenshot", {}),
-         ollama_call("mcp__claude-gesture__type_text", {"text": "oi"}),
+        [ollama_call("mcp__piu__screenshot", {}),
+         ollama_call("mcp__piu__type_text", {"text": "oi"}),
          ollama_call("PowerShell", {"command": "Write-Output 7"}), {"done": True, "prompt_eval_count": 900}],
         ollama_say("<think>devo responder</think>A tela ", "mostra o ", "Bloco de Notas."),
     ]
@@ -850,15 +870,15 @@ async def _ollama(server: FakeServer) -> None:
     first = server.requests[0]["body"]
     tools = [tool["function"]["name"] for tool in first["tools"]]
     check("o modelo recebe as ferramentas embutidas, as do MCP, skills e subagente",
-          {"PowerShell", "Read", "Edit", "Skill", "Agent", "mcp__claude-gesture__screenshot"} <= set(tools), str(tools))
+          {"PowerShell", "Read", "Edit", "Skill", "Agent", "mcp__piu__screenshot"} <= set(tools), str(tools))
     check("pede o contexto configurado e a inteligência escolhida",
           first["options"]["num_ctx"] == settings.local_context_tokens and first["think"] is True)
     check("o prompt fala das skills", "planilha-financeira" in first["messages"][0]["content"])
     check("a imagem do usuário vai para o modelo que vê imagens", len(first["messages"][1].get("images") or []) == 1)
     check("leitura roda sem perguntar; o resto pede aprovação",
-          [tool for tool, _ in host.asked] == ["mcp__claude-gesture__type_text", "PowerShell"], str(host.asked))
+          [tool for tool, _ in host.asked] == ["mcp__piu__type_text", "PowerShell"], str(host.asked))
     check("o pedido leva os argumentos, para o modo automático reconhecer o que é arriscado",
-          host.calls == [("mcp__claude-gesture__type_text", {"text": "oi"}, False),
+          host.calls == [("mcp__piu__type_text", {"text": "oi"}, False),
                          ("PowerShell", {"command": "Write-Output 7"}, False)], str(host.calls))
     second = server.requests[1]["body"]["messages"]
     results_ = [m["content"] for m in second if m["role"] == "tool"]
@@ -1041,14 +1061,14 @@ async def _lmstudio(server: FakeServer) -> None:
     local.configured_servers = lambda _settings: FAKE_MCP
     settings = settings_for(lmstudio_host=server.url)
     check("LM Studio com o servidor ligado é reconhecido", local.LMStudioBackend.status(settings).available)
-    host = RecordingHost({"mcp__claude-gesture__type_text": True})
+    host = RecordingHost({"mcp__piu__type_text": True})
     backend = local.LMStudioBackend(settings, host)
     catalog = await backend.catalog()
     check("modelos do LM Studio, sem o de embeddings", [m.id for m in catalog.models] == ["qwen/qwen3-8b", "google/gemma-3-4b"])
     check("o modelo carregado é o padrão e define o contexto",
           catalog.default().id == "qwen/qwen3-8b" and backend._context == 8192 and catalog.default().vision)
     server.plays = [
-        [{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "mcp__claude-gesture__type_text", "arguments": "{\"te"}}]}}]},
+        [{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "mcp__piu__type_text", "arguments": "{\"te"}}]}}]},
          {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "xt\": \"olá\"}"}}]}}]},
          {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
          {"choices": [], "usage": {"prompt_tokens": 120, "total_tokens": 140}}],
@@ -1104,7 +1124,7 @@ def _wait_port(port: int, seconds: float = 30.0) -> bool:
 async def _mcp_servers(server: FakeServer, port: int) -> None:
     """Os modelos locais usam os servidores ligados na aba MCPs: os do mascote, os do Claude Code (com HTTP e
     cabeçalho) e os do LM Studio; um servidor que não abre não derruba o chat."""
-    python = FAKE_MCP["claude-gesture"]["command"]
+    python = FAKE_MCP["piu"]["command"]
     extra = str(ROOT / "tests" / "fake_mcp_extra.py")
     folder = os.path.join(TMP, "mcp")
     os.makedirs(folder, exist_ok=True)
@@ -1125,7 +1145,7 @@ async def _mcp_servers(server: FakeServer, port: int) -> None:
     real_files, real_gesture, real_configured = mcpservers.external_files, mcpclient.gesture_server, local.configured_servers
     mcpservers.external_files = lambda: [(mcpservers.CLAUDE_CODE, "Claude Code", code),
                                          (mcpservers.LMSTUDIO, "LM Studio", studio)]
-    mcpclient.gesture_server = lambda: dict(FAKE_MCP["claude-gesture"])  # o servidor de teste no lugar do real
+    mcpclient.gesture_server = lambda: dict(FAKE_MCP["piu"])  # o servidor de teste no lugar do real
     local.configured_servers = mcpclient.configured_servers  # os outros testes trocam pela lista fixa
     try:
         settings = settings_for(ollama_host=server.url, mcp_config=own, mcp_enabled={})
@@ -1134,7 +1154,7 @@ async def _mcp_servers(server: FakeServer, port: int) -> None:
               set(found) == {"extra", "remoto", "quebrado", "extra-lmstudio"}, str(sorted(found)))
         check("cada um diz de onde veio", found["remoto"].source == "Claude Code · projeto obra"
               and found["extra-lmstudio"].source == "LM Studio", found["remoto"].source)
-        check("só os do mascote vêm ligados", set(mcpclient.configured_servers(settings)) == {"claude-gesture", "extra"})
+        check("só os do mascote vêm ligados", set(mcpclient.configured_servers(settings)) == {"piu", "extra"})
         mcpservers.set_enabled(settings, "remoto", True)
         mcpservers.set_enabled(settings, "quebrado", True)
         check("ligar grava no config.json", load_settings().mcp_enabled == {"remoto": "on", "quebrado": "on"},
@@ -1144,7 +1164,7 @@ async def _mcp_servers(server: FakeServer, port: int) -> None:
         await pool.start()
         keys = {tool.key for tool in pool.tools}
         check("as ferramentas dos servidores ligados entram (stdio e HTTP)",
-              {"mcp__extra__soma", "mcp__remoto__soma", "mcp__claude-gesture__screenshot"} <= keys, str(sorted(keys)))
+              {"mcp__extra__soma", "mcp__remoto__soma", "mcp__piu__screenshot"} <= keys, str(sorted(keys)))
         check("servidor que não abre fica com o motivo, sem derrubar os outros",
               set(pool.errors) == {"quebrado"} and "não encontrado" in pool.errors["quebrado"], str(pool.errors))
         check("o estado de cada um fica para a aba", mcpservers.status("extra") == ("ok", "", 2)
@@ -1195,7 +1215,7 @@ def test_mcp_servers() -> None:
     import subprocess
 
     port = _free_port()
-    python = FAKE_MCP["claude-gesture"]["command"]
+    python = FAKE_MCP["piu"]["command"]
     http = subprocess.Popen([python, str(ROOT / "tests" / "fake_mcp_extra.py"), "http", str(port)],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1233,7 +1253,7 @@ async def _codex() -> None:
     sent = [json.loads(line) for line in open(log, encoding="utf-8")]
     start = next(entry["params"] for entry in sent if entry["method"] == "thread/start")
     check("a conversa abre pedindo aprovação e com o servidor MCP do projeto",
-          start["approvalPolicy"] == "untrusted" and "claude-gesture" in start["config"]["mcp_servers"]
+          start["approvalPolicy"] == "untrusted" and "piu" in start["config"]["mcp_servers"]
           and "Codex" in start["developerInstructions"] and "sandbox" not in start)
     turn = next(entry["params"] for entry in sent if entry["method"] == "turn/start")
     kinds = [item["type"] for item in turn["input"]]
@@ -1245,12 +1265,12 @@ async def _codex() -> None:
     check("o comando do Codex vai inteiro no pedido, para o modo automático reconhecer o que é arriscado",
           host.calls == [("PowerShell", {"command": "Remove-Item teste.txt"}, False)], str(host.calls))
     for tool, unsure in (("mouse_click", False), ("process_kill", True)):
-        backend._items["mcp_9"] = {"type": "mcpToolCall", "id": "mcp_9", "server": "claude-gesture", "tool": tool,
+        backend._items["mcp_9"] = {"type": "mcpToolCall", "id": "mcp_9", "server": "piu", "tool": tool,
                                    "arguments": {}}
-        await backend._decide("mcpServer/elicitation/request", {"serverName": "claude-gesture", "message": "usar"})
+        await backend._decide("mcpServer/elicitation/request", {"serverName": "piu", "message": "usar"})
         check(f"ferramenta do Codex pelo servidor do projeto ({tool}): "
               + ("o usuário confirma" if unsure else "segue no modo automático"),
-              host.calls[-1] == ("mcp__claude-gesture", None, unsure), str(host.calls[-1]))
+              host.calls[-1] == ("mcp__piu", None, unsure), str(host.calls[-1]))
     await backend._decide("mcpServer/elicitation/request", {"serverName": "desconhecido", "message": "usar"})
     check("pedido do Codex sem ferramenta identificada é sempre do usuário",
           host.calls[-1] == ("mcp__desconhecido", None, True), str(host.calls[-1]))
@@ -1298,12 +1318,12 @@ def test_codex() -> None:
 def test_chat_session() -> None:
     from PySide6.QtCore import QCoreApplication
 
-    from claude_gesture_mcp.chat import ChatSession
+    from piu.chat import ChatSession
 
     app = QCoreApplication.instance() or QCoreApplication([])
     server = FakeServer()
     local.configured_servers = lambda _settings: FAKE_MCP
-    with open(os.environ["CLAUDE_GESTURE_CONFIG"], "w", encoding="utf-8") as fh:
+    with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as fh:
         json.dump({"log_dir": os.path.join(TMP, "logs"), "chat_provider": "ollama", "ollama_host": server.url,
                    "lmstudio_host": "http://127.0.0.1:9", "codex_path": os.path.join(TMP, "nao-existe.exe"),
                    "chat_models": {"ollama": "modelo-que-sumiu"}, "chat_efforts": {"ollama": "high"},
@@ -1341,7 +1361,7 @@ def test_chat_session() -> None:
         check("o modelo atual é o padrão do provedor", chat.current_model().id == "qwen3:8b" and chat.label == "Ollama")
         chat.set_model("gpt-oss:20b")
         chat.set_effort("high")
-        saved = json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))
+        saved = json.load(open(os.environ["PIU_CONFIG"], encoding="utf-8"))
         check("a escolha de modelo e inteligência é gravada",
               saved["chat_models"]["ollama"] == "gpt-oss:20b" and saved["chat_efforts"]["ollama"] == "high", str(saved))
         check("os níveis oferecidos são os do modelo escolhido", chat.efforts() == ["low", "medium", "high"])
@@ -1351,8 +1371,8 @@ def test_chat_session() -> None:
         chat.set_model("gpt-oss:20b")
         chat.set_effort("low")
         server.requests.clear()
-        server.plays = [[ollama_call("mcp__claude-gesture__type_text", {"text": "a"}),
-                         ollama_call("mcp__claude-gesture__type_text", {"text": "b"}), {"done": True}], ollama_say("Feito.")]
+        server.plays = [[ollama_call("mcp__piu__type_text", {"text": "a"}),
+                         ollama_call("mcp__piu__type_text", {"text": "b"}), {"done": True}], ollama_say("Feito.")]
         chat.send("digite a e b")
         check("o turno termina e a resposta chega à interface", pump(lambda: bool(seen["done"])) and seen["text"] == ["Feito."],
               f"{seen['done']} {seen['text']}")
@@ -1365,19 +1385,19 @@ def test_chat_session() -> None:
         chat.reset()  # conversa nova: o "Sempre" de antes não vale mais
         check("o modo automático começa desligado", chat.auto is False and chat._backend.auto is False)
         chat.set_auto(True)
-        saved = json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))
+        saved = json.load(open(os.environ["PIU_CONFIG"], encoding="utf-8"))
         check("ligar o modo automático grava a escolha e avisa a interface",
               chat.auto and saved["chat_auto"] is True and pump(lambda: chat._backend.auto), str(saved.get("chat_auto")))
         for key in ("ask", "done", "text"):
             seen[key].clear()
         server.requests.clear()
-        server.plays = [[ollama_call("mcp__claude-gesture__type_text", {"text": "c"}),
-                         ollama_call("PowerShell", {"command": "Remove-Item cgm-nao-existe.tmp"}), {"done": True}],
+        server.plays = [[ollama_call("mcp__piu__type_text", {"text": "c"}),
+                         ollama_call("PowerShell", {"command": "Remove-Item piu-nao-existe.tmp"}), {"done": True}],
                         ollama_say("Digitei; apagar ficou com você.")]
         chat.send("digite c e apague o temporário", context="Tela: você está no monitor 1, o único.")
         check("o turno no modo automático termina", pump(lambda: bool(seen["done"])), str(seen["done"]))
         check("no modo automático, digitar não pergunta e apagar ainda pede a confirmação",
-              seen["ask"] == [("PowerShell", "Executar no PowerShell: Remove-Item cgm-nao-existe.tmp")], str(seen["ask"]))
+              seen["ask"] == [("PowerShell", "Executar no PowerShell: Remove-Item piu-nao-existe.tmp")], str(seen["ask"]))
         said = [m["content"] for m in server.requests[0]["body"]["messages"] if m["role"] == "user"][-1]
         check("o contexto do mascote vai junto com a mensagem, depois do texto",
               said.startswith("digite c e apague o temporário") and said.rstrip().endswith("</contexto-do-mascote>")
@@ -1440,12 +1460,12 @@ def test_chat_session() -> None:
 
         check("não troca para um provedor igual ao atual", chat.set_provider("ollama") is False)
         check("troca de provedor muda o chat e grava", chat.set_provider("lmstudio") is True and chat.provider == "lmstudio"
-              and json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))["chat_provider"] == "lmstudio")
+              and json.load(open(os.environ["PIU_CONFIG"], encoding="utf-8"))["chat_provider"] == "lmstudio")
         chat.reset("ollama-x", provider="ollama")
         check("abrir uma conversa antiga volta para quem a criou", chat.provider == "ollama")
 
         # ---- modelo que a lista mostra, mas a conta não pode usar (o Fable para quem não tem o plano)
-        from claude_gesture_mcp.chat import ChatSession as Session, model_unavailable
+        from piu.chat import ChatSession as Session, model_unavailable
         refused = ("There's an issue with the selected model (gpt-oss:20b). It may not exist or you may not have "
                    "access to it. (model_not_found)")
         check("o erro de modelo sem acesso é reconhecido; outros erros não",
@@ -1455,7 +1475,7 @@ def test_chat_session() -> None:
         chat.set_model("gpt-oss:20b")
         seen["notice"].clear()
         chat._model_refused(refused)
-        saved = json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))
+        saved = json.load(open(os.environ["PIU_CONFIG"], encoding="utf-8"))
         hidden = saved.get("chat_unavailable_models", {})
         check("a conta recusar o modelo volta ao padrão, tira ele da lista e avisa",
               chat.model == "" and chat.catalog().model("gpt-oss:20b") is None
@@ -1494,7 +1514,7 @@ def test_claude_quick_profile() -> None:
 
     from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock
 
-    from claude_gesture_mcp.chat import ChatSession
+    from piu.chat import ChatSession
 
     class QuickClient:
         """O Claude Code de mentira: anota os pedidos de troca de modelo e de inteligência."""

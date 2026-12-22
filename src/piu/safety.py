@@ -34,7 +34,7 @@ class ControlState:
     do Claude ficam em arquivos na pasta de logs, visíveis para todas as instâncias:
 
     * ``PAUSED``: existe enquanto o controle está pausado.
-    * ``claude-active``: a data de modificação é o instante até o qual o Claude tem prioridade.
+    * ``ia-ativa``: a data de modificação é o instante até o qual o Claude tem prioridade.
     """
 
     BUSY_LIMIT = 60.0  # teto da prioridade se um processo morrer no meio de uma ação
@@ -49,7 +49,7 @@ class ControlState:
         self._lock = threading.Lock()
         self._log_path = os.path.join(log_dir, "actions.jsonl")
         self._pause_flag = os.path.join(log_dir, "PAUSED")
-        self._active_file = os.path.join(log_dir, "claude-active")
+        self._active_file = os.path.join(log_dir, "ia-ativa")
         try:
             os.makedirs(log_dir, exist_ok=True)
         except OSError:
@@ -215,7 +215,7 @@ class HotkeyListener:
             try:
                 mods, vk = _parse_hotkey(combo)
             except (ValueError, win32_input.InputError) as exc:
-                print(f"[claude-gesture] atalho inválido {combo!r}: {exc}", file=sys.stderr)
+                print(f"[piu] atalho inválido {combo!r}: {exc}", file=sys.stderr)
                 self.failed.append(combo)
                 continue
             if user32.RegisterHotKey(None, i, mods, vk):
@@ -231,7 +231,7 @@ class HotkeyListener:
                 try:
                     callbacks[msg.wParam]()
                 except Exception as exc:  # o atalho nunca pode derrubar a thread
-                    print(f"[claude-gesture] erro no atalho: {exc}", file=sys.stderr)
+                    print(f"[piu] erro no atalho: {exc}", file=sys.stderr)
         for i in callbacks:
             user32.UnregisterHotKey(None, i)
 
