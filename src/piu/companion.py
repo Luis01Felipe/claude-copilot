@@ -1754,6 +1754,12 @@ class Companion(QWidget):
         self._position_timer.setSingleShot(True)
         self._position_timer.setInterval(1500)
         self._position_timer.timeout.connect(self._save_position)
+        # Confere de tempos em tempos se a janela está mesmo no monitor do canto guardado. Com monitores de
+        # escalas diferentes, o Windows pode deixá-la em outro monitor sem o Qt saber.
+        self._place_guard = QTimer(self)
+        self._place_guard.setInterval(3000)
+        self._place_guard.timeout.connect(self._fix_native_place)
+        self._place_guard.start()
         self._frozen: QSize | None = None  # tamanho fixo da janela enquanto o painel é redimensionado
         self._syncing = False
         self._hold = False
@@ -2306,6 +2312,53 @@ class Companion(QWidget):
             if cloaked:
                 _cloak(hwnd, False)
         self._note_mascot_spot()
+
+    def _native_screen_ok(self) -> bool:
+        """True quando a janela está, para o Windows, no monitor onde fica o canto guardado. Sem como
+        saber (janela escondida, canto fora das telas), considera que está."""
+        if self._anchor is None or not self.isVisible():
+            return True
+        native = _window_rect(int(self.winId()))
+        corner = self._anchor - QPoint(1, 1)
+        screen = QGuiApplication.screenAt(corner)
+        if native is None or screen is None:
+            return True
+        # No Windows o Qt mantém o canto de cima, à esquerda, de cada tela em pixels de verdade; dentro dela,
+        # as medidas são multiplicadas pela escala.
+        origin, ratio = screen.geometry().topLeft(), screen.devicePixelRatio()
+        expected = _Point(origin.x() + round((corner.x() - origin.x()) * ratio),
+                          origin.y() + round((corner.y() - origin.y()) * ratio))
+        actual = _Point(native[2] - 1, native[3] - 1)
+        try:
+            user32 = ctypes.windll.user32
+            user32.MonitorFromPoint.restype = ctypes.c_void_p
+            user32.MonitorFromPoint.argtypes = [_Point, ctypes.c_uint32]
+            return user32.MonitorFromPoint(expected, 2) == user32.MonitorFromPoint(actual, 2)  # 2 = o mais próximo
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            return True
+
+    def _fix_native_place(self) -> bool:
+        """Devolve a janela ao monitor do canto guardado se o Windows a deixou em outro. True se corrigiu."""
+        if self._hold or self._syncing or self._frozen is not None or self._native_screen_ok():
+            return False
+        screen = QGuiApplication.screenAt(self._anchor - QPoint(1, 1))
+        # Esconder e mostrar de novo é como a janela abre no lugar certo: o Qt recria a posição e a escala a
+        # partir do canto guardado. Mover a janela visível entre telas de escalas diferentes deixa a escala errada.
+        self._syncing = True  # nada disso conta como o usuário arrastando o mascote
+        try:
+            self.hide()
+            handle = self.windowHandle()
+            if handle is not None and screen is not None:
+                handle.setScreen(screen)
+            size = self._frozen or self.layout().sizeHint()
+            self.setGeometry(QRect(self._anchor.x() - size.width(), self._anchor.y() - size.height(),
+                                   size.width(), size.height()))
+            self.show()
+        finally:
+            self._syncing = False
+        print(f"[mascote] a janela estava em outro monitor; voltou para {screen.name() if screen else '?'}",
+              file=sys.stderr)
+        return True
 
     def _note_mascot_spot(self) -> None:
         """Guarda onde o mascote fica em relação ao canto parado, enquanto o conteúdo está bem arrumado."""
@@ -4960,6 +5013,7 @@ class Companion(QWidget):
             target = QGuiApplication.screenAt(point if point is not None else QCursor.pos())
             if target is not None and target != (self.screen() or QGuiApplication.primaryScreen()):
                 self._jump_to(target)
+            self._fix_native_place()
         self.raise_()
         self.activateWindow()
         if not self.panel.isVisible():
