@@ -1676,6 +1676,7 @@ def main() -> None:
     check("a dica ensina a marcar com a moldura", "moldura" in marking.hint.text() and "Joinha" in marking.hint.text(),
           marking.hint.text())
     window._hand_timer.stop()  # daqui em diante o teste entrega os quadros das mãos
+    window._marker.reset()  # um quadro da câmera simulada pode ter chegado antes: a conta começa limpa
     clock = [time.monotonic() + 5.0]
     started: list = []
     window.recorder.start = lambda: started.append(True)

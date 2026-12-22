@@ -50,7 +50,7 @@ Fechar um aviso que pode não aparecer:
 [{"do":"click","on":"Agora não","optional":true,"timeout":1}]
 ```
 
-- **Não ponha `wait` entre os passos.** Clicar em "Salvar" já espera o "Salvar" aparecer. Para um resultado demorado, use `wait_for` com o texto ou a janela que você espera.
+- **Não ponha `wait` entre os passos.** Clicar em "Salvar" já espera o "Salvar" aparecer, e `read` depois de um clique espera a tela parar. Para um resultado demorado, use `wait_for` com o texto ou a janela que você espera.
 - **Não sabe que texto aparece quando termina?** Encerre a sequência depois do "Salvar" e olhe a captura. Na próxima vez, você já sabe. O Piu espera avisos como "Salvando…" sumirem, mas nem todo programa avisa.
 - **Coordenadas valem para a captura feita antes da chamada**, na sequência inteira. Se um passo muda a tela, os cliques por coordenada depois dele ficam para a próxima sequência.
 - **Dois elementos com o mesmo nome:** o Piu recusa e lista as referências (`e12`). Repita com a certa.

@@ -810,7 +810,11 @@ class Control:
                 if step.do == "screenshot":  # a captura sai no fim, depois do último passo
                     screen.wait_still(frame)
                     continue
-                waited = self.ready(check) if pressed and step.do in _ACTS else ""
+                waited = ""
+                if pressed and step.do == "read":  # ler logo depois do clique traria a página de antes
+                    screen.wait_still(frame, start=0.3, limit=1.5)
+                if pressed and (step.do in _ACTS or step.do == "read"):
+                    waited = self.ready(check)
                 pressed = step.do in ("click", "keys") or (step.do == "type" and step.enter)
                 said = waited + self.do(step, frame, check)
             except (*KNOWN, *self.stops) as exc:

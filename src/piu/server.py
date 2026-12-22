@@ -283,12 +283,15 @@ def _both(x: Optional[float], y: Optional[float]) -> None:
 def run_steps(
     steps: Annotated[list[steps.Step], Field(min_length=1, max_length=steps.MAX_STEPS,
                                              description="Os passos, em ordem. Cada um tem `do` e os campos dele.")],
-    screenshot_after: Annotated[bool, Field(description="Devolve uma captura no fim, com a tela parada.")] = True,
+    screenshot_after: Annotated[Optional[bool], Field(
+        description="Devolve uma captura no fim, com a tela parada. Omitido = sim, menos quando o último passo é "
+                    "`read`: aí o texto lido já mostra o resultado.")] = None,
 ):
     """Executa vários passos seguidos numa chamada só. É o jeito mais rápido de operar o computador.
 
-    Cada passo espera o elemento dele aparecer, então não ponha `wait` entre eles. Depois de salvar, enviar ou
-    carregar, use `wait_for` com o texto que aparece no fim; sem saber qual é, termine a sequência ali e olhe.
+    Cada passo espera o elemento dele aparecer, e `read` espera a tela parar: não ponha `wait` entre eles. Depois
+    de salvar, enviar ou carregar, use `wait_for` com o texto que aparece no fim; sem saber qual é, termine a
+    sequência ali e olhe.
     Para no primeiro problema e diz o que foi feito, o que falhou e o que ficou de fora. Antes de digitar, confere se o foco está no campo
     certo e volta a ele se o usuário mudou de janela.
 
@@ -304,6 +307,8 @@ def run_steps(
     r = rt()
     with _hands:
         ok, report = r.control.run(steps, r.state.check)
+    if screenshot_after is None:  # quem falhou precisa ver a tela para corrigir
+        screenshot_after = not ok or steps[-1].do != "read"
     return _finish(report if ok else f"{report}\nParei aqui. Corrija a partir do passo que falhou.", screenshot_after)
 
 

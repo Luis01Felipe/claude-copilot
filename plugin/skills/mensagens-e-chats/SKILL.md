@@ -10,6 +10,13 @@ Uma mensagem enviada não volta. O cuidado vale em dois pontos: **para quem** e 
 ## Ler a conversa
 
 - `screen_read(window="nome do app", end=true)` traz as últimas mensagens como texto. É muito mais rápido que rolar e fotografar.
+- Precisa de mais de uma conversa? Abra e leia todas numa sequência só. Cada `read` já espera a tela trocar:
+```json
+[{"do":"focus","window":"WhatsApp"},
+ {"do":"click","on":"item Dani"}, {"do":"read"},
+ {"do":"click","on":"item Bia"}, {"do":"read"}]
+```
+  A última que você abriu fica pronta para a resposta, com o destinatário já conferido.
 - Precisa de mensagens antigas? Use a busca do aplicativo (`ctrl+f`) ou aumente `max_chars`. Rolar tela por tela fica para o fim da lista.
 - Se houver um conector do serviço (Gmail, Slack, Google Chat), ele lê e escreve melhor que a tela.
 
