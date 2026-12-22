@@ -8,6 +8,10 @@ Quem fixa o aplicativo na barra de tarefas ou no menu Iniciar ganha do Windows u
 que fica como estava no dia em que foi fixada. ``repair`` também conserta essas cópias: uma cópia
 antiga abre um terminal por um instante antes do mascote.
 
+O ícone dos atalhos é o mascote com a aparência escolhida (modelo, cor, olhos e acessório). Ele fica
+na pasta de dados (``logs/icones``), com o nome tirado do próprio desenho: o Windows guarda os ícones
+em cache pelo caminho, e um caminho novo é o que faz a barra de tarefas mostrar o desenho novo.
+
     python -m claude_gesture_mcp.shortcuts install [--no-desktop] [--startup]
     python -m claude_gesture_mcp.shortcuts repair
     python -m claude_gesture_mcp.shortcuts remove
@@ -17,6 +21,8 @@ antiga abre um terminal por um instante antes do mascote.
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import io
 import json
 import os
 import subprocess
@@ -24,12 +30,14 @@ import sys
 from pathlib import Path
 
 from . import launch
-from .config import PROJECT_ROOT
+from .config import PROJECT_ROOT, load_settings
 
 APP_NAME = "Claude Copilot"
 DESCRIPTION = "Mascote do Claude: chat, voz, gestos e controle do computador"
 LAUNCHER = Path(launch.__file__).resolve()
 ICON = Path(__file__).resolve().parent / "assets" / "gesto.ico"
+ICON_FOLDER = "icones"  # dentro da pasta de dados: o ícone com a aparência escolhida
+ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 MINIMIZED = "--minimized"
 # CSIDL de cada lugar: Programs, DesktopDirectory, Startup (todos do usuário atual).
 PLACES = {"menu": 0x0002, "desktop": 0x0010, "startup": 0x0007}
@@ -49,6 +57,13 @@ _READ = (
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
     "@{target = $s.TargetPath; args = $s.Arguments; folder = $s.WorkingDirectory;"
     " icon = $s.IconLocation; description = $s.Description} | ConvertTo-Json -Compress"
+)
+
+
+_SET_ICON = (
+    "$sh = New-Object -ComObject WScript.Shell;"
+    "foreach ($link in ($env:CGM_LINKS -split [char]10)) {"
+    " if ($link) { $s = $sh.CreateShortcut($link); $s.IconLocation = $env:CGM_ICON; $s.Save() } }"
 )
 
 
@@ -118,7 +133,7 @@ def _write(path: Path, place: str) -> None:
     """Grava em ``path`` o atalho que abre o mascote do jeito de ``place``."""
     _powershell(_CREATE, {
         "CGM_LINK": str(path), "CGM_TARGET": str(launcher()), "CGM_ARGS": arguments(place),
-        "CGM_DIR": str(PROJECT_ROOT), "CGM_ICON": f"{ICON},0", "CGM_DESC": DESCRIPTION,
+        "CGM_DIR": str(PROJECT_ROOT), "CGM_ICON": f"{current_icon()},0", "CGM_DESC": DESCRIPTION,
     })
 
 
@@ -197,6 +212,85 @@ def repair_pinned(base: str | os.PathLike | None = None) -> list[Path]:
             _write(Path(item["path"]), item["place"])
             fixed.append(Path(item["path"]))
     return fixed
+
+
+def icon_folder(log_dir: str | os.PathLike | None = None) -> Path:
+    """A pasta do ícone com a aparência escolhida, dentro da pasta de dados."""
+    if log_dir is None:
+        try:
+            log_dir = load_settings().log_dir
+        except (OSError, ValueError):
+            log_dir = PROJECT_ROOT / "logs"
+    return Path(log_dir) / ICON_FOLDER
+
+
+def current_icon(folder: str | os.PathLike | None = None) -> Path:
+    """O ícone que os atalhos usam: o da aparência escolhida, se já foi gravado; senão, o do aplicativo."""
+    root = icon_folder() if folder is None else Path(folder)
+    try:
+        found = sorted(root.glob("mascote-*.ico"), key=lambda path: path.stat().st_mtime)
+    except OSError:
+        found = []
+    return found[-1] if found else ICON
+
+
+def icon_for(png: bytes, folder: str | os.PathLike) -> tuple[Path, bool]:
+    """O .ico do desenho em ``png`` (o mascote num quadrado transparente), gravado em ``folder`` se ainda
+    não existe. Os ícones de aparências anteriores são apagados. Devolve (caminho, se foi gravado agora)."""
+    from PIL import Image  # só aqui: o resto dos atalhos não precisa dele
+
+    root = Path(folder)
+    path = root / f"mascote-{hashlib.sha1(png).hexdigest()[:12]}.ico"
+    created = not path.is_file()
+    if created:
+        image = Image.open(io.BytesIO(png)).convert("RGBA")
+        box = image.getbbox()  # só o desenho, sem a margem transparente, para ele encher o ícone
+        if box:
+            image = image.crop(box)
+        side = round(max(image.size) * 1.06)
+        square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        square.paste(image, ((side - image.width) // 2, (side - image.height) // 2), image)
+        root.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".tmp")
+        square.resize((256, 256), Image.LANCZOS).save(partial, format="ICO", sizes=[(n, n) for n in ICON_SIZES])
+        os.replace(partial, path)
+    for old in root.glob("mascote-*.ico"):
+        if old != path:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return path, created
+
+
+def ours() -> list[Path]:
+    """Os atalhos desta instalação que existem: menu Iniciar, área de trabalho, Inicializar e os fixados."""
+    found = []
+    here = _here()
+    for place in PLACES:
+        try:
+            if exists(place) and os.path.normcase(os.path.normpath(read(link_path(place)).get("folder") or "")) == here:
+                found.append(link_path(place))
+        except (ShortcutError, ValueError, OSError):
+            continue
+    try:
+        found += [Path(item["path"]) for item in pinned()]
+    except (ShortcutError, OSError):
+        pass
+    return found
+
+
+def set_icon(icon: str | os.PathLike, links: list | None = None) -> list[Path]:
+    """Troca o ícone dos atalhos (``links``, ou todos os desta instalação) e avisa o Windows, que
+    redesenha o menu Iniciar, a área de trabalho e a barra de tarefas. Devolve os atalhos trocados."""
+    targets = ours() if links is None else [Path(link) for link in links]
+    if targets:
+        _powershell(_SET_ICON, {"CGM_LINKS": "\n".join(str(link) for link in targets), "CGM_ICON": f"{icon},0"})
+        try:
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED: refaz os ícones
+        except (AttributeError, OSError):
+            pass
+    return targets
 
 
 def repair() -> list[str]:

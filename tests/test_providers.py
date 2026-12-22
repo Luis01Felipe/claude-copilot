@@ -9,6 +9,7 @@ por servidores locais que seguem o protocolo documentado de cada um.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import struct
@@ -245,6 +246,44 @@ def test_launch() -> None:
               all(os.path.normcase(item["target"]) == os.path.normcase(old_target) for item in untouched)
               and untouched[0]["args"] == "-m http.server", str(untouched))
         check("atalho fixado já certo não é refeito de novo", shortcuts.repair() == [])
+
+        # O ícone dos atalhos segue a aparência do mascote: um .ico por desenho, na pasta de dados.
+        from PIL import Image
+        icons = Path(TMP) / "icones"
+        check("sem ícone gravado, os atalhos usam o do aplicativo", shortcuts.current_icon(icons) == shortcuts.ICON)
+        drawing = io.BytesIO()
+        Image.new("RGBA", (300, 200), (0, 0, 0, 0)).save(drawing, "PNG")
+        blank = drawing.getvalue()
+        drawing = io.BytesIO()
+        picture = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
+        picture.paste((60, 120, 220, 255), (100, 20, 200, 180))
+        picture.save(drawing, "PNG")
+        first, created = shortcuts.icon_for(drawing.getvalue(), icons)
+        with Image.open(first) as ico:
+            sizes = sorted(ico.info.get("sizes", set()))
+            ico.size = (256, 256)
+            middle = ico.convert("RGBA").getpixel((128, 128))
+        check("o desenho vira um .ico com todos os tamanhos, cheio e centrado",
+              created and first.name.startswith("mascote-") and (16, 16) in sizes and (256, 256) in sizes
+              and middle[3] == 255 and shortcuts.current_icon(icons) == first, f"{first} {sizes} {middle}")
+        again, created_again = shortcuts.icon_for(drawing.getvalue(), icons)
+        check("o mesmo desenho não grava de novo", again == first and not created_again)
+        second, _ = shortcuts.icon_for(blank, icons)
+        check("outro desenho ganha outro nome e apaga o anterior",
+              second != first and not first.exists() and sorted(icons.iterdir()) == [second])
+        mine_links = [links["meu"][0], links["minimizado"][0]]
+        changed = shortcuts.set_icon(second, mine_links)
+        icon_of = {link.name: shortcuts._powershell(
+            "(New-Object -ComObject WScript.Shell).CreateShortcut($env:CGM_LINK).IconLocation",
+            {"CGM_LINK": str(link)}).strip() for link, _args, _where in links.values()}
+        check("trocar o ícone muda só os atalhos pedidos",
+              changed == mine_links and icon_of["Claude Copilot.lnk"] == f"{second},0"
+              and icon_of["Copilot minimizado.lnk"] == f"{second},0"
+              and icon_of["Outro.lnk"] == f"{shortcuts.ICON},0", str(icon_of))
+        found = sorted(f"{link.parent.name}/{link.name}" for link in shortcuts.ours())
+        check("os atalhos desta instalação são o do menu e os fixados, sem os de outra cópia ou programa",
+              found == ["TaskBar/Claude Copilot.lnk", "TaskBar/Copilot minimizado.lnk", "menu/Claude Copilot.lnk"],
+              str(found))
     finally:
         shortcuts.folder, shortcuts.pinned_folder = real_folder, real_pinned
 

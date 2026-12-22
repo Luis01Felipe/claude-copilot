@@ -9,6 +9,7 @@ falam com ele por ``ipc``.
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import html
 import os
 import re
@@ -40,7 +41,7 @@ def _prepare_process(log_dir: str) -> None:
 
 
 from PySide6.QtCore import (  # noqa: E402
-    QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal,
+    QBuffer, QEvent, QIODevice, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (  # noqa: E402
     QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen,
@@ -1642,6 +1643,12 @@ class Companion(QWidget):
         self.look = looks.Look.from_settings(settings)
         set_look(self.look)
         self._apply_icon()
+        # o ícone dos atalhos (menu Iniciar, área de trabalho, barra de tarefas) segue a aparência, um
+        # instante depois da última troca, para quem passa pelas opções não refazer os atalhos a cada clique
+        self._icon_timer = QTimer(self)
+        self._icon_timer.setSingleShot(True)
+        self._icon_timer.setInterval(1200)
+        self._icon_timer.timeout.connect(self.sync_shortcut_icon)
         self.state = ControlState(settings.claude_priority_seconds, settings.log_dir)
         self.camera = Camera(settings.camera_index, settings.camera_width, settings.camera_height)
         self.engine = GestureEngine(settings, self.camera, self.state)
@@ -2737,13 +2744,13 @@ class Companion(QWidget):
         picker = LookPicker(self.look, self.k, self.mascot.light)
         picker.changed.connect(self.set_look)
         menu.box.addWidget(picker)
-        menu.note("Dá para pedir também: “fica azul”, “põe óculos”, “tema DJ”.")
+        menu.note("Dá para pedir também: “modelo pinguim”, “fica azul”, “põe óculos”, “tema DJ”.")
         self._look_menu = menu
         self._open_popover(menu, self.btn_menu, align_right=True)
 
     def set_look(self, look: looks.Look) -> None:
         """Troca a aparência do mascote: o corpo, o rosto dos avisos e o ícone da janela mudam na hora."""
-        look = looks.Look.of(look.color, look.eyes, look.accessory)
+        look = looks.Look.of(look.color, look.eyes, look.accessory, look.design)
         self.look = look
         set_look(look)
         changes = look.config()
@@ -2757,6 +2764,7 @@ class Companion(QWidget):
         for card in self.findChildren(ProblemCard):
             card.face.setPixmap(face_pixmap(card.mood, card.face.width()))
         self._apply_icon()
+        self._icon_timer.start()
         self._happy_until = time.monotonic() + 1.5
 
     def _apply_icon(self) -> None:
@@ -2771,6 +2779,28 @@ class Companion(QWidget):
         for side in (16, 24, 32, 48, 64, 128, 256):
             icon.addPixmap(icon_pixmap(side, self.look))
         app.setWindowIcon(icon)
+
+    def sync_shortcut_icon(self) -> threading.Thread:
+        """Grava o ícone com a aparência de agora e troca o dos atalhos, se ele mudou. O desenho é feito
+        aqui (o Qt só desenha na thread da janela); o arquivo e os atalhos, numa thread à parte."""
+        picture = icon_pixmap(256, self.look)
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        picture.save(buffer, "PNG")
+        png = bytes(buffer.data())
+        folder = shortcuts.icon_folder(self.settings.log_dir)
+
+        def work() -> None:
+            try:
+                path, created = shortcuts.icon_for(png, folder)
+                if created:
+                    shortcuts.set_icon(path)
+            except (shortcuts.ShortcutError, OSError, ValueError) as exc:
+                print(f"[mascote] não troquei o ícone dos atalhos: {exc}", file=sys.stderr)
+
+        worker = threading.Thread(target=work, name="shortcut-icon", daemon=True)
+        worker.start()
+        return worker
 
     def start_name_dictation(self) -> None:
         """Ditar o nome, sem teclado: o próximo texto do microfone vira o nome do mascote."""
@@ -3955,6 +3985,7 @@ class Companion(QWidget):
         if page == "look":
             current = self.look
             return "Aparência", [
+                {"label": "Modelo", "go": "look_design", "value": looks.DESIGNS[current.design]},
                 {"label": "Tema", "go": "look_theme", "value": looks.THEMES[current.theme()][0] if current.theme()
                  else "Personalizado"},
                 {"label": "Cor do corpo", "go": "look_color", "value": current.color_name()},
@@ -3970,17 +4001,16 @@ class Companion(QWidget):
                 title = "Tema"
             else:
                 options = {"color": {key: name for key, (name, *_rest) in looks.COLORS.items()},
-                           "eyes": looks.EYES, "accessory": looks.ACCESSORIES}[kind]
+                           "eyes": looks.EYES, "accessory": looks.ACCESSORIES, "design": looks.DESIGNS}[kind]
                 chosen = getattr(current, kind)
-                title = {"color": "Cor do corpo", "eyes": "Olhos", "accessory": "Acessório"}[kind]
+                title = {"color": "Cor do corpo", "eyes": "Olhos", "accessory": "Acessório",
+                         "design": "Modelo"}[kind]
 
             def choose(key: str, kind: str = kind) -> None:
                 if kind == "theme":
-                    self.set_look(looks.Look.theme_look(key))
+                    self.set_look(self.look.with_theme(key))
                 else:
-                    values = {"color": self.look.color, "eyes": self.look.eyes, "accessory": self.look.accessory}
-                    values[kind] = key
-                    self.set_look(looks.Look(**values))
+                    self.set_look(dataclasses.replace(self.look, **{kind: key}))
 
             # a escolha já aparece no mascote: o menu fica aberto para comparar
             return title, [{"label": name, "value": mark(key == chosen), "stay": True,
@@ -5095,6 +5125,7 @@ class Companion(QWidget):
         QTimer.singleShot(1500, self.chat.warm_up)
         # Atalhos criados por versões antigas abriam um terminal junto: são refeitos sem ninguém pedir.
         threading.Thread(target=shortcuts.repair, name="shortcut-repair", daemon=True).start()
+        self.sync_shortcut_icon()  # a primeira abertura de uma versão nova também troca o ícone antigo
         self._report_update()
         if s.auto_update:  # confere depois de tudo carregado, para não atrasar a abertura
             QTimer.singleShot(6000, lambda: self.check_update("startup"))
