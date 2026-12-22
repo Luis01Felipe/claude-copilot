@@ -84,7 +84,7 @@ class CodexBackend(Backend):
         from .. import __version__
 
         await self._request("initialize", {
-            "clientInfo": {"name": "claude_copilot", "title": "Claude Copilot", "version": __version__},
+            "clientInfo": {"name": "piu", "title": "Piu", "version": __version__},
         })
         self._notify("initialized", {})
 

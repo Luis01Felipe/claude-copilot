@@ -12,6 +12,8 @@ que a conta ou a máquina tem: nada é fixo no código.
 from __future__ import annotations
 
 import asyncio
+import datetime
+import re
 import sys
 import threading
 
@@ -24,6 +26,16 @@ from .providers.base import (  # noqa: F401 - reexportados: o resto do projeto e
     AUTO_ALLOW, EFFORT_LABELS, LOGIN_NEEDED, PREFIX, STEP_LIMIT, SYSTEM_PROMPT, describe, risky, with_context,
 )
 from .providers.claude import BUILTIN_AUTO, BUILTIN_TOOLS  # noqa: F401
+
+
+UNAVAILABLE_DAYS = 7  # um modelo recusado volta a aparecer depois disso: o plano pode ter mudado
+_UNAVAILABLE = re.compile(r"model_not_found|issue with the selected model|may not have access to it|"
+                          r"model not found|not available (?:on|for|in) your (?:plan|account|organization)", re.I)
+
+
+def model_unavailable(detail: str) -> bool:
+    """O erro do turno diz que a conta não pode usar o modelo escolhido?"""
+    return bool(_UNAVAILABLE.search(detail or ""))
 
 
 class ChatSession(QObject):
@@ -49,6 +61,9 @@ class ChatSession(QObject):
         if settings.mascot_model and "claude" not in self._models:
             self._models["claude"] = settings.mascot_model  # configuração antiga
         self._catalogs: dict[str, Catalog] = {}
+        # "provedor:plano|modelo" -> dia em que a conta recusou o modelo (AAAA-MM-DD)
+        self._unavailable: dict[str, str] = {str(key): str(day) for key, day
+                                             in dict(settings.chat_unavailable_models or {}).items()}
         self._statuses: list[ProviderStatus] = [
             ProviderStatus(name, providers.LABELS[name], name == self.provider) for name in providers.ORDER]
         self._always: set[str] = set()
@@ -320,9 +335,9 @@ class ChatSession(QObject):
             print(f"[mascote] não li os modelos de {provider}: {exc}", file=sys.stderr)
             self.catalog_changed.emit()
             return
-        self._catalogs[provider] = catalog
+        self._catalogs[provider] = self._without_unavailable(provider, catalog)
         if backend is self._backend:
-            self._validate(catalog)
+            self._validate(self._catalogs[provider])
         self.catalog_changed.emit()
 
     async def _reload(self) -> None:
@@ -336,6 +351,53 @@ class ChatSession(QObject):
             print(f"[mascote] ao reabrir o provedor: {exc}", file=sys.stderr)
         backend.resume = session
         await self._refresh()
+
+    # ------------------------------------------------ modelos sem acesso
+    def _account_key(self, provider: str, catalog: Catalog | None = None) -> str:
+        catalog = catalog if catalog is not None else self._catalogs.get(provider) or Catalog()
+        return f"{provider}:{catalog.account}"
+
+    def _without_unavailable(self, provider: str, catalog: Catalog) -> Catalog:
+        """O catálogo sem os modelos que esta conta já recusou nos últimos dias. O padrão nunca sai."""
+        prefix = self._account_key(provider, catalog) + "|"
+        today = datetime.date.today()
+        fresh = set()
+        for key, day in self._unavailable.items():
+            if not key.startswith(prefix):
+                continue
+            try:
+                if (today - datetime.date.fromisoformat(day)).days < UNAVAILABLE_DAYS:
+                    fresh.add(key[len(prefix):])
+            except ValueError:
+                continue
+        if not fresh:
+            return catalog
+        models = [model for model in catalog.models if model.is_default or model.id not in fresh]
+        return Catalog(models, catalog.skills, catalog.account)
+
+    def _model_refused(self, detail: str) -> None:
+        """A IA disse que a conta não tem o modelo escolhido: volta ao padrão e tira ele da lista."""
+        model = self.current_model()
+        if model is None or model.is_default or not self.model:
+            return
+        self._unavailable[f"{self._account_key(self.provider)}|{model.id}"] = datetime.date.today().isoformat()
+        self.settings.chat_unavailable_models = dict(self._unavailable)
+        try:
+            save_settings({"chat_unavailable_models": self.settings.chat_unavailable_models})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o modelo sem acesso: {exc}", file=sys.stderr)
+        catalog = self._catalogs.get(self.provider)
+        if catalog is not None:
+            self._catalogs[self.provider] = self._without_unavailable(self.provider, catalog)
+        self._models[self.provider] = ""
+        self._persist()
+        self._backend.model = ""
+        default = self.catalog().default()
+        back = f" ({default.short or default.label})" if default is not None and (default.short or default.label) else ""
+        self.notice.emit(f"A sua conta não tem acesso ao {model.label}. Voltei para o modelo padrão{back} "
+                         "e tirei ele da lista. Envie de novo.")
+        asyncio.run_coroutine_threadsafe(self._apply_async(self._backend, self.model, self.effort), self._loop)
+        self.catalog_changed.emit()
 
     def _validate(self, catalog: Catalog) -> None:
         """Descarta um modelo ou nível guardado que esta conta ou esta máquina não tem mais."""
@@ -392,6 +454,8 @@ class ChatSession(QObject):
             self._settle()
             self._spontaneous = False
             self._busy = False
+            if error and model_unavailable(detail):
+                self._model_refused(detail)
             self.busy_changed.emit(False)
             self.turn_finished.emit(error, detail)
 

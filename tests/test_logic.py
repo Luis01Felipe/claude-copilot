@@ -16,7 +16,7 @@ from claude_gesture_mcp import screen, win32_input  # noqa: E402
 from claude_gesture_mcp.gesture_logic import (  # noqa: E402
     FRAME_HOLD_SECONDS,
     SWIPE_COOLDOWN_SECONDS,
-    CopilotLogic,
+    GestureLogic,
     FingerMenu,
     HandMarker,
     PoseCommands,
@@ -98,7 +98,7 @@ def frame_hands(gap: float = 0.25) -> list[list[P]]:
     return [hand(L_SHAPE, dx=-gap, scale=0.7), mirrored(hand(L_SHAPE, dx=-gap, scale=0.7))]
 
 
-def run(logic: CopilotLogic, hands_at, seconds: float, start: float = 0.0) -> tuple[list[tuple], float]:
+def run(logic: GestureLogic, hands_at, seconds: float, start: float = 0.0) -> tuple[list[tuple], float]:
     """Roda a lógica a 30 quadros por segundo. ``hands_at(t)`` devolve as mãos do instante t."""
     events: list[tuple] = []
     frames = round(seconds * FPS)
@@ -136,7 +136,7 @@ def test_frame_needs_two_hands_apart():
 
 
 def test_frame_fires_once_after_the_hold():
-    logic = CopilotLogic()
+    logic = GestureLogic()
     events, t = run(logic, lambda _t: frame_hands(), FRAME_HOLD_SECONDS - 0.1)
     assert events == [], "antes de segurar o tempo todo não captura"
     events, t = run(logic, lambda _t: frame_hands(), 0.3, start=t)
@@ -149,14 +149,14 @@ def test_frame_fires_once_after_the_hold():
 
 
 def test_frame_survives_lost_frames():
-    logic = CopilotLogic()
+    logic = GestureLogic()
     # O detector perde a mão por um ou dois quadros de vez em quando: a contagem não recomeça.
     events, _ = run(logic, lambda t: [] if round(t * FPS) % 5 == 0 else frame_hands(), 1.0)
     assert events == [("frame",)], events
 
 
 def test_frame_status_guides_the_user():
-    logic = CopilotLogic()
+    logic = GestureLogic()
     res = logic.step(frame_hands(), 0.0)
     assert "segure" in res.status and res.box is not None and res.progress == 0.0
     res = logic.step(frame_hands(), 0.25)
@@ -319,7 +319,7 @@ def fired(steps) -> list:
 
 
 def test_open_palm_held_still_calls_the_menu_once():
-    logic = CopilotLogic()
+    logic = GestureLogic()
     events, t = run(logic, lambda t: [hand(OPEN)], 1.0)
     assert events == [], "a mão aberta precisa ficar parada mais de um segundo: gesticular não abre o menu"
     res = logic.step([hand(OPEN)], t)
@@ -332,19 +332,19 @@ def test_open_palm_held_still_calls_the_menu_once():
 
 
 def test_moving_open_palm_does_not_call_the_menu():
-    events, _ = run(CopilotLogic(), lambda t: [hand(OPEN, dx=-0.3 + 0.2 * t)], 3.0)
+    events, _ = run(GestureLogic(), lambda t: [hand(OPEN, dx=-0.3 + 0.2 * t)], 3.0)
     assert events == [], events
 
 
 def test_only_one_open_hand_calls_the_menu():
     for name, hands in (("punho", [hand(FIST)]), ("apontando", [hand(POINTING)]),
                         ("duas mãos abertas", [hand(OPEN, dx=-0.2), mirrored(hand(OPEN, dx=-0.2))])):
-        events, _ = run(CopilotLogic(), lambda t, hands=hands: hands, 2.0)
+        events, _ = run(GestureLogic(), lambda t, hands=hands: hands, 2.0)
         assert ("palm",) not in events, name
 
 
 def test_hand_that_swiped_does_not_call_the_menu_when_it_stops():
-    events, _ = run(CopilotLogic(), moving(0.2, 0.8, 0.35), 2.5)  # passa e fica parada, aberta
+    events, _ = run(GestureLogic(), moving(0.2, 0.8, 0.35), 2.5)  # passa e fica parada, aberta
     assert events == [("swipe", "left")], events
 
 
@@ -441,25 +441,25 @@ def moving(x0: float, x1: float, seconds: float, shape=OPEN, y_shift: float = 0.
 
 def test_swipe_direction_is_the_users_side():
     # A câmera não é espelhada: a mão que anda para a direita na imagem foi para a esquerda do usuário.
-    events, t = run(CopilotLogic(), moving(0.2, 0.8, 0.35), 0.6)
+    events, t = run(GestureLogic(), moving(0.2, 0.8, 0.35), 0.6)
     assert events == [("swipe", "left")], events
-    events, _ = run(CopilotLogic(), moving(0.8, 0.2, 0.35), 0.6)
+    events, _ = run(GestureLogic(), moving(0.8, 0.2, 0.35), 0.6)
     assert events == [("swipe", "right")], events
 
 
 def test_swipe_ignores_what_is_not_a_swipe():
-    assert run(CopilotLogic(), moving(0.2, 0.8, 2.5), 3.0)[0] == [], "mão devagar não é passar a mão"
-    assert run(CopilotLogic(), moving(0.5, 0.56, 0.3, y_shift=-0.4), 0.6)[0] == [], "levantar a mão não conta"
-    assert run(CopilotLogic(), moving(0.2, 0.8, 0.35, shape=FIST), 0.6)[0] == [], "mão fechada não conta"
-    assert run(CopilotLogic(), moving(0.2, 0.35, 0.2), 0.6)[0] == [], "movimento curto não conta"
+    assert run(GestureLogic(), moving(0.2, 0.8, 2.5), 3.0)[0] == [], "mão devagar não é passar a mão"
+    assert run(GestureLogic(), moving(0.5, 0.56, 0.3, y_shift=-0.4), 0.6)[0] == [], "levantar a mão não conta"
+    assert run(GestureLogic(), moving(0.2, 0.8, 0.35, shape=FIST), 0.6)[0] == [], "mão fechada não conta"
+    assert run(GestureLogic(), moving(0.2, 0.35, 0.2), 0.6)[0] == [], "movimento curto não conta"
 
     def two(t: float) -> list[list[P]]:
         return moving(0.2, 0.8, 0.35)(t) + [hand(OPEN, dx=0.3, dy=0.1, scale=0.6)]
-    assert run(CopilotLogic(), two, 0.6)[0] == [], "com duas mãos à vista não é passar a mão"
+    assert run(GestureLogic(), two, 0.6)[0] == [], "com duas mãos à vista não é passar a mão"
 
 
 def test_swipe_waits_before_the_next():
-    logic = CopilotLogic()
+    logic = GestureLogic()
     events, t = run(logic, moving(0.2, 0.8, 0.3), 0.5)
     assert events == [("swipe", "left")]
     events, t = run(logic, moving(0.8, 0.2, 0.3), 0.5, start=t)
@@ -479,7 +479,7 @@ def test_swipe_detector_follows_only_an_open_hand():
 
 
 def replay(name: str) -> list[tuple]:
-    logic = CopilotLogic()
+    logic = GestureLogic()
     events: list[tuple] = []
     for t, hands in recorded(name):
         events += logic.step(hands, t).events
@@ -502,7 +502,7 @@ def test_dominant_hand_is_the_largest():
     small = hand(OPEN, scale=0.5, dx=0.3)
     big = hand(FIST)
     assert dominant_hand([small, big]) == 1
-    res = CopilotLogic().step([small, big], 0.0)
+    res = GestureLogic().step([small, big], 0.0)
     assert res.hand.pose == "fist", "a pose mostrada é a da mão mais próxima da câmera"
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -278,7 +279,7 @@ def test_shortcuts() -> None:
     path = shortcuts.create("menu", menu)
     info = shortcuts.read(path)
     check("atalho do menu abre o mascote sem console, na pasta do projeto e com o ícone",
-          path.name == "Claude Copilot.lnk" and shortcuts.exists("menu", menu)
+          path.name == "Piu.lnk" and shortcuts.exists("menu", menu)
           and info["target"].lower().endswith("pythonw.exe")
           and info["args"] in (f'"{shortcuts.LAUNCHER}"', "-m claude_gesture_mcp.companion")
           and os.path.samefile(info["folder"], shortcuts.PROJECT_ROOT) and "gesto.ico" in info["icon"], str(info))
@@ -288,7 +289,7 @@ def test_shortcuts() -> None:
           info["args"] in (f'"{shortcuts.LAUNCHER}" --minimized', "-m claude_gesture_mcp.companion --minimized"),
           info["args"])
     shortcuts.create("startup", startup)
-    check("criar de novo só refaz o atalho", os.listdir(startup) == ["Claude Copilot.lnk"], str(os.listdir(startup)))
+    check("criar de novo só refaz o atalho", os.listdir(startup) == ["Piu.lnk"], str(os.listdir(startup)))
     check("remover apaga o atalho e avisa quando não havia nenhum",
           shortcuts.remove("startup", startup) is True and not shortcuts.exists("startup", startup)
           and shortcuts.remove("startup", startup) is False)
@@ -389,6 +390,11 @@ def test_errors() -> None:
           overloaded.kind == "overloaded" and errors.RETRY in overloaded.actions and "{" not in overloaded.body
           and "{" not in overloaded.title, str(overloaded))
     check("o erro original fica nos detalhes", "overloaded_error" in overloaded.detail)
+    no_access = errors.explain("There's an issue with the selected model (claude-fable-5-2). It may not exist or you "
+                               "may not have access to it. (model_not_found)", "o Claude")
+    check("modelo que a conta não tem vira aviso em português, sem o texto em inglês, e oferece tentar de novo",
+          no_access.kind == "model" and "conta" in no_access.title and "issue" not in no_access.body
+          and errors.RETRY in no_access.actions and errors.MODEL in no_access.actions, str(no_access))
     check("o 401 dentro do request_id não vira login vencido", overloaded.kind != "login")
     check("muitos pedidos", kind('API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}') == "rate")
     limit = errors.explain("Claude AI usage limit reached|1766070000", "o Claude")
@@ -426,7 +432,8 @@ def test_name() -> None:
     check("o nome é limpo e cortado", talk.clean_name("  Eric   Jr.  ") == "Eric Jr"
           and len(talk.clean_name("a" * 40)) == talk.NAME_MAX and talk.clean_name("{Bia}") == "Bia")
     context = base.mascot_context({"name": "Eric Jr"})
-    check("a IA recebe o nome dado pelo usuário", "“Eric Jr”" in context and "Atenda por ele" in context, context)
+    check("a IA recebe o nome do mascote", "“Eric Jr”" in context and "Atenda por ele" in context, context)
+    check("o nome padrão do mascote é Piu", talk.DEFAULT_NAME == "Piu")
     check("sem nome, nada entra no contexto", "nome" not in base.mascot_context({}).lower())
     check("o nome tem um valor padrão no config", Settings().mascot_name == "")
 
@@ -539,7 +546,9 @@ def test_look() -> None:
     body, dark = mascot.body_colors(Look())
     arms = paint(lambda p: mascot.draw_arms(p, 1.0, body, dark))
     left_only = paint(lambda p: mascot.draw_arms(p, 1.0, body, dark, right=False))
-    near = lambda c, ref: max(abs(c.red() - ref.red()), abs(c.green() - ref.green()), abs(c.blue() - ref.blue())) < 12
+    def near(c, ref):
+        return max(abs(c.red() - ref.red()), abs(c.green() - ref.green()), abs(c.blue() - ref.blue())) < 12
+
     check("os dois bracinhos aparecem na cor do corpo, com contorno mais escuro",
           near(arms.pixelColor(29, 90), body) and near(arms.pixelColor(87, 90), body)
           and arms.pixelColor(24, 90).lightness() < body.lightness())
@@ -1108,11 +1117,14 @@ def test_updater() -> None:
           and not updater.is_newer("1.2.9", "1.3.0") and not updater.is_newer("lixo", "1.0.0"))
     check("a versão instalada é lida do código da pasta",
           updater.installed_version(ROOT) == __version__, updater.installed_version(ROOT))
+    check("o repositório se chama piu",  updater.REPO == "Luis01Felipe/piu")
     check("o endereço do repositório é reconhecido por https e por ssh, e outro não passa",
-          updater.same_repo("https://github.com/Luis01Felipe/claude-copilot.git", updater.REPO)
-          and updater.same_repo("git@github.com:luis01felipe/claude-copilot", updater.REPO)
-          and not updater.same_repo("https://github.com/outro/claude-copilot.git", updater.REPO)
-          and not updater.same_repo("https://exemplo.com/x/Luis01Felipe/claude-copilot", updater.REPO))
+          updater.same_repo("https://github.com/Luis01Felipe/piu.git", updater.REPO)
+          and updater.same_repo("git@github.com:luis01felipe/piu", updater.REPO)
+          and not updater.same_repo("https://github.com/outro/piu.git", updater.REPO)
+          and not updater.same_repo("https://exemplo.com/x/Luis01Felipe/piu", updater.REPO))
+    check("o nome antigo do repositório continua valendo para as cópias clonadas com ele",
+          "Luis01Felipe/claude-copilot" in updater.OLD_REPOS)
 
     # ---- o GitHub, simulado
     answers: dict = {"code": 200, "body": {}}
@@ -1398,6 +1410,38 @@ def test_ipc() -> None:
     except ipc.CompanionError:
         failed = True
     check("chamar sem mascote aberto falha com erro claro", failed)
+
+    # Um mascote de versão anterior que ficou aberto durante a atualização dá lugar ao novo.
+    check("o registro sem versão, de antes da 1.10.1, conta como versão anterior",
+          ipc.outdated({"pid": 1}) and ipc.outdated({"version": "1.9.2"})
+          and not ipc.outdated({"version": __version__}) and not ipc.outdated(None))
+    old = os.path.join(TMP, "antigo")
+    child = subprocess.Popen([sys.executable, "-c", (
+        "import json, sys, threading, time\n"
+        "from claude_gesture_mcp import ipc\n"
+        "done = threading.Event()\n"
+        "def handler(target, method, args, kwargs):\n"
+        "    if method == 'quit':\n"
+        "        done.set()\n"
+        "    return True\n"
+        "server = ipc.CompanionServer(sys.argv[1], handler)\n"
+        "path = ipc.info_path(sys.argv[1])\n"
+        "info = json.load(open(path, encoding='utf-8'))\n"
+        "info.pop('version')\n"
+        "json.dump(info, open(path, 'w', encoding='utf-8'))\n"
+        "server.start()\n"
+        "done.wait(30)\n"
+        "time.sleep(0.3)\n"
+        "server.close()\n"), old], stdin=subprocess.DEVNULL, env=dict(os.environ, PYTHONUTF8="1"))
+    deadline = time.monotonic() + 20
+    while ipc.read_info(old) is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    running = ipc.alive(old, max_age=0)
+    check("o mascote antigo de teste aparece aberto e sem versão", running is not None and ipc.outdated(running))
+    closed = ipc.close_running(old, timeout=15)
+    check("a versão nova pede para a antiga fechar e espera ela sair",
+          closed and child.wait(5) == 0 and ipc.read_info(old) is None, f"{closed} {child.poll()}")
+    check("sem mascote aberto, fechar não tem o que fazer", ipc.close_running(old) is True)
 
 
 def test_talk() -> None:

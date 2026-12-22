@@ -410,7 +410,7 @@ def main() -> None:
 
     # ---------------------------------------- IA, modelo, inteligência e skills
     check("o botão do compositor mostra o modelo em uso", window.btn_model.text() == "Opus 5.5", window.btn_model.text())
-    check("o campo convida a falar com a IA em uso", window.input.placeholderText() == "Fale com o Claude…",
+    check("o campo convida a falar com o Piu, qualquer que seja a IA", window.input.placeholderText() == "Fale com o Piu…",
           window.input.placeholderText())
     menu = window._model_menu()
     labels = menu.labels()
@@ -507,9 +507,9 @@ def main() -> None:
     check("IA indisponível não é escolhida", chat.provider == "claude")
     window._model_menu("provider").trigger("Ollama")
     pump(0.05)
-    check("trocar de IA muda o chat, o botão e o convite",
+    check("trocar de IA muda o chat e o botão, e o convite continua com o Piu",
           chat.provider == "ollama" and window.btn_model.text().startswith("Ollama · qwen3")
-          and window.input.placeholderText() == "Fale com o Ollama…",
+          and window.input.placeholderText() == "Fale com o Piu…",
           f"{window.btn_model.text()} | {window.input.placeholderText()}")
     labels = window._model_menu().labels()
     check("cada IA mostra só os modelos e os níveis dela",
@@ -785,9 +785,9 @@ def main() -> None:
     check("links abrem só http, https e e-mail", richtext.Sheet("prose").loadResource(0, QUrl("file:///c:/x")) is None)
 
     # ------------------------------------------------------------------ nome
-    check("sem nome, o mascote se apresenta como Gesto e o campo fala com a IA",
-          window.mascot_name() == "Gesto" and window.input.placeholderText().startswith("Fale com o "),
-          window.input.placeholderText())
+    check("sem nome escolhido, o mascote é o Piu: no campo, nos pedidos e para a IA",
+          window.mascot_name() == "Piu" and window.input.placeholderText().startswith("Fale com o Piu")
+          and window._speaker_name() == "Piu" and "“Piu”" in window._context(), window.input.placeholderText())
     window._show_name_menu()
     pump(0.1)
     field = getattr(window._name_menu, "field", None)
@@ -820,7 +820,7 @@ def main() -> None:
     check("o nome ditado vira o nome do mascote, sem ir para a IA",
           window.settings.mascot_name == "Tobias" and not window._name_dictation and chat.sent[-1] != "Tobias")
     window.set_name("")
-    check("nome vazio volta ao padrão", window.mascot_name() == "Gesto" and window.settings.mascot_name == "")
+    check("nome vazio volta ao padrão", window.mascot_name() == "Piu" and window.settings.mascot_name == "")
 
     # ------------------------------------------------------------- aparência
     from claude_gesture_mcp import errors, mascot as mascot_module
@@ -880,7 +880,7 @@ def main() -> None:
     window._look_menu.close()
 
     # O ícone dos atalhos (menu Iniciar, área de trabalho e barra de tarefas) segue a aparência.
-    pinned_link = Path(TMP) / "fixados" / "TaskBar" / "Claude Copilot.lnk"
+    pinned_link = Path(TMP) / "fixados" / "TaskBar" / "Piu.lnk"
     pinned_link.parent.mkdir(parents=True, exist_ok=True)
     shortcuts._write(pinned_link, "menu")
     check("trocar a aparência arma a troca do ícone dos atalhos, para um instante depois",

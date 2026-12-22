@@ -222,18 +222,18 @@ def test_launch() -> None:
         taskbar = Path(TMP) / "fixados" / "TaskBar"
         taskbar.mkdir(parents=True, exist_ok=True)
         check("sem nada fixado, não há o que consertar", shortcuts.pinned() == [] and shortcuts.repair_pinned() == [])
-        links = {"meu": (taskbar / "Claude Copilot.lnk", "-m claude_gesture_mcp.companion", str(shortcuts.PROJECT_ROOT)),
-                 "minimizado": (taskbar / "Copilot minimizado.lnk", "-m claude_gesture_mcp.companion --minimized",
+        links = {"meu": (taskbar / "Piu.lnk", "-m claude_gesture_mcp.companion", str(shortcuts.PROJECT_ROOT)),
+                 "minimizado": (taskbar / "Piu minimizado.lnk", "-m claude_gesture_mcp.companion --minimized",
                                 str(shortcuts.PROJECT_ROOT)),
                  "outro programa": (taskbar / "Outro.lnk", "-m http.server", str(shortcuts.PROJECT_ROOT)),
-                 "outra cópia": (taskbar / "Copilot de outra pasta.lnk", "-m claude_gesture_mcp.companion", TMP)}
+                 "outra cópia": (taskbar / "Piu de outra pasta.lnk", "-m claude_gesture_mcp.companion", TMP)}
         for link, link_args, where in links.values():
             shortcuts._powershell(shortcuts._CREATE, {
                 "CGM_LINK": str(link), "CGM_TARGET": old_target, "CGM_ARGS": link_args,
                 "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
         found = sorted(Path(item["path"]).name for item in shortcuts.pinned())
         check("só os atalhos fixados desta instalação são reconhecidos",
-              found == ["Claude Copilot.lnk", "Copilot minimizado.lnk"], str(found))
+              found == ["Piu minimizado.lnk", "Piu.lnk"], str(found))
         fixed = shortcuts.repair()
         mine, small = shortcuts.read(links["meu"][0]), shortcuts.read(links["minimizado"][0])
         check("o atalho fixado na barra de tarefas passa a abrir sem console",
@@ -246,6 +246,22 @@ def test_launch() -> None:
               all(os.path.normcase(item["target"]) == os.path.normcase(old_target) for item in untouched)
               and untouched[0]["args"] == "-m http.server", str(untouched))
         check("atalho fixado já certo não é refeito de novo", shortcuts.repair() == [])
+
+        # O aplicativo se chamava Claude Copilot: os atalhos com o nome antigo viram atalhos do Piu.
+        renamed = {}
+        for place, where in (("menu", str(shortcuts.PROJECT_ROOT)), ("desktop", TMP)):
+            old_link = shortcuts.link_path(place).with_name("Claude Copilot.lnk")
+            shortcuts._powershell(shortcuts._CREATE, {
+                "CGM_LINK": str(old_link), "CGM_TARGET": exe, "CGM_ARGS": shortcuts.arguments(place),
+                "CGM_DIR": where, "CGM_ICON": f"{shortcuts.ICON},0", "CGM_DESC": "antigo"})
+            renamed[place] = old_link
+        fixed = shortcuts.repair()
+        check("o atalho desta instalação com o nome antigo vira o atalho Piu, e o antigo some",
+              "menu" in fixed and not renamed["menu"].exists() and shortcuts.exists("menu")
+              and shortcuts.read(shortcuts.link_path("menu"))["description"] == shortcuts.DESCRIPTION, str(fixed))
+        check("o atalho com o nome antigo de outra cópia do projeto fica como está",
+              renamed["desktop"].exists() and "desktop" not in fixed, str(fixed))
+        renamed["desktop"].unlink()
 
         # O ícone dos atalhos segue a aparência do mascote: um .ico por desenho, na pasta de dados.
         from PIL import Image
@@ -277,12 +293,12 @@ def test_launch() -> None:
             "(New-Object -ComObject WScript.Shell).CreateShortcut($env:CGM_LINK).IconLocation",
             {"CGM_LINK": str(link)}).strip() for link, _args, _where in links.values()}
         check("trocar o ícone muda só os atalhos pedidos",
-              changed == mine_links and icon_of["Claude Copilot.lnk"] == f"{second},0"
-              and icon_of["Copilot minimizado.lnk"] == f"{second},0"
+              changed == mine_links and icon_of["Piu.lnk"] == f"{second},0"
+              and icon_of["Piu minimizado.lnk"] == f"{second},0"
               and icon_of["Outro.lnk"] == f"{shortcuts.ICON},0", str(icon_of))
         found = sorted(f"{link.parent.name}/{link.name}" for link in shortcuts.ours())
         check("os atalhos desta instalação são o do menu e os fixados, sem os de outra cópia ou programa",
-              found == ["TaskBar/Claude Copilot.lnk", "TaskBar/Copilot minimizado.lnk", "menu/Claude Copilot.lnk"],
+              found == ["TaskBar/Piu minimizado.lnk", "TaskBar/Piu.lnk", "menu/Piu.lnk"],
               str(found))
     finally:
         shortcuts.folder, shortcuts.pinned_folder = real_folder, real_pinned
@@ -307,6 +323,18 @@ def test_claude_catalog() -> None:
     }
     catalog = parse_catalog(premium)
     check("o plano com Fable lista o Fable", catalog.model("claude-fable-5-2") is not None)
+    newest = parse_catalog({"models": [
+        {"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.6 · For complex work", **effort},
+        {"value": "opus", "displayName": "Opus 5.6", "description": "For complex work and everyday tasks", **effort},
+        {"value": "sonnet", "displayName": "Sonnet 5.6", "description": "Most efficient for simpler tasks", **effort}]})
+    check("os modelos novos (Opus 5.6 e Sonnet 5.6) entram na lista, e o padrão diz o nome certo",
+          newest.default().label == "Padrão (Opus 5.6)" and newest.model("opus").label == "Opus 5.6"
+          and newest.model("sonnet").label == "Sonnet 5.6", str([m.label for m in newest.models]))
+    from claude_agent_sdk import __version__ as sdk_version
+    bundled = Path(sys.modules["claude_agent_sdk"].__file__).parent / "_bundled" / "claude.version"
+    version = tuple(int(part) for part in bundled.read_text(encoding="utf-8").split()[0].split("."))
+    check("o Claude Code embutido no SDK já conhece o Opus 5.6 e o Sonnet 5.6 (2.1.355 ou mais novo)",
+          version >= (2, 1, 355), f"SDK {sdk_version}, Claude Code {version}")
     default = catalog.default()
     check("o padrão diz qual modelo é", default.id == "default" and default.label == "Padrão (Opus 5.5)"
           and default.short == "Opus 5.5", f"{default.label} / {default.short}")
@@ -1415,6 +1443,39 @@ def test_chat_session() -> None:
               and json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))["chat_provider"] == "lmstudio")
         chat.reset("ollama-x", provider="ollama")
         check("abrir uma conversa antiga volta para quem a criou", chat.provider == "ollama")
+
+        # ---- modelo que a lista mostra, mas a conta não pode usar (o Fable para quem não tem o plano)
+        from claude_gesture_mcp.chat import ChatSession as Session, model_unavailable
+        refused = ("There's an issue with the selected model (gpt-oss:20b). It may not exist or you may not have "
+                   "access to it. (model_not_found)")
+        check("o erro de modelo sem acesso é reconhecido; outros erros não",
+              model_unavailable(refused) and not model_unavailable("API Error: 529 overloaded")
+              and not model_unavailable(""))
+        pump(lambda: bool(chat.catalog().models))
+        chat.set_model("gpt-oss:20b")
+        seen["notice"].clear()
+        chat._model_refused(refused)
+        saved = json.load(open(os.environ["CLAUDE_GESTURE_CONFIG"], encoding="utf-8"))
+        hidden = saved.get("chat_unavailable_models", {})
+        check("a conta recusar o modelo volta ao padrão, tira ele da lista e avisa",
+              chat.model == "" and chat.catalog().model("gpt-oss:20b") is None
+              and chat.catalog().model("qwen3:8b") is not None and seen["notice"]
+              and "não tem acesso" in seen["notice"][-1] and f"{chat._account_key('ollama')}|gpt-oss:20b" in hidden,
+              f"{chat.model} {seen['notice']} {hidden}")
+        again = Session(load_settings())
+        catalog = parse_catalog({"models": [{"value": "default", "displayName": "Default"},
+                                            {"value": "gpt-oss:20b", "displayName": "GPT"}],
+                                 "account": {"subscriptionType": chat.catalog().account}})
+        check("na próxima abertura, o modelo recusado continua fora da lista",
+              [m.id for m in again._without_unavailable("ollama", catalog).models] == ["default"])
+        old = {f"{chat._account_key('ollama')}|gpt-oss:20b": "2000-01-01"}
+        again._unavailable = old
+        check("depois de 7 dias ele volta: o plano da conta pode ter mudado",
+              [m.id for m in again._without_unavailable("ollama", catalog).models] == ["default", "gpt-oss:20b"])
+        check("outro plano da mesma IA tem a sua própria lista",
+              again._account_key("claude", parse_catalog({"account": {"subscriptionType": "Claude Pro"}}))
+              == "claude:Claude Pro")
+        again.close()
     finally:
         chat.close()
         server.close()

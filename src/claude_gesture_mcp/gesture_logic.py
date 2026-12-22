@@ -379,7 +379,7 @@ class StepResult:
 SIDE_PT = {"left": "esquerda", "right": "direita"}
 
 
-class CopilotLogic:
+class GestureLogic:
     """Junta a moldura e o passar a mão. Um ``step`` por quadro da câmera."""
 
     def __init__(self) -> None:

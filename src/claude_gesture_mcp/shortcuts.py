@@ -32,8 +32,9 @@ from pathlib import Path
 from . import launch
 from .config import PROJECT_ROOT, load_settings
 
-APP_NAME = "Claude Copilot"
-DESCRIPTION = "Mascote do Claude: chat, voz, gestos e controle do computador"
+APP_NAME = "Piu"
+OLD_NAMES = ("Claude Copilot",)  # nomes anteriores do aplicativo: os atalhos com eles são trocados
+DESCRIPTION = "Piu: mascote com chat, voz, gestos e controle do computador"
 LAUNCHER = Path(launch.__file__).resolve()
 ICON = Path(__file__).resolve().parent / "assets" / "gesto.ico"
 ICON_FOLDER = "icones"  # dentro da pasta de dados: o ícone com a aparência escolhida
@@ -302,6 +303,20 @@ def repair() -> list[str]:
     fixed = []
     here = _here()
     for place in PLACES:
+        for old_name in OLD_NAMES:  # atalho com o nome antigo do aplicativo: vira um com o nome novo
+            old = link_path(place).with_name(f"{old_name}.lnk")
+            try:
+                if not old.is_file():
+                    continue
+                if os.path.normcase(os.path.normpath(read(old).get("folder") or "")) != here:
+                    continue
+                create(place)
+                old.unlink()
+                fixed.append(place)
+            except (ShortcutError, ValueError, OSError):
+                continue
+        if place in fixed:
+            continue
         try:
             if not exists(place):
                 continue

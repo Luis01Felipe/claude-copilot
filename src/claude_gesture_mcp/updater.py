@@ -33,7 +33,10 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-REPO = "Luis01Felipe/claude-copilot"
+REPO = "Luis01Felipe/piu"
+# Nomes anteriores do repositório. O GitHub redireciona os endereços antigos, e as cópias clonadas
+# com eles continuam se atualizando.
+OLD_REPOS = ("Luis01Felipe/claude-copilot",)
 API = "https://api.github.com/repos/{repo}/releases/latest"
 ZIPBALL = "https://api.github.com/repos/{repo}/zipball/{tag}"
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,7 +46,7 @@ CHECK_EVERY = 6 * 3600  # segundos entre uma conferência e outra, com o mascote
 MAX_ZIP = 300 * 1024 * 1024
 TAG = re.compile(r"v?(\d+)\.(\d+)(?:\.(\d+))?")
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0  # o git e o uv não abrem janela de terminal
-AGENT = "claude-copilot-updater"
+AGENT = "piu-updater"
 
 
 class UpdateError(RuntimeError):
@@ -195,7 +198,8 @@ def install_kind(root: str | os.PathLike = ROOT, repo: str = REPO) -> tuple[str,
         return "git", "esta pasta tem mudanças locais no código (cópia de desenvolvimento)"
     if repo:
         code, out = _git(root, "remote", "get-url", "origin")
-        if code != 0 or not same_repo(out, repo):
+        known = [repo] + (list(OLD_REPOS) if repo == REPO else [])
+        if code != 0 or not any(same_repo(out, name) for name in known):
             return "git", f"esta pasta não foi clonada de github.com/{repo}"
     return "git", ""
 
