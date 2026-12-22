@@ -2423,6 +2423,26 @@ def main() -> None:
     pump(0.4)
     check("passar a mão de volta devolve o mascote ao lugar", window._anchor == home, f"{window._anchor} x {home}")
 
+    # abrir de novo pelo atalho com o mascote já aberto: ele vem para a tela do usuário
+    window._set_panel(False)
+    pump(0.2)
+    start = window.screen()
+    other = next((s for s in QGuiApplication.screens() if s != start), None)
+    check("o atalho chama o mascote aberto pelo canal", ipc.call(TMP, "ui", "summon") is True)
+    pump(0.4)
+    check("abrir de novo pelo atalho abre o painel", window.panel.isVisible())
+    window._set_panel(False)
+    pump(0.2)
+    window.summon((other or start).availableGeometry().center())
+    pump(0.4)
+    check("abrir de novo pelo atalho traz o mascote para a tela do cursor, inteiro nela",
+          window.screen() == (other or start) and window.panel.isVisible()
+          and (other or start).availableGeometry().adjusted(-4, -4, 4, 4).contains(window.geometry()),
+          f"{window.geometry()} em {window.screen().name()}")
+    window.summon(start.availableGeometry().center())
+    pump(0.4)
+    check("e volta ao mesmo canto quando chamado na tela de antes", window._anchor == home, f"{window._anchor} x {home}")
+
     # ----------------------------------------------------- canal com o servidor
     import piu.server as server
 

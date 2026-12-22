@@ -4369,14 +4369,22 @@ class Companion(QWidget):
         here = current.availableGeometry()
         step = -1 if direction == "left" else 1
         if len(screens) > 1 and current in screens:
-            there = screens[(screens.index(current) + step) % len(screens)].availableGeometry()
-            # Mesmo lugar na tela nova: a distância até o canto de baixo, à direita, é mantida.
-            x = there.right() - max(2, here.right() - self._anchor.x())
-            y = there.bottom() - max(4, here.bottom() - self._anchor.y())
-        else:
-            there = here
-            x = there.left() + self.width() + 2 if direction == "left" else there.right() - 2
-            y = self._anchor.y()
+            self._jump_to(screens[(screens.index(current) + step) % len(screens)])
+            return
+        there = here
+        x = there.left() + self.width() + 2 if direction == "left" else there.right() - 2
+        y = self._anchor.y()
+        self._place(there, x, y)
+
+    def _jump_to(self, screen) -> None:
+        """Leva o mascote para ``screen`` no mesmo lugar: a distância até o canto de baixo, à direita, é mantida."""
+        here = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        there = screen.availableGeometry()
+        x = there.right() - max(2, here.right() - self._anchor.x())
+        y = there.bottom() - max(4, here.bottom() - self._anchor.y())
+        self._place(there, x, y)
+
+    def _place(self, there, x: int, y: int) -> None:
         size = self.size()
         x = max(there.left() + min(size.width(), there.width()), min(x, there.right()))
         y = max(there.top() + min(size.height(), there.height()), min(y, there.bottom()))
@@ -4943,8 +4951,25 @@ class Companion(QWidget):
         elif name == "gestures":
             self._toggle_gestures()
 
+    def summon(self, point: QPoint | None = None) -> None:
+        """O usuário abriu o mascote de novo pelo atalho: ele vem para a tela onde o usuário está (a do
+        cursor, ou ``point``), passa para a frente e abre o painel. Sem isso, um mascote aberto em outro
+        monitor parece não abrir."""
+        self.show()
+        if self._anchor is not None and self._frozen is None:
+            target = QGuiApplication.screenAt(point if point is not None else QCursor.pos())
+            if target is not None and target != (self.screen() or QGuiApplication.primaryScreen()):
+                self._jump_to(target)
+        self.raise_()
+        self.activateWindow()
+        if not self.panel.isVisible():
+            self._set_panel(True)
+        self._happy_until = time.monotonic() + 1.0
+
     def _on_ui_request(self, method: str, payload) -> None:
-        if method == "show":
+        if method == "summon":
+            self.summon()
+        elif method == "show":
             self.show()
             self.raise_()
             if payload:
@@ -5001,7 +5026,7 @@ class Companion(QWidget):
                 return True
             if method == "where":
                 return self.where()
-            if method in ("show", "hide", "quit"):
+            if method in ("show", "summon", "hide", "quit"):
                 self.ui_request.emit(method, args[0] if args else None)
                 return True
         raise ValueError(f"chamada desconhecida: {target}.{method}")
@@ -5191,9 +5216,11 @@ def main() -> None:
         # Sem isso, o atalho só mostraria o mascote antigo e a versão nova nunca abriria.
         if ipc.close_running(settings.log_dir):
             running = None
-    if running:  # já existe um mascote desta versão: pede para ele aparecer e sai
+    if running:  # já existe um mascote desta versão: ele vem para a tela do usuário e esta sai
         try:
-            ipc.call(settings.log_dir, "ui", "show")
+            # Este processo veio do clique do usuário e pode passar o primeiro plano para o mascote aberto.
+            ctypes.windll.user32.AllowSetForegroundWindow(int(running.get("pid") or -1))
+            ipc.call(settings.log_dir, "ui", "summon")
             sys.exit(0)
         except ipc.CompanionError:
             pass
