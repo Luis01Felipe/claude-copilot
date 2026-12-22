@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import os
 import threading
+import time
 from dataclasses import dataclass
 
 import mss
@@ -187,9 +188,35 @@ def zoom(
     return data, fmt, img.size
 
 
-def to_physical(x: float, y: float, max_edge: int, center: bool = True) -> tuple[int, int]:
-    """Converte coordenadas da última captura em pixels físicos do desktop virtual."""
-    frame = current_frame(max_edge)
+def wait_still(frame: Frame, start: float = 0.45, quiet: float = 0.2, limit: float = 2.5) -> float:
+    """Espera a tela responder e parar de mudar. Devolve quanto esperou, em segundos.
+
+    ``start`` é o prazo para a primeira mudança: passado ele sem nada mexer, a ação não mudou a tela.
+    ``limit`` corta a espera quando algo se move sem parar (vídeo, animação).
+    """
+    import numpy as np
+
+    def sample():
+        image = _grab(frame.left, frame.top, frame.phys_w, frame.phys_h)
+        return np.asarray(image.reduce(max(1, min(image.size) // 135)).convert("L"), dtype=np.int16)
+
+    begin = time.monotonic()
+    before, moved, last = sample(), False, begin
+    while True:
+        time.sleep(0.05)
+        now = sample()
+        clock = time.monotonic()
+        # Um cursor de texto piscando muda uns poucos pontos; uma página, um menu ou uma janela mudam muitos.
+        if now.shape != before.shape or np.count_nonzero(np.abs(now - before) > 12) > now.size * 0.0012:
+            moved, last = True, clock
+        before = now
+        if clock - begin >= limit or (clock - last >= quiet if moved else clock - begin >= start):
+            return clock - begin
+
+
+def to_physical(x: float, y: float, max_edge: int, center: bool = True, frame: Frame | None = None) -> tuple[int, int]:
+    """Converte coordenadas da última captura (ou de ``frame``) em pixels físicos do desktop virtual."""
+    frame = frame or current_frame(max_edge)
     if not (-1 <= x <= frame.img_w + 1 and -1 <= y <= frame.img_h + 1):
         raise ScreenError(
             f"Coordenada ({x}, {y}) fora da última captura ({frame.img_w}x{frame.img_h}). "
