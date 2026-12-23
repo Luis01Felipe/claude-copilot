@@ -126,7 +126,10 @@ async def main_async() -> None:
                 async def call(name: str, **args):
                     if name == "run_steps":
                         args.setdefault("where", "frente")  # aqui o que se testa é o mouse e o teclado de verdade
-                    return await session.call_tool(name, args)
+                    res = await session.call_tool(name, args)
+                    if name == "run_steps" and args["where"] == "frente" and "Não fiz nada ainda" in said(res):
+                        res = await session.call_tool(name, args)  # o primeiro pedido de tomar o mouse é devolvido
+                    return res
 
                 async def capture():
                     """Uma captura, e a função que leva um ponto da tela para as coordenadas dela."""

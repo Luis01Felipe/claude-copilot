@@ -18,7 +18,7 @@ from typing import Callable, Optional
 
 from . import finder, hands, screen, steps as steps_mod, system, uia, win32_input
 from .control import _GLOBAL_KEYS, BUTTON_PT, Control, ControlError, landed
-from .focus import Anchor, UserWatch
+from .focus import Anchor, UserWatch, seconds_idle
 
 # Copiar e colar passam pela área de transferência, que é uma só: a do usuário.
 _CLIPBOARD = {"ctrl+c", "ctrl+x", "ctrl+v", "ctrl+insert", "shift+insert", "shift+delete"}
@@ -55,6 +55,7 @@ class Quiet(Control):
     """``front``: o controle normal, para o que só o mouse do usuário resolve. None = nunca usar (tela invisível)."""
 
     IMAGE_EDGE = 1100  # a imagem é de uma janela só: menor que a da tela, e com menos tokens
+    AWAY = 45.0  # segundos parado, com a janela na frente, para ela não contar mais como em uso
 
     def __init__(self, acting: Callable, max_edge: Callable[[], int], home: Callable[[], Optional[int]],
                  mascot_pid: Callable[[], int], stops: tuple = (), front: Control | None = None,
@@ -116,30 +117,46 @@ class Quiet(Control):
         with self.acting("window_focus", f"trabalhar em {query[:40]}", window=query):
             ranked = [] if str(query).strip().isdigit() else finder.rank_windows(self.windows(), query,
                                                                                  self._home_rect())
-            tab = None
-            if ranked and ranked[0][0] < 0.6 or (not ranked and not str(query).strip().isdigit()):
-                wanted = uia.split_query(query)[0]
-                scored = sorted(((uia.score(t, wanted, "tab"), -i, w, t) for i, (w, t) in enumerate(self.tabs())),
-                                key=lambda x: (-x[0], -x[1]))
-                if scored and scored[0][0] >= 0.5:
-                    tab = scored[0]
-            if tab:
-                window = tab[2]
+            found = None
+            if ranked and ranked[0][0] < self.FIRM or (not ranked and not str(query).strip().isdigit()):
+                found = self.tab_of(query)
+            if found:
+                window, tab = found
+                if self._user_is_in(window["hwnd"]) and not self.shows(window["title"], tab.name):
+                    raise ControlError(
+                        f"A aba “{uia.shorten(tab.name, 60)}” está na janela que o usuário está usando agora: trocá-la tiraria "
+                        "a página dele da frente. Se as contas do Piu estiverem ligadas, trabalhe com where=\"contas\". "
+                        "Senão, pergunte se pode trocar e, com o sim, use where=\"frente\".")
                 self.bring(window)
-                if uia.press(tab[3]) is False:
+                if not self._switch(window, tab, uia.press, lambda: self._tap(window["hwnd"], tab)):
                     raise NeedsFront("a aba não aceita ser aberta sem o mouse.")
             else:
                 window = self.match(query)[0]
                 self.bring(window)
             self._hand = 0
             self.focus.settle(hwnd=window["hwnd"])
-        what = f"aba “{uia.shorten(tab[3].name, 70)}”" if tab else f"janela “{uia.shorten(window['title'], 70)}”"
+        what = f"aba “{uia.shorten(tab.name, 70)}”" if found else f"janela “{uia.shorten(window['title'], 70)}”"
         return f"Trabalhando na {what}, sem trazê-la para a frente."
+
+    @staticmethod
+    def _tap(root: int, element: uia.Element) -> None:
+        element = uia.refresh(element) or element
+        if element.visible and hands.listens(hands.child_at(root, *element.center)):
+            hands.click(root, *element.center)
+
+    def _user_is_in(self, hwnd: int) -> bool:
+        """O usuário está com esta janela na frente e mexeu no computador há pouco?"""
+        if self.hidden or hands.root_of(system.foreground_window()) != hwnd:
+            return False
+        return seconds_idle() < self.AWAY
 
     def open(self, target: str, arguments: str = "", working_dir: str = "", new: bool = False,
              wait: float = 8.0) -> str:
         if self.front is None:
             raise ControlError("Aqui não dá para abrir programas.")
+        site = None if new or arguments or finder.is_direct(target) else self._app(target)
+        if site and site.target.startswith("https://") and self._is_open(site.name):
+            return self.go(site.name)  # já está numa aba dele: não precisa vir para a frente
         if not self.strict:
             said = self.front.open(target, arguments, working_dir, new, wait)
             if self.front.focus.anchor:
@@ -148,7 +165,7 @@ class Quiet(Control):
         with self.acting("app_launch", f"abrir {target[:40]}", target=target, arguments=arguments):
             what = target.strip().strip('"')
             if not finder.is_direct(what):
-                app = finder.resolve_app(what)
+                app = self._app(what)
                 found = None if arguments or new else self._window_of(app)
                 if found:
                     self.focus.settle(hwnd=found["hwnd"])

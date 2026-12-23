@@ -394,6 +394,31 @@ def resolve_app(name: str) -> App:
                       "estar instalado: confira com `winget list` ou procure o executável com `file_search`.")
 
 
+# Serviços que muita gente chama de "programa", mas usa no navegador. Só valem quando o programa não está instalado.
+_SITES = {
+    "WhatsApp": "https://web.whatsapp.com", "Telegram": "https://web.telegram.org", "Gmail": "https://mail.google.com",
+    "Google Chat": "https://chat.google.com", "Google Agenda": "https://calendar.google.com",
+    "Google Drive": "https://drive.google.com", "Google Meet": "https://meet.google.com",
+    "Outlook": "https://outlook.live.com/mail/", "Teams": "https://teams.microsoft.com", "Slack": "https://app.slack.com",
+    "Discord": "https://discord.com/app", "Messenger": "https://www.messenger.com", "Instagram": "https://www.instagram.com",
+    "Facebook": "https://www.facebook.com", "LinkedIn": "https://www.linkedin.com", "YouTube": "https://www.youtube.com",
+    "YouTube Music": "https://music.youtube.com", "Spotify": "https://open.spotify.com", "Notion": "https://www.notion.so",
+    "Trello": "https://trello.com", "ChatGPT": "https://chatgpt.com", "Claude": "https://claude.ai", "GitHub": "https://github.com",
+}
+_SITE_NAMES = {"zap": "WhatsApp", "whats": "WhatsApp", "wpp": "WhatsApp", "email": "Gmail", "e mail": "Gmail",
+               "google calendar": "Google Agenda", "agenda do google": "Google Agenda", "microsoft teams": "Teams",
+               "insta": "Instagram", "meet": "Google Meet", "drive": "Google Drive"}
+
+
+def site_of(name: str) -> tuple[str, str] | None:
+    """O serviço da web que a pessoa chamou por este nome: (nome, endereço)."""
+    wanted = re.sub(r"\s+(web|no navegador)$", "", re.sub(r"[-_]+", " ", fold(name.strip().strip('"'))))
+    for title, address in _SITES.items():
+        if wanted == fold(title) or _SITE_NAMES.get(wanted) == title:
+            return title, address
+    return None
+
+
 def exe_of(app: App) -> str:
     """O executável de um programa do menu Iniciar. Vazio para os da Microsoft Store, que não têm um."""
     target = app.target
@@ -466,9 +491,11 @@ def score_window(window: dict, query: str, monitor_rect: dict | None = None) -> 
     elif len(bare) >= 3 and bare in process:
         best = 0.68
     else:
-        words = [w for w in re.findall(r"\w+", wanted) if len(w) > 2]
+        said = re.findall(r"\w+", wanted)
+        words = [w for i, w in enumerate(said) if len(w) > 2 or w.isdigit() or 0 < i == len(said) - 1]
         text = f"{title} {process}"
-        hits = sum(1 for w in words if w in text)
+        whole = set(re.findall(r"\w+", text))
+        hits = sum(1 for w in words if (w in text if len(w) > 2 else w in whole))
         best = 0.6 * hits / len(words) if words and hits * 2 > len(words) else 0.0
     if best and monitor_rect and on_monitor(window, monitor_rect):
         best += 0.05

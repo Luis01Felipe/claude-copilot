@@ -478,6 +478,92 @@ def test_quiet() -> None:
           quiet.beheaded("ação", "", "ção") and not quiet.beheaded("ação", "", "ação"))
 
 
+def test_tabs() -> None:
+    """Serviços que são uma aba do navegador: achar a certa, trocar de verdade e não tirar a página do usuário."""
+    from piu import quiet, server
+
+    check("serviço sem programa instalado vira o site dele", finder.site_of("zap")[0] == "WhatsApp"
+          and finder.site_of("whatsapp web")[1].startswith("https://") and finder.site_of("planilha de custos") is None)
+    shows = control.Control.shows
+    check("o título diz qual aba está aberta, com contador e nome do navegador", all((
+        shows("(3) WhatsApp - Vivaldi", "WhatsApp"), shows("WhatsApp - Google Chrome", "(2) WhatsApp"),
+        shows("Caixa de entrada - Edge", "Caixa de entrada"), not shows("Pagina um - Vivaldi", "Pagina dois"),
+        not shows("", "WhatsApp"))))
+
+    one, two = element("tab", "Pagina um", rid=1), element("tab", "Pagina dois", rid=2)
+    check("“Pagina um” não é “Pagina dois”", uia.score(one, "pagina um", "tab") > uia.score(two, "pagina um", "tab"))
+    two_word = finder.score_window({"title": "Pagina dois - Navegador", "process": "chrome.exe"}, "pagina um")
+    check("nem quando “Pagina dois” é o título da janela", two_word < control.Control.FIRM, str(two_word))
+
+    class Acting:
+        def __init__(self, *_a, **_k) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    made = (lambda: 1280, lambda: None, lambda: 0)
+    with World() as w:
+        w.add(1, "Pagina dois - Navegador", 10)
+        back = quiet.Quiet(Acting, *made, front=control.Control(Acting, *made))
+        window = {"hwnd": 1, "title": "Pagina dois - Navegador", "process": "chrome.exe", "rect": (0, 0, 800, 600), "pid": 10,
+                  "minimized": False}
+        back.windows = lambda: [window]  # type: ignore[method-assign]
+        back.tabs = lambda: [(window, two), (window, one)]  # type: ignore[method-assign]
+        back.bring = lambda _w: None  # type: ignore[method-assign]
+        pressed, tapped = [], []
+        real = quiet.uia.press, quiet.seconds_idle
+        try:
+            quiet.uia.press = lambda e, timeout=2.5: pressed.append(e.name) or True  # responde que sim, mas não troca
+
+            def tap(_root, tab) -> None:
+                tapped.append(tab.name)
+                w.windows[1]["title"] = tab.name + " - Navegador"
+
+            back._tap = tap  # type: ignore[method-assign]
+            quiet.seconds_idle = lambda: 999.0
+            said = back.go("Pagina um")
+            check("aba que diz ter aberto e não abriu: clica nela e confere",
+                  pressed == ["Pagina um"] and tapped == ["Pagina um"] and "Pagina um" in said, str((said, pressed, tapped)))
+            back.go("Pagina um")
+            check("aba que já está aberta não é trocada de novo", len(tapped) == 1, str(tapped))
+            w.front, quiet.seconds_idle = 1, lambda: 2.0
+            window["title"] = "Pagina um - Navegador"
+            said = refused(lambda: back.go("Pagina dois"))
+            check("com o usuário nesta janela, a página dele não é trocada", "está usando agora" in said and len(tapped) == 1
+                  and 'where="contas"' in said, said)
+            quiet.seconds_idle = lambda: 999.0
+            back.go("Pagina dois")
+            check("com o usuário longe do computador, pode", tapped[-1] == "Pagina dois")
+        finally:
+            quiet.uia.press, quiet.seconds_idle = real
+
+        chat = element("tab", "(4) WhatsApp", rid=3)
+        back.tabs = lambda: [(window, one), (window, chat)]  # type: ignore[method-assign]
+        went: list[str] = []
+        back.go = lambda name: went.append(name) or "foi"  # type: ignore[method-assign]
+        back._app = lambda _name: finder.App("WhatsApp", "https://web.whatsapp.com/")  # type: ignore[method-assign]
+        check("abrir um serviço que já está numa aba vai para ela, sem outra janela",
+              back.open("WhatsApp") == "foi" and went == ["WhatsApp"], str(went))
+
+    runtime = SimpleNamespace(front_until=0.0, FRONT_FOR=server.Runtime.FRONT_FOR)
+    act, look = [steps.Step(do="type", text="oi", into="Mensagem")], [steps.Step(do="focus", window="x"), steps.Step(do="read")]
+    keep = server.load_settings
+    try:
+        server.load_settings = lambda: SimpleNamespace(quiet_first=True)
+        asks = [server.Runtime.front_refusal(runtime, todo) for todo in (look, act, act)]
+        check("tomar o mouse do usuário: a primeira vez volta com a alternativa, a segunda vai",
+              asks[0] == "" and "Não fiz nada ainda" in asks[1] and asks[2] == "", str(asks))
+        server.load_settings = lambda: SimpleNamespace(quiet_first=False)
+        runtime.front_until = 0.0
+        check("com “Trabalhar sem o meu mouse” desligado, vai direto", server.Runtime.front_refusal(runtime, act) == "")
+    finally:
+        server.load_settings = keep
+
+
 def test_prompt() -> None:
     from piu.server import INSTRUCTIONS, mcp
 
@@ -488,6 +574,8 @@ def test_prompt() -> None:
         check(f"as instruções {label} mandam trabalhar em sequência", "run_steps" in text and "into" in text)
         check(f"as instruções {label} explicam a tela invisível e mandam fechá-la",
               "tela invisível" in text and "close=true" in text and "hidden_screens" in text and "ajudante" in text)
+        check(f"as instruções {label} põem o mouse do usuário por último e falam das contas",
+              'where="frente"' in text and "recus" in text and 'where="contas"' in text)
     sample = re.search(r"\[\{\"do\".*?\}\]", base.system_prompt().replace("\n", ""), re.S)
     check("o exemplo do mascote é uma sequência válida", sample is not None
           and len(steps.parse(json.loads(sample.group(0)))) == 4, sample.group(0) if sample else "")
@@ -557,7 +645,7 @@ def test_plugin() -> None:
 
 def main() -> None:
     for test in (test_focus, test_steps, test_ready, test_permissions, test_forgive, test_landed, test_elements,
-                 test_windows_and_apps, test_files, test_skills, test_helper, test_quiet, test_prompt, test_plugin):
+                 test_windows_and_apps, test_files, test_skills, test_helper, test_quiet, test_tabs, test_prompt, test_plugin):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

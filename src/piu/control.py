@@ -157,12 +157,51 @@ class Control:
                     continue
         return found
 
+    FIRM = 0.66  # abaixo disto só parte do nome combinou com a janela: antes, vale procurar nas abas
+
+    def tab_of(self, query: str) -> tuple[dict, uia.Element] | None:
+        """A aba de navegador de que se fala, com a janela dela."""
+        wanted = uia.split_query(query)[0]
+        scored = sorted(((uia.score(tab, wanted, "tab"), i, w, tab) for i, (w, tab) in enumerate(self.tabs())),
+                        key=lambda x: (-x[0], x[1]))
+        return scored[0][2:] if scored and scored[0][0] >= 0.5 else None
+
+    @staticmethod
+    def shows(title: str, tab: str) -> bool:
+        """A janela com este título está mostrando esta aba? O navegador acrescenta coisas dos dois lados."""
+        def core(text: str) -> str:
+            return re.sub(r"^\(\d+\+?\)\s*", "", uia.fold(text)).strip()
+
+        page = core(re.split(r"\s[-—–]\s(?=[^-—–]*$)", title)[0])
+        name = core(tab)
+        return bool(page and name) and (page.startswith(name) or name.startswith(page))
+
+    def _switch(self, window: dict, tab: uia.Element, press: Callable, click: Callable[[], object]) -> bool:
+        """Abre a aba e confere. O Vivaldi responde que a trocou sem trocar: aí só um clique resolve."""
+        hwnd = window["hwnd"]
+        before = system._title(hwnd)
+        if self.shows(before, tab.name):
+            return True
+
+        def opened(seconds: float) -> bool:
+            until = time.monotonic() + seconds
+            while (now := system._title(hwnd)) == before and not self.shows(now, tab.name):
+                if time.monotonic() > until:
+                    return False
+                time.sleep(0.03)
+            return True
+
+        if press(tab) is not False and opened(0.7):
+            return True
+        click()
+        return opened(1.5)
+
     def go(self, query: str) -> str:
         """Traz para a frente a janela pedida ou, se nenhuma combina, a aba do navegador com esse nome."""
         with self.acting("window_focus", f"ir para {query[:40]}", window=query):
             ranked = None if str(query).strip().isdigit() else finder.rank_windows(self.windows(), query,
                                                                                     self._home_rect())
-            if ranked is None or (ranked and ranked[0][0] >= 0.6):
+            if ranked is None or (ranked and ranked[0][0] >= self.FIRM):
                 window, others = self.match(query)
                 self.bring(window)
                 self.focus.settle(hwnd=window["hwnd"])
@@ -171,14 +210,12 @@ class Control:
                     note += " Também combinam: " + "; ".join(
                         f"“{uia.shorten(w['title'], 50)}” (hwnd {w['hwnd']})" for w in others[:4]) + "."
                 return note
-            wanted = uia.split_query(query)[0]
-            scored = sorted(((uia.score(tab, wanted, "tab"), i, w, tab) for i, (w, tab) in enumerate(self.tabs())),
-                            key=lambda x: (-x[0], x[1]))
-            if scored and scored[0][0] >= 0.5:
-                _score, _i, window, tab = scored[0]
+            found = self.tab_of(query)
+            if found:
+                window, tab = found
                 self.bring(window)
-                if not uia.activate(tab):
-                    self._press(tab)
+                if not self._switch(window, tab, uia.activate, lambda: self._press(uia.refresh(tab) or tab)):
+                    raise ControlError(f"A aba “{uia.shorten(tab.name, 60)}” não abriu. Olhe a janela com `screenshot`.")
                 self.focus.settle(hwnd=window["hwnd"])
                 return f"Aba “{uia.shorten(tab.name, 80)}” aberta na janela do {window['process']}."
             window, _others = self.match(query)  # uma combinação fraca ainda é melhor que nada; sem ela, o erro lista
@@ -193,7 +230,9 @@ class Control:
         with self.acting("app_launch", f"abrir {target[:40]}", target=target, arguments=arguments):
             what = target
             if not finder.is_direct(target):
-                app = finder.resolve_app(target)
+                app = self._app(target)
+                if app.target.startswith("https://") and not new and self._is_open(app.name):
+                    return self.go(app.name)
                 if not arguments and not new:
                     found = self._window_of(app)
                     if found:
@@ -212,6 +251,22 @@ class Control:
                 return f"Aberto: {target}. Nenhuma janela nova apareceu em {wait:.0f} s; olhe a tela."
             self.focus.settle(hwnd=window["hwnd"])
             return f"Aberto: {target}. Janela “{uia.shorten(window['title'], 80)}” em primeiro plano."
+
+    @staticmethod
+    def _app(name: str) -> finder.App:
+        """O programa com esse nome ou, se ele não está instalado, o site do serviço."""
+        try:
+            return finder.resolve_app(name)
+        except finder.FinderError:
+            site = finder.site_of(name)
+            if site is None:
+                raise
+            return finder.App(*site)
+
+    def _is_open(self, site: str) -> bool:
+        """O serviço já está aberto numa janela ou numa aba do navegador?"""
+        ranked = finder.rank_windows(self.windows(), site)
+        return bool(ranked and ranked[0][0] >= 0.6) or self.tab_of(site) is not None
 
     def _window_of(self, app: finder.App) -> dict | None:
         """A janela aberta deste programa, se houver: do programa, e não uma página que fala dele."""
@@ -803,7 +858,19 @@ class Control:
             return self.read(s.window, s.what, s.max_chars, s.end)
         if s.do == "find":
             return self.find(s.text or s.on, s.window)
+        if s.do == "login":
+            return self.sign_in()
+        if s.do == "code":
+            return self.enter_code(s.into, max(s.timeout, 45.0))
         raise ControlError(f"Passo desconhecido: {s.do}")
+
+    def sign_in(self) -> str:
+        raise ControlError('Só entro com senha salva no navegador do Piu. Repita a sequência com where="contas".')
+
+    def enter_code(self, into: str, wait: float) -> str:
+        from . import signin
+
+        return signin.enter_code(self, into, wait)
 
     def _frame(self) -> screen.Frame:
         return screen.current_frame(self.max_edge())
