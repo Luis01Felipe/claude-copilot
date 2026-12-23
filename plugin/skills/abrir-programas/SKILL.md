@@ -64,6 +64,11 @@ Start-Process "shell:AppsFolder\<AppID>"                                      # 
 
 Se o usuário pediu para **ver** no programa, use o programa. Se pediu o resultado, use o comando.
 
+## Conferir
+
+- **Abriu:** a resposta traz o título da janela. Programa pesado mostra antes uma tela de abertura: `wait_for` com `window` espera a definitiva.
+- **Comando:** leia a saída e o código de saída. Sem erro na tela não quer dizer que funcionou: veja o resultado (o arquivo criado, a versão instalada).
+
 ## Fechar e destravar
 
 - **Fechar:** `window_action(action="close")`, igual ao X. O programa pergunta se deve salvar; deixe a escolha com o usuário.

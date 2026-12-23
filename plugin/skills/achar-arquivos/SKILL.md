@@ -54,6 +54,11 @@ Get-ChildItem . -Recurse -Include *.md,*.txt,*.json | Select-String "termo" | Se
 - `-LiteralPath` se o nome tiver colchetes.
 - `-ErrorAction SilentlyContinue` pula as pastas sem permissão.
 
+## Conferir
+
+- É a versão certa? Nomes com "final", "v2" e `(1)` se repetem. A data decide, e o usuário confirma se a tarefa depende disso.
+- Copiou, moveu ou converteu? Veja se o arquivo está no destino, com tamanho maior que zero, antes de mexer no original.
+
 ## Entregar o resultado
 
 - **Um candidato claro:** diga o nome, a pasta e a data, e já faça o que foi pedido com ele.

@@ -27,6 +27,7 @@ os.environ["PIU_CONFIG"] = str(TMP / "config.json")  # nunca o config.json real
 from piu import __version__, control, finder, focus, guides, mcpservers, plugin, registration, steps, uia  # noqa: E402
 from piu.forgive import forgive  # noqa: E402
 from piu.providers import base  # noqa: E402
+import hidden_desktop  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 
@@ -390,9 +391,15 @@ def test_skills() -> None:
 
     listed = guides.guides()
     names = [g.name for g in listed]
-    check("as sete skills vêm no pacote", names == [
-        "abrir-programas", "achar-arquivos", "controlar-o-windows", "entender-a-tela", "instalar-o-piu",
-        "mensagens-e-chats", "trabalhar-em-segundo-plano"], str(names))
+    check("as onze skills vêm no pacote", names == [
+        "abrir-programas", "achar-arquivos", "controlar-o-windows", "documentos-e-planilhas", "entender-a-tela",
+        "entrar-nas-contas", "instalar-o-piu", "mensagens-e-chats", "navegar-em-sites", "tarefas-agendadas",
+        "trabalhar-em-segundo-plano"], str(names))
+    check("toda skill diz como conferir o trabalho", all("\n## Conferir\n" in g.body for g in listed),
+          str([g.name for g in listed if "\n## Conferir\n" not in g.body]))
+    check("os guias que a ferramenta anuncia existem", all(
+        "Não há guia" not in guides.read(topic) for topic in (
+            "controlar o Windows", "navegar em sites", "entrar nas contas", "tarefas agendadas", "documentos e planilhas")))
     check("cada skill tem o nome da pasta e diz quando usar", all(
         g.path.parent.name == g.name and re.search(r"\bUse\b", g.description) and 80 < len(g.description) < 1024
         for g in listed), str([(g.name, len(g.description)) for g in listed]))
@@ -436,10 +443,11 @@ def test_helper() -> None:
     check("o ajudante usa um modelo mais barato e tem um limite de voltas",
           head["model"] == "haiku" and 5 <= int(head["maxTurns"]) <= 40, str(head))
     check("as ferramentas do ajudante existem, no plugin e no chat do mascote",
-          {name.rsplit("__", 1)[-1] for name in ours} == {"run_steps", "hidden_screens"} <= tools
+          {name.rsplit("__", 1)[-1] for name in ours} == {"run_steps", "hidden_screens", "guide"} <= tools
           and {name.rsplit("__", 1)[0] for name in ours} == {"mcp__plugin_piu_piu", "mcp__piu"}, str(given))
     check("ele não recebe terminal, arquivos nem as ferramentas do mouse do usuário",
-          not {"Bash", "PowerShell", "Write", "Edit"} & set(given) and len(given) == 5, str(given))
+          not {"Bash", "PowerShell", "Write", "Edit"} & set(given) and len(given) == 7, str(given))
+    check("ele não entra nas contas do usuário", 'Nunca use `where="contas"`' in body)
     check("ele sabe fechar a tela e responder curto", "close=true" in body and "RESULTADO:" in body and "FATOS:" in body)
 
 
@@ -472,6 +480,7 @@ def test_quiet() -> None:
     check("em “fundo”, ele é recusado em vez de interromper o usuário",
           not ok and not back.used_front and "FALHOU" in report, report)
     alone = quiet.Quiet(Acting, *made, hidden=True)
+    alone.windows = lambda: []  # type: ignore[method-assign]  # a área de trabalho em que a suíte roda pode não ser vazia
     ok, report = alone.run([steps.Step(do="keys", keys="enter")], lambda: None)
     check("numa tela invisível vazia, a IA é mandada começar por abrir algo", not ok and "open" in report, report)
     check("um texto que chegou sem a primeira letra é reconhecido",
@@ -644,6 +653,7 @@ def test_plugin() -> None:
 
 
 def main() -> None:
+    hidden_desktop.protect()
     for test in (test_focus, test_steps, test_ready, test_permissions, test_forgive, test_landed, test_elements,
                  test_windows_and_apps, test_files, test_skills, test_helper, test_quiet, test_tabs, test_prompt, test_plugin):
         print(f"\n== {test.__name__[5:]}", flush=True)
