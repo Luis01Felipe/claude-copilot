@@ -394,6 +394,57 @@ def resolve_app(name: str) -> App:
                       "estar instalado: confira com `winget list` ou procure o executável com `file_search`.")
 
 
+def exe_of(app: App) -> str:
+    """O executável de um programa do menu Iniciar. Vazio para os da Microsoft Store, que não têm um."""
+    target = app.target
+    if target.lower().endswith((".exe", ".com")) and os.path.isfile(target):
+        return target
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    try:
+        if target.lower().endswith(".lnk"):
+            path = str(win32com.client.Dispatch("WScript.Shell").CreateShortcut(target).TargetPath or "")
+        else:
+            wanted = target.split("AppsFolder\\", 1)[-1]
+            folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
+            item = folder.ParseName(wanted) if folder else None
+            path = str(item.ExtendedProperty("System.Link.TargetParsingPath") or "") if item else ""
+    except Exception:
+        path = ""
+    return path if path.lower().endswith((".exe", ".com")) and os.path.isfile(path) else ""
+
+
+def exe_for(document: str) -> str:
+    """O executável que abre este arquivo por padrão. Vazio quando é um programa da Microsoft Store."""
+    import ctypes
+
+    size = ctypes.c_ulong(1024)
+    found = ctypes.create_unicode_buffer(1024)
+    failed = ctypes.windll.shlwapi.AssocQueryStringW(0, 2, os.path.splitext(document)[1], "open", found,
+                                                     ctypes.byref(size))  # 2 = ASSOCSTR_EXECUTABLE
+    path = "" if failed else found.value
+    if "\\windowsapps\\" in path.lower() or os.path.basename(path).lower() in ("openwith.exe", "explorer.exe"):
+        return ""
+    return path if os.path.isfile(path) else ""
+
+
+def is_console(path: str) -> bool:
+    """O programa é de linha de comando? Lê o tipo no cabeçalho do executável."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0x3C)
+            start = int.from_bytes(fh.read(4), "little")
+            fh.seek(start)
+            if fh.read(4) != b"PE\0\0":
+                return False
+            fh.seek(start + 24 + 68)  # cabeçalho opcional, campo Subsystem
+            return int.from_bytes(fh.read(2), "little") == 3
+    except OSError:
+        return False
+
+
 # ------------------------------------------------------------------- janelas ----
 
 

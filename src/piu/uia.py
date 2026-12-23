@@ -31,6 +31,10 @@ class UiaError(RuntimeError):
     """A interface do programa não pôde ser lida."""
 
 
+class UiaTimeout(UiaError):
+    """O programa não respondeu a tempo. Se era uma ação, ela pode ter acontecido."""
+
+
 # Propriedades e padrões da UI Automation (valores fixos do Windows).
 _RUNTIME_ID, _RECT, _PID, _TYPE, _NAME, _HAS_FOCUS, _FOCUSABLE, _ENABLED = (
     30000, 30001, 30002, 30003, 30005, 30008, 30009, 30010)
@@ -39,6 +43,7 @@ _AUTOMATION_ID, _CLASS, _HELP, _PASSWORD, _HWND, _OFFSCREEN, _VALUE, _READONLY =
 _TOGGLE, _SELECTED, _EXPAND = 30086, 30079, 30070
 _PATTERN_INVOKE, _PATTERN_VALUE, _PATTERN_SCROLL_ITEM, _PATTERN_SELECTION_ITEM, _PATTERN_TEXT = (
     10000, 10002, 10017, 10010, 10014)
+_PATTERN_TOGGLE, _PATTERN_EXPAND, _PATTERN_SCROLL = 10015, 10005, 10004
 _SCOPE_ELEMENT, _SCOPE_SUBTREE = 1, 7
 
 # Tipo de controle -> (nome curto usado nas ferramentas, nome em português)
@@ -161,7 +166,7 @@ class _Worker:
                 if self._jobs is jobs:  # a thread está presa num programa travado: a próxima chamada abre outra
                     self._jobs = None
             jobs.put(None)
-            raise UiaError(f"O programa demorou mais de {timeout:.0f} s para responder à leitura da interface.")
+            raise UiaTimeout(f"O programa demorou mais de {timeout:.0f} s para responder à leitura da interface.")
         if "error" in box:
             raise box["error"]
         return box.get("value")
@@ -194,6 +199,9 @@ class _Client:
             self.api = comtypes.client.CreateObject(module.CUIAutomation8, interface=module.IUIAutomation2)
             self.api.ConnectionTimeout = 2000
             self.api.TransactionTimeout = 5000
+            # Sem isto, cada ação tenta antes dar o foco ao elemento: toma a frente do usuário e, numa janela
+            # de trás, espera 2 s à toa.
+            self.api.AutoSetFocus = False
         except Exception:
             self.api = comtypes.client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
         self.module = module
@@ -299,6 +307,20 @@ def elements(hwnd: int, kinds: set[int] | None = None, visible_only: bool = True
     return found
 
 
+def page(hwnd: int, timeout: float = 6.0) -> tuple[str, bool]:
+    """A página aberta num navegador: o endereço dela ("" se ainda não há) e se já tem algo dentro."""
+    def job(c: _Client):
+        root = c.api.ElementFromHandle(hwnd)
+        found = root.FindFirst(_SCOPE_SUBTREE, c.condition({_BY_NAME["document"]}, False)) if root else None
+        if not found:
+            return "", False
+        value = c.pattern(found, _PATTERN_VALUE, "IUIAutomationValuePattern")
+        inside = c.condition(INTERACTIVE - {_BY_NAME["document"]} | {_BY_NAME["text"], _BY_NAME["image"]}, False)
+        return str(value.CurrentValue or "") if value else "", bool(found.FindFirst(_SCOPE_SUBTREE, inside))
+
+    return _worker.call(job, timeout)
+
+
 def _web_children(hwnd: int) -> list[int]:
     """As janelas internas em que o Chromium desenha as páginas."""
     import ctypes
@@ -325,9 +347,21 @@ def _elements(hwnd: int, kinds: set[int] | None, visible_only: bool, limit: int,
         if not root:
             raise UiaError("A janela não existe mais.")
         found = root.FindAllBuildCache(_SCOPE_SUBTREE, c.condition(kinds or _READABLE, visible_only), c.cache)
-        return [c.wrap(found.GetElement(i)) for i in range(min(found.Length, limit))]
+        alive = []
+        for i in range(min(found.Length, limit)):
+            try:
+                alive.append(c.wrap(found.GetElement(i)))
+            except Exception:
+                continue  # sumiu da página entre a busca e a leitura
+        return alive
 
-    return _worker.call(job, timeout)
+    try:
+        return _worker.call(job, timeout)
+    except UiaTimeout:
+        raise
+    except UiaError:
+        time.sleep(0.15)  # a janela mudava enquanto era lida
+        return _worker.call(job, timeout)
 
 
 def refresh(element: Element, timeout: float = 1.5) -> Element | None:
@@ -349,21 +383,28 @@ def text_of(element: Element, limit: int = 20000, timeout: float = 3.0) -> str |
     def job(c: _Client):
         if element.password:
             return None
-        try:
+
+        def value() -> str | None:
             pattern = c.pattern(element.raw, _PATTERN_VALUE, "IUIAutomationValuePattern")
-            if pattern is not None:
-                value = pattern.CurrentValue
-                if value:
-                    return str(value)[:limit]
-        except Exception:
-            pass
-        try:
+            return None if pattern is None else str(pattern.CurrentValue or "")[:limit]
+
+        def text() -> str | None:
             pattern = c.pattern(element.raw, _PATTERN_TEXT, "IUIAutomationTextPattern")
-            if pattern is not None:
-                return str(pattern.DocumentRange.GetText(limit) or "")
-        except Exception:
-            pass
-        return None
+            return None if pattern is None else str(pattern.DocumentRange.GetText(limit) or "")
+
+        found = None
+        # O "valor" de uma página é o endereço dela: num documento, o texto vem primeiro.
+        for way in (text, value) if element.kind == "document" else (value, text):
+            try:
+                got = way()
+            except Exception:
+                continue
+            if got and element.kind != "document":
+                got = got.replace("\ufffc", "")  # um campo vazio do Chromium diz ter este caractere
+            if got:
+                return got
+            found = got if found is None else found
+        return found
 
     try:
         return _worker.call(job, timeout)
@@ -433,6 +474,82 @@ _NOISE = {"o", "a", "os", "as", "de", "do", "da", "dos", "das", "no", "na", "em"
           "para", "com"}
 
 
+def class_of(element: Element, timeout: float = 1.0) -> str:
+    """A classe do elemento no programa dele. Vazio se ele sumiu ou não respondeu."""
+    try:
+        return str(_worker.call(lambda c: element.raw.GetCurrentPropertyValue(_CLASS), timeout) or "")
+    except UiaError:
+        return ""
+
+
+def press(element: Element, timeout: float = 2.5) -> bool | None:
+    """O clique esquerdo sem o mouse: aciona, marca, seleciona ou abre, conforme o que o elemento oferece.
+
+    True = acionado. False = ele não oferece nada disso, e nada foi feito. None = o pedido saiu, mas o programa não
+    confirmou (um botão que abre uma caixa de diálogo ou fecha a janela faz isso): não repita sem olhar antes.
+    """
+    ways = [(_PATTERN_INVOKE, "IUIAutomationInvokePattern", "Invoke"),
+            (_PATTERN_TOGGLE, "IUIAutomationTogglePattern", "Toggle"),
+            (_PATTERN_SELECTION_ITEM, "IUIAutomationSelectionItemPattern", "Select")]
+    if element.kind in ("tab", "listitem", "radio", "treeitem"):
+        ways.insert(0, ways.pop())
+    elif element.kind == "combobox":
+        ways = []
+
+    def job(c: _Client):
+        for code, interface, action in ways:
+            pattern = c.pattern(element.raw, code, interface)
+            if pattern is not None:
+                getattr(pattern, action)()
+                return True
+        pattern = c.pattern(element.raw, _PATTERN_EXPAND, "IUIAutomationExpandCollapsePattern")
+        if pattern is None or pattern.CurrentExpandCollapseState == 3:  # 3 = não tem o que abrir
+            return False
+        (pattern.Collapse if pattern.CurrentExpandCollapseState == 1 else pattern.Expand)()
+        return True
+
+    try:
+        return bool(_worker.call(job, timeout))
+    except UiaError:
+        return None
+
+
+def set_value(element: Element, text: str, timeout: float = 3.0) -> bool:
+    """Troca o conteúdo de um campo de uma vez. False quando ele não aceita (nada foi feito)."""
+    def job(c: _Client):
+        pattern = c.pattern(element.raw, _PATTERN_VALUE, "IUIAutomationValuePattern")
+        if pattern is None or element.password or pattern.CurrentIsReadOnly:
+            return False
+        pattern.SetValue(text)
+        return True
+
+    return bool(_worker.call(job, timeout))
+
+
+def scroll(element: Element, direction: str, pages: float = 1.0, timeout: float = 2.0) -> bool:
+    """Rola o elemento, ou o primeiro ancestral dele que rola, sem a roda do mouse."""
+    def job(c: _Client):
+        walker, raw = c.api.ControlViewWalker, element.raw
+        for _ in range(12):
+            if not raw:
+                return False
+            pattern = c.pattern(raw, _PATTERN_SCROLL, "IUIAutomationScrollPattern")
+            wide = direction in ("left", "right")
+            if pattern is not None and (pattern.CurrentHorizontallyScrollable if wide
+                                        else pattern.CurrentVerticallyScrollable):
+                step = 3 if direction in ("down", "right") else 0  # LargeIncrement ou LargeDecrement
+                for _turn in range(max(1, round(pages))):
+                    pattern.Scroll(step if wide else 2, 2 if wide else step)  # 2 = NoAmount
+                return True
+            raw = walker.GetParentElement(raw)
+        return False
+
+    try:
+        return bool(_worker.call(job, timeout))
+    except UiaError:
+        return False
+
+
 def split_query(query: str) -> tuple[str, str]:
     """Separa o tipo do nome: "botão Enviar" -> ("enviar", "button"). Sem tipo, o segundo vem vazio."""
     words = fold(query).split()
@@ -497,4 +614,3 @@ def find(hwnd: int, query: str, kind: str = "", limit: int = 10, visible_only: b
          timeout: float = 6.0) -> list[Element]:
     """Procura na janela o que combina com o texto ("Enviar", "campo Mensagem", "aba Relatório")."""
     return rank(elements(hwnd, visible_only=visible_only, timeout=timeout), query, kind, limit)
-

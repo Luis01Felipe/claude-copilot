@@ -3,7 +3,8 @@
     python tests/janela_teste.py "Conversa Alfa" 40 60
 
 Escreve o estado em JSON na saída a cada mudança e obedece a comandos em JSON na entrada:
-``{"move": [x, y]}``, ``{"page": "Outra"}``, ``{"clear": true}`` e ``{"close": true}``.
+``{"move": [x, y]}``, ``{"size": [l, a]}``, ``{"page": "Outra"}``, ``{"clear": true}`` e ``{"close": true}``. Com um caminho no quarto
+argumento, o estado vai para esse arquivo e a entrada não é lida (para quem a abre sem conversar com ela).
 """
 
 from __future__ import annotations
@@ -74,17 +75,25 @@ class Window(QWidget):
             point = widget.mapToGlobal(widget.rect().center())
             return [round(point.x() * ratio), round(point.y() * ratio)]
 
-        print(json.dumps({
+        state = json.dumps({
             "name": self.name.text(), "city": self.city.text(), "message": self.message.toPlainText(),
             "sent": self.sent, "saved": self.saved, "status": self.status.text(), "wheel": self.wheel,
             "at": {"name": middle(self.name), "city": middle(self.city), "message": middle(self.message),
                    "save": middle(self.save), "send": middle(self.send)},
             "hwnd": int(self.winId()), "ready": self.isVisible(),
-        }), flush=True)
+        })
+        if len(sys.argv) > 4:
+            with open(sys.argv[4], "w", encoding="utf-8") as fh:
+                fh.write(state)
+        else:
+            print(state, flush=True)
 
     def obey(self, command: dict) -> None:
         if "move" in command:
             self.move(*command["move"])
+        if "size" in command:
+            self.resize(*command["size"])
+            self.raise_()
         if "page" in command:
             self.setWindowTitle(command["page"])
         if command.get("clear"):
@@ -112,7 +121,8 @@ def main() -> None:
 
     window.show()
     QTimer.singleShot(200, window.report)
-    threading.Thread(target=listen, daemon=True).start()
+    if len(sys.argv) <= 4:
+        threading.Thread(target=listen, daemon=True).start()
     app.exec()
 
 

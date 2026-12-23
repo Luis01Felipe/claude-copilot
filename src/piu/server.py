@@ -15,7 +15,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
-from . import __version__, control, finder, guides, history, memory, screen, steps, system, updater, win32_input
+from . import (
+    __version__, control, desks, finder, guides, hands, history, memory, quiet, screen, system, uia, updater,
+    win32_input,
+)
+from . import steps as steps_mod
 from .camera import Camera, CameraError
 from . import ipc
 from .config import Settings, load_settings
@@ -31,15 +35,25 @@ acha arquivos, usa a webcam, fala em voz alta e lê gestos de mão.
 Trabalhe em sequência, não um clique por vez. Cada chamada custa alguns segundos de raciocínio, e nesse tempo \
 o usuário pode mudar de janela.
 1. Planeje até o próximo ponto em que você precisa ver o resultado e mande tudo num `run_steps`. Ele executa em \
-ordem, espera cada botão aparecer, para no primeiro problema e devolve uma captura no fim. Exemplo: \
+ordem, espera cada botão aparecer, para no primeiro problema e conta o resultado. Exemplo: \
 [{"do":"focus","window":"Bloco de notas"},{"do":"keys","keys":"ctrl+n"},{"do":"type","text":"Olá"}].
 2. Chame os elementos pelo nome: `on: "botão Salvar"`, `into: "campo Assunto"`. Não precisa de captura. Se não \
 souber os nomes, `screen_find` procura e `screen_read` lista ou lê a janela como texto.
-3. Coordenadas x,y são para o que não tem nome. Valem para a ÚLTIMA imagem de `screenshot`. O anel rosa é o cursor.
-4. Para esperar, use `wait_for` (um texto ou uma janela), não `wait` seguido de captura.
+3. Coordenadas x,y são para o que não tem nome. Valem para a ÚLTIMA imagem recebida. O anel rosa é o cursor.
+4. Para esperar, use `wait_for` (um texto ou uma janela), não `wait` seguido de captura. Termine a sequência com \
+`wait_for`, `find` ou `read`: o texto prova o resultado e custa menos que uma imagem.
 5. Se há comando, arquivo ou atalho que resolva, use-o antes da tela. `file_search` acha arquivos e `app_launch` \
 abre programas pelo nome, sites e pastas.
 6. Há vários monitores: `screen_info` diz em qual está o mascote; `screenshot(monitor=N)` escolhe um.
+
+Sem atrapalhar o usuário:
+- `run_steps` age nas janelas dele sem tomar o mouse nem o teclado. Use where="frente" quando ele quiser ver \
+acontecer ou ficar com a janela na frente.
+- where="nome" cria uma tela invisível só sua, para o que não depende das contas dele: pesquisar, comparar \
+sites, preencher um formulário público, usar um programa à parte. Telas com nomes diferentes trabalham ao mesmo \
+tempo. Termine com close=true; se desistir, feche com `hidden_screens`. Nenhuma tela sua fica aberta no fim.
+- Partes independentes: uma tela para cada uma, ou o agente `ajudante`, se ele estiver na sua lista de agentes. O guia \
+`trabalhar-em-segundo-plano` diz quando vale a pena.
 
 Digitar no lugar certo:
 - O Piu lembra o campo em que você clicou. Se o usuário foi para outra janela, ele volta para o campo antes de \
@@ -47,7 +61,7 @@ digitar e devolve a janela ao usuário depois. Se não consegue voltar, recusa: 
 - Prefira dizer o destino com `into`. Com `enter`, o Enter só sai se o texto entrou no campo.
 
 Guias: `guide` traz o passo a passo para controlar o Windows, achar arquivos, abrir programas, saber de que \
-janela o usuário fala e escrever em chats. Leia o guia do assunto antes de uma tarefa com mais de dois ou três passos.
+janela o usuário fala, escrever em chats e trabalhar em segundo plano. Leia o guia do assunto antes de uma tarefa com mais de dois ou três passos.
 
 Trabalho em conjunto com o usuário:
 - O anel rosa mostra onde está o cursor do usuário: "o que é isto?" se refere a esse ponto.
@@ -88,7 +102,10 @@ class Runtime:
         self._remote_engine = ipc.RemoteEngine(self.settings.log_dir)
         self.speaker = Speaker(self.settings.tts_voice, self.settings.tts_rate, self.settings.tts_volume)
         self.hotkeys = HotkeyListener()
-        self.control = control.Control(_Acting, lambda: self.max_edge, _home_monitor, _mascot_pid, (ControlPaused,))
+        here = (lambda: self.max_edge, _home_monitor, _mascot_pid, (ControlPaused,))
+        self.control = control.Control(_Acting, *here)
+        self.quiet = quiet.Quiet(_QuietActing, *here, front=self.control)
+        self.desks = desks.Desks(self.settings.log_dir, self.settings.screen_idle_minutes)
 
     @property
     def engine(self):
@@ -114,7 +131,7 @@ def rt() -> Runtime:
         return _rt
 
 
-_KNOWN_ERRORS = (ControlPaused, *control.KNOWN, CameraError, GestureError, SpeechError, ipc.CompanionError)
+_KNOWN_ERRORS = (ControlPaused, *control.KNOWN, hands.HandsError, desks.DeskError, CameraError, GestureError, SpeechError, ipc.CompanionError)
 
 
 def tool(*, title: str, read_only: bool = False, destructive: bool = False):
@@ -263,6 +280,22 @@ class _Acting:
             _hands.release()
 
 
+class _QuietActing:
+    """Uma ação em segundo plano: checa a pausa e registra. Não toca no mouse, então não afasta os gestos."""
+
+    def __init__(self, name: str, text: str, **args) -> None:
+        self.name, self.args = name, args
+
+    def __enter__(self):
+        r = rt()
+        r.state.check()
+        r.state.audit(self.name, {"onde": steps_mod.BACK, **{k: v for k, v in self.args.items() if v not in (None, "")}})
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 Button = Literal["left", "right", "middle"]
 ShotAfter = Annotated[bool, Field(description="Devolve também uma captura, assim que a tela parar de mudar.")]
 ImgX = Annotated[float, Field(description="X em pixels da última imagem de `screenshot`.")]
@@ -281,11 +314,16 @@ def _both(x: Optional[float], y: Optional[float]) -> None:
 
 @tool(title="Executar uma sequência")
 def run_steps(
-    steps: Annotated[list[steps.Step], Field(min_length=1, max_length=steps.MAX_STEPS,
+    steps: Annotated[list[steps_mod.Step], Field(min_length=1, max_length=steps_mod.MAX_STEPS,
                                              description="Os passos, em ordem. Cada um tem `do` e os campos dele.")],
+    where: Annotated[str, Field(description=(
+        "Onde trabalhar. Omitido = nas janelas do usuário, sem usar o mouse nem o teclado dele (se um passo só der com "
+        'eles, usa e avisa). "fundo" = igual, mas nunca usa os dele. "frente" = à vista, com o mouse dele. Outro nome '
+        '("pesquisa") = uma tela invisível só sua, criada na hora, com um navegador limpo, sem as contas dele.'))] = "",
+    close: Annotated[bool, Field(description="Fecha a tela invisível no fim, se tudo deu certo.")] = False,
     screenshot_after: Annotated[Optional[bool], Field(
-        description="Devolve uma captura no fim, com a tela parada. Omitido = sim, menos quando o último passo é "
-                    "`read`: aí o texto lido já mostra o resultado.")] = None,
+        description="Devolve uma imagem no fim, com a tela parada. Omitido = só se algo falhar ou se o último passo não "
+                    "contar o resultado (`read`, `wait_for` e `find` contam).")] = None,
 ):
     """Executa vários passos seguidos numa chamada só. É o jeito mais rápido de operar o computador.
 
@@ -302,14 +340,87 @@ def run_steps(
       {"do":"type","into":"Pesquisar","text":"Yu Yu Hakusho","enter":true},{"do":"wait_for","text":"Resultados"}]
     - Pela imagem: [{"do":"click","x":412,"y":230},{"do":"type","text":"olá","clear":true}]
 
+    - Numa tela invisível: where="precos", close=true, [{"do":"open","target":"https://exemplo.com"},{"do":"read"}]
+
     Pare a sequência onde você precisa ver o resultado para decidir, e antes do que precisa do sim do usuário.
     """
     r = rt()
+    spot = steps_mod.place(where)
+    if spot not in ("", steps_mod.FRONT, steps_mod.BACK):
+        return _on_desk(spot, steps, close, screenshot_after)
+    if spot == steps_mod.BACK or (not spot and load_settings().quiet_first):  # relido: o mascote muda este ajuste
+        return _quietly(steps, spot == steps_mod.BACK, screenshot_after)
     with _hands:
         ok, report = r.control.run(steps, r.state.check)
     if screenshot_after is None:  # quem falhou precisa ver a tela para corrigir
         screenshot_after = not ok or steps[-1].do != "read"
     return _finish(report if ok else f"{report}\nParei aqui. Corrija a partir do passo que falhou.", screenshot_after)
+
+
+def _quietly(todo: list, strict: bool, shot: Optional[bool]):
+    """A sequência nas janelas do usuário, sem tirá-lo de onde ele está."""
+    r = rt()
+    with _hands:
+        r.quiet.strict = strict
+        ok, report = r.quiet.run(todo, r.state.check)
+        out = [_text(report if ok else f"{report}\nParei aqui. Corrija a partir do passo que falhou.")]
+        if shot or (shot is None and (not ok or todo[-1].do not in steps_mod.TELLS)):
+            r.quiet._still(None)
+            try:
+                data, frame, window = r.quiet.picture()
+                r.control.saw(frame, window)
+                out += [_text(f"Janela “{uia.shorten(window['title'], 80)}”, imagem {frame.img_w}x{frame.img_h}. "
+                              "As coordenadas seguintes valem para ela."), _image(data, "jpeg")]
+            except (*control.KNOWN, hands.HandsError) as exc:
+                out.append(_text(f"Sem imagem da janela: {exc}"))
+        if r.quiet.used_front:
+            back = r.control.focus.give_back()
+            if back:
+                out.append(_text(back))
+    return out
+
+
+def _on_desk(name: str, todo: list, close: bool, shot: Optional[bool]):
+    """A sequência numa tela invisível. Não espera a vez do mouse: várias telas trabalham ao mesmo tempo."""
+    r = rt()
+    r.state.check()
+    answer = r.desks.run(name, [s.model_dump(exclude_defaults=True) for s in todo], shot,
+                         "; ".join(steps_mod.summary(s, 30) for s in todo[:3]))
+    if answer.get("paused"):
+        raise ControlPaused(answer["report"])
+    ok = answer["ok"]
+    if (ok and close) or not answer.get("windows"):  # sem nenhuma janela, não há o que continuar nela
+        r.desks.close(name)
+        end = f"Tela “{name}” fechada."
+    elif ok:
+        end = f"A tela “{name}” segue aberta. Mande close=true na última sequência."
+    else:
+        end = (f"Parei aqui. A tela “{name}” segue aberta para você corrigir a partir do passo que falhou. Se for desistir, "
+               "feche com `hidden_screens`.")
+    out = [_text(f"{answer['report']}\n{end}")]
+    if answer.get("shot") and answer.get("image"):
+        w, h = answer["size"]
+        out += [_text(f"Janela “{uia.shorten(answer['title'], 80)}”, imagem {w}x{h}. As coordenadas valem nesta tela."),
+                ImageContent(type="image", data=answer["image"], mime_type="image/jpeg")]
+    elif answer.get("blind"):
+        out.append(_text(f"Sem imagem da janela: {answer['blind']}"))
+    return out
+
+
+@tool(title="Telas invisíveis")
+def hidden_screens(
+    close: Annotated[str, Field(description='Tela a fechar, pelo nome, ou "todas". Vazio = só a lista.')] = "",
+) -> str:
+    """Lista ou fecha as telas invisíveis que você abriu com `run_steps(where=...)`.
+
+    Feche as suas ao terminar, também quando a tarefa falhar. Fechar encerra os programas abertos nelas.
+    """
+    all_desks = rt().desks
+    if close.strip():
+        closed = all_desks.close("" if uia.fold(close) in ("todas", "tudo", "all", "*") else close)
+        return f"Fechei: {', '.join(closed)}." if closed else f"Nenhuma tela aberta com o nome {close!r}."
+    return "\n".join(f"“{d.name}”: {d.doing}; última ação há {time.monotonic() - d.used:.0f} s."
+                     for d in all_desks.open_now()) or "Nenhuma tela invisível aberta."
 
 
 # -------------------------------------------------------------------- tela ----
@@ -1116,6 +1227,10 @@ def _on_gesture_hotkey() -> None:
 def _shutdown() -> None:
     if _rt is None:
         return
+    try:
+        _rt.desks.close()
+    except Exception:
+        pass
     try:
         _rt.local_engine.stop()
     except Exception:

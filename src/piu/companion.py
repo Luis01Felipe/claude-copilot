@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
-from . import mcpservers, plugin, registration, wake  # noqa: E402
+from . import desks, mcpservers, plugin, registration, uia, wake  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera, list_cameras  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -957,6 +957,12 @@ class Popover(QWidget):
         self._target.addWidget(row)
         return row
 
+    def picture(self, image: QPixmap) -> None:
+        label = QLabel()
+        label.setPixmap(image)
+        label.setContentsMargins(self.S(8), self.S(4), self.S(8), self.S(2))
+        self._target.addWidget(label)
+
     def segments(self, text: str, options: list[tuple[str, object]], current, slot) -> None:
         """Uma escolha entre poucas opções, lado a lado."""
         S = self.S
@@ -1719,6 +1725,8 @@ class Companion(QWidget):
         self._hand_timer.setInterval(33)
         self._hand_timer.timeout.connect(self._hand_tick)
         self._last_prompt: str | None = None
+        self._desks: list[desks.Seen] = []  # as telas invisíveis abertas agora
+        self._desks_t = 0.0
         self._foreign_hwnd = 0  # a última janela em primeiro plano que não é do mascote
         self._spoken = False  # o texto no campo veio do microfone
         # Modo conversa: depois de responder, o mascote ouve de novo; falar por cima da voz o interrompe.
@@ -1952,6 +1960,28 @@ class Companion(QWidget):
         question_box.addLayout(self.question_options)
         self.question.hide()
         chat_box.addWidget(self.question)
+
+        # ---- as telas invisíveis em que a IA está trabalhando: só aparece quando há alguma
+        self.deskbar = ClickFrame()
+        self.deskbar.setObjectName("deskbar")
+        line = QHBoxLayout(self.deskbar)
+        line.setContentsMargins(S(8), S(5), S(8), S(5))
+        line.setSpacing(S(7))
+        picture = QLabel()
+        picture.setPixmap(ui.pixmap("hidden", ui.LIGHT, S(15)))
+        picture.setFixedSize(S(15), S(15))
+        line.addWidget(picture)
+        self.desk_text = ElideLabel("")
+        self.desk_text.setObjectName("desktext")
+        line.addWidget(self.desk_text, 1)
+        arrow = QLabel()
+        arrow.setPixmap(ui.pixmap("forward", ui.FAINT, S(12)))
+        arrow.setFixedSize(S(12), S(12))
+        line.addWidget(arrow)
+        self.deskbar.clicked.connect(self._show_desks)
+        self.deskbar.hide()
+        self._desks, self._desks_t = [], 0.0  # depois de uma remontagem, a linha volta na próxima leitura
+        chat_box.addWidget(self.deskbar)
 
         # ---- compositor: anexos, texto e, embaixo, o + à esquerda; modelo, microfone e enviar à direita
         self.composer = Composer()
@@ -2192,6 +2222,12 @@ class Companion(QWidget):
                 ("Ajustes  >  Abrir com o Windows", "O mascote abre sozinho quando você liga o computador."),
                 (_key(s.hotkey_toggle_gestures), "Liga ou desliga os gestos."),
                 (_key(s.hotkey_pause_claude), "Pausa ou libera o controle do Claude."),
+            ]),
+            ("Enquanto a IA trabalha", [
+                ("Ajustes  >  Trabalhar sem o meu mouse", "A IA clica e digita nas janelas sem mover o seu mouse nem trazê-las "
+                                                          "para a frente."),
+                ("Linha acima do campo de texto", "Aparece quando a IA abre uma <b>tela invisível</b>. Clique para ver a "
+                                                  "imagem de cada uma e fechar."),
             ]),
             ("Gestos do copiloto", [
                 ("Moldura com as duas mãos", "Faça um L com cada mão, como quem enquadra uma foto, e segure "
@@ -2549,6 +2585,8 @@ class Companion(QWidget):
                      sub="Pela extensão Claude in Chrome", checked=s.chat_browser)
         else:
             menu.row("MCPs dos modelos locais", self.show_mcps, "plug", sub="Ollama e LM Studio", opens=True)
+        menu.row("Trabalhar sem o meu mouse", self._set_quiet, "cursor",
+                 sub="A IA age nas janelas sem interromper você", checked=s.quiet_first)
         menu.row("Pausar a IA", lambda _value: self._toggle_pause(), "pause",
                  _key(s.hotkey_pause_claude), checked=self.state.paused)
         menu.separator()
@@ -2561,6 +2599,60 @@ class Companion(QWidget):
         menu.row(self._update_label(), self._update_action, "down")
         menu.row("Comandos e atalhos", self.show_commands, "help")
         return menu
+
+    def _look_for_desks(self) -> None:
+        """Atualiza a linha das telas invisíveis. Ela some quando a última fecha."""
+        found = desks.seen(self.settings.log_dir)
+        changed = [d.key for d in found] != [d.key for d in self._desks]
+        self._desks = found
+        if len(found) == 1:
+            text = f"Tela invisível “{found[0].name}”: {found[0].doing}"
+        else:
+            text = f"{len(found)} telas invisíveis: " + ", ".join(d.name for d in found)
+        self.desk_text.set_full(text if found else "")
+        if changed:
+            self.deskbar.setVisible(bool(found))
+            self._reflow()
+
+    def _desks_menu(self) -> Popover:
+        """As telas invisíveis, com a última imagem de cada uma. O clique na linha fecha a tela."""
+        menu = Popover(self, self.k, self.S(272))
+        menu.title("Telas invisíveis")
+        shown = self._desks[:4]
+        for desk in shown:
+            if desk.image:
+                picture = ui.thumbnail(desk.image, self.S(256), self.S(256 if len(shown) == 1 else 96), self.S(7))
+                if picture is not None:
+                    menu.picture(picture)
+            menu.row(desk.name, lambda desk=desk: self.close_desk(desk), "hidden",
+                     sub=uia.shorten(desk.doing, 44), value="Fechar")
+        if len(shown) > 1:
+            menu.separator()
+            menu.row("Fechar todas", self.close_desks, "close")
+        if not shown:
+            menu.note("Nenhuma aberta agora.")
+        return menu
+
+    def _show_desks(self) -> None:
+        self._look_for_desks()
+        self._open_popover(self._desks_menu(), self.deskbar, above=True)
+
+    def close_desk(self, desk: desks.Seen) -> None:
+        desk.close(self.settings.log_dir)
+        self._tell(f"Fechei a tela invisível “{desk.name}”.")
+
+    def close_desks(self) -> None:
+        for desk in self._desks:
+            desk.close(self.settings.log_dir)
+        self._tell("Fechei as telas invisíveis.")
+
+    def _set_quiet(self, enabled: bool) -> None:
+        """A IA age nas janelas sem o mouse do usuário? O servidor relê este ajuste a cada sequência."""
+        self.settings.quiet_first = bool(enabled)
+        try:
+            save_settings({"quiet_first": bool(enabled)})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
 
     def _set_chat_option(self, key: str, value: bool) -> None:
         """Liga ou desliga uma opção do chat e reabre a conexão com o provedor, mantendo a conversa."""
@@ -3855,6 +3947,8 @@ class Companion(QWidget):
         self._sentences = None
         self._voice_muted = False  # valia só para esta resposta: o que a IA disser depois é lido
         self._after_task = self._turn_tools > 0
+        if detail != STEP_LIMIT:  # no limite de passos, a tarefa continua com o "continue" do usuário
+            desks.turn_over(self.settings.log_dir)
         if error and detail != STEP_LIMIT and self.recorder.guarding:
             self.recorder.cancel()  # a resposta falhou: não há conversa para continuar ouvindo
         heard = self._times.marks.get("heard")
@@ -4074,6 +4168,8 @@ class Companion(QWidget):
             return "Permissões", [
                 {"label": "Perguntar antes", "value": mark(not chat.auto), "run": lambda: self._pick_auto(False)},
                 {"label": "Automático", "value": mark(chat.auto), "run": lambda: self._pick_auto(True)},
+                {"label": "Trabalhar sem o meu mouse", "value": on_off(s.quiet_first), "stay": True,
+                 "run": lambda: self._set_quiet(not s.quiet_first)},
             ]
         if page == "provider":
             return "IA", [
@@ -4139,6 +4235,12 @@ class Companion(QWidget):
                 items.append({"label": "Nenhum servidor encontrado", "enabled": False})
             items.append({"label": "Abrir a aba MCPs", "run": self.show_mcps})
             return "MCPs dos modelos locais", items
+        if page == "desks":
+            items = [{"label": desk.name, "value": "Fechar", "run": lambda desk=desk: self.close_desk(desk)}
+                     for desk in self._desks]
+            if len(items) > 1:
+                items.append({"label": "Fechar todas", "run": self.close_desks})
+            return "Telas invisíveis", items or [{"label": "Nenhuma aberta agora", "enabled": False}]
         if page == "camera":
             # a escolha vale na hora: o menu fica aberto para ver a imagem nova na prévia
             return "Câmera dos gestos", [
@@ -4201,8 +4303,11 @@ class Companion(QWidget):
             stop = {"label": "Liberar a IA" if self.state.paused else "Pausar a IA", "run": self._toggle_pause}
         chosen = chat.current_model()
         shown = self.panel.isVisible()
+        hidden = [{"label": "Telas invisíveis", "go": "desks", "value": f"{len(self._desks)} aberta"
+                   + ("s" if len(self._desks) > 1 else "")}] if self._desks else []
         return "Menu de gestos", [
             stop,
+            *hidden,
             {"label": "Nova conversa", "run": self._menu_new_chat},
             {"label": "Modelo e permissões", "go": "ai", "value": chosen.label if chosen is not None else chat.label},
             {"label": "Conversas", "go": "chats"},
@@ -5175,6 +5280,10 @@ class Companion(QWidget):
         if foreground and foreground != int(self.winId()) and not _own_window(foreground):
             self._foreign_hwnd = foreground
         self._locate()
+
+        if time.monotonic() - self._desks_t > 1.0:
+            self._desks_t = time.monotonic()
+            self._look_for_desks()
 
         self.btn_model.setVisible(self._mic_state == "idle" and not self.mic_hint.full())
         self.mascot.set_hand(st["fingers"] if running else None)

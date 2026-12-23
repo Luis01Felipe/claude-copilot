@@ -125,6 +125,9 @@ QPlainTextEdit {{ background: transparent; color: {TEXT}; border: none; padding:
                   selection-background-color: {LIGHT_DIM}; }}
 #approval {{ background: {SURFACE}; border: 1px solid {LINE_STRONG}; border-radius: 14px; }}
 #approval QLabel {{ color: {TEXT}; font-size: 12px; }}
+#deskbar {{ background: transparent; border-radius: 9px; }}
+#deskbar:hover, #deskbar[active="true"] {{ background: {HOVER}; }}
+#desktext {{ color: {MUTED}; font-size: 11px; }}
 
 #chatitem {{ background: transparent; border: 1px solid transparent; border-radius: 10px; }}
 #chatitem:hover {{ background: {HOVER}; }}
@@ -189,7 +192,7 @@ QToolTip {{ background: #12161A; color: {TEXT}; border: 1px solid {BORDER}; padd
 
 ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
          "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power", "spark", "check", "plug",
-         "refresh", "forward", "down", "file", "copy", "name", "globe", "palette")
+         "refresh", "forward", "down", "file", "copy", "name", "globe", "palette", "hidden")
 
 
 def stylesheet(scale: float) -> str:
@@ -405,6 +408,13 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
         _lines(p, (17.6, 4.6, 17.6, 8.6), (17.6, 8.6, 13.6, 8.6))
     elif name == "forward":  # esta linha abre outra lista
         _lines(p, (9.5, 6, 15.5, 12), (15.5, 12, 9.5, 18))
+    elif name == "hidden":  # uma tela que existe, mas não aparece: o contorno é tracejado
+        pen = QPen(c, 1.7, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        pen.setDashPattern([1.6, 2.1])
+        p.setPen(pen)
+        p.drawRoundedRect(QRectF(3.8, 5, 16.4, 11.2), 2.2, 2.2)
+        _stroke(p, c)
+        _lines(p, (9, 19.4, 15, 19.4))
     elif name == "down":  # este botão abre um menu
         _stroke(p, c, 2.0)
         _lines(p, (6.5, 9.5, 12, 15), (12, 15, 17.5, 9.5))
@@ -420,6 +430,27 @@ def pixmap(name: str, color: str = MUTED, size: int = 18) -> QPixmap:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(size * ratio / 24, size * ratio / 24)
     _draw(painter, name, QColor(color))
+    painter.end()
+    result.setDevicePixelRatio(ratio)
+    return result
+
+
+def thumbnail(path: str, width: int, height: int, radius: int) -> QPixmap | None:
+    """O alto de uma imagem, na largura pedida e com os cantos arredondados. None se ela não abre."""
+    source = QPixmap(path)
+    if source.isNull():
+        return None
+    screen = QGuiApplication.primaryScreen()
+    ratio = max(2.0, screen.devicePixelRatio() if screen else 1.0)
+    source = source.scaledToWidth(round(width * ratio), Qt.TransformationMode.SmoothTransformation)
+    result = QPixmap(source.width(), min(source.height(), round(height * ratio)))
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path_ = QPainterPath()
+    path_.addRoundedRect(QRectF(result.rect()), radius * ratio, radius * ratio)
+    painter.setClipPath(path_)
+    painter.drawPixmap(0, 0, source)
     painter.end()
     result.setDevicePixelRatio(ratio)
     return result

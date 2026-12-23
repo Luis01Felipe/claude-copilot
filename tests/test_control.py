@@ -390,8 +390,9 @@ def test_skills() -> None:
 
     listed = guides.guides()
     names = [g.name for g in listed]
-    check("as seis skills vêm no pacote", names == ["abrir-programas", "achar-arquivos", "controlar-o-windows",
-                                                    "entender-a-tela", "instalar-o-piu", "mensagens-e-chats"], str(names))
+    check("as sete skills vêm no pacote", names == [
+        "abrir-programas", "achar-arquivos", "controlar-o-windows", "entender-a-tela", "instalar-o-piu",
+        "mensagens-e-chats", "trabalhar-em-segundo-plano"], str(names))
     check("cada skill tem o nome da pasta e diz quando usar", all(
         g.path.parent.name == g.name and re.search(r"\bUse\b", g.description) and 80 < len(g.description) < 1024
         for g in listed), str([(g.name, len(g.description)) for g in listed]))
@@ -408,7 +409,11 @@ def test_skills() -> None:
             elif "_" in name:
                 wrong.append(f"{g.name}: {name}")
         for block in re.findall(r"```json\n(.*?)```", text, re.S):
-            for item in json.loads(block):
+            sent = json.loads(block)
+            if isinstance(sent, dict):  # a chamada inteira de run_steps, não só os passos
+                wrong += [f"{g.name}: run_steps({key})" for key in sent if key not in params["run_steps"]]
+                sent = sent["steps"]
+            for item in sent:
                 try:
                     steps.Step.model_validate(item)
                 except ValueError as exc:
@@ -421,6 +426,58 @@ def test_skills() -> None:
           and "Não há guia" in guides.read("cozinhar"))
 
 
+def test_helper() -> None:
+    from piu.server import mcp
+
+    head, body = guides._split((ROOT / "plugin" / "agents" / "ajudante.md").read_text(encoding="utf-8"))
+    tools = {tool.name for tool in mcp._tool_manager.list_tools()}
+    given = [name.strip() for name in head["tools"].split(",")]
+    ours = [name for name in given if name.startswith("mcp__")]
+    check("o ajudante usa um modelo mais barato e tem um limite de voltas",
+          head["model"] == "haiku" and 5 <= int(head["maxTurns"]) <= 40, str(head))
+    check("as ferramentas do ajudante existem, no plugin e no chat do mascote",
+          {name.rsplit("__", 1)[-1] for name in ours} == {"run_steps", "hidden_screens"} <= tools
+          and {name.rsplit("__", 1)[0] for name in ours} == {"mcp__plugin_piu_piu", "mcp__piu"}, str(given))
+    check("ele não recebe terminal, arquivos nem as ferramentas do mouse do usuário",
+          not {"Bash", "PowerShell", "Write", "Edit"} & set(given) and len(given) == 5, str(given))
+    check("ele sabe fechar a tela e responder curto", "close=true" in body and "RESULTADO:" in body and "FATOS:" in body)
+
+
+def test_quiet() -> None:
+    """O segundo plano recorre ao mouse do usuário só quando pode, e diz por quê."""
+    from piu import quiet
+
+    acts: list[str] = []
+
+    class Acting:
+        def __init__(self, name, _text, **_args) -> None:
+            acts.append(name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    made = (lambda: 1280, lambda: None, lambda: 0)
+    front = control.Control(Acting, *made)
+    back = quiet.Quiet(Acting, *made, front=front)
+    front.keys = lambda *a, **k: "Pressionado: win+d."  # type: ignore[method-assign]
+    step = [steps.Step(do="keys", keys="win+d")]
+    ok, report = back.run(step, lambda: None)
+    check("um atalho do Windows vai pelo teclado do usuário, e o relatório avisa",
+          ok and back.used_front and "Pressionado: win+d." in report and "usuário" in report, report)
+    back.strict = True
+    ok, report = back.run(step, lambda: None)
+    check("em “fundo”, ele é recusado em vez de interromper o usuário",
+          not ok and not back.used_front and "FALHOU" in report, report)
+    alone = quiet.Quiet(Acting, *made, hidden=True)
+    ok, report = alone.run([steps.Step(do="keys", keys="enter")], lambda: None)
+    check("numa tela invisível vazia, a IA é mandada começar por abrir algo", not ok and "open" in report, report)
+    check("um texto que chegou sem a primeira letra é reconhecido",
+          quiet.beheaded("ação", "", "ção") and not quiet.beheaded("ação", "", "ação"))
+
+
 def test_prompt() -> None:
     from piu.server import INSTRUCTIONS, mcp
 
@@ -429,6 +486,8 @@ def test_prompt() -> None:
         cited = {w for w in re.findall(r"`(\w+)(?:\(|`)", text) if "_" in w} - {"get_page_text", "form_input", "tabs_context_mcp"}
         check(f"as instruções {label} só citam ferramentas que existem", cited <= names, str(cited - names))
         check(f"as instruções {label} mandam trabalhar em sequência", "run_steps" in text and "into" in text)
+        check(f"as instruções {label} explicam a tela invisível e mandam fechá-la",
+              "tela invisível" in text and "close=true" in text and "hidden_screens" in text and "ajudante" in text)
     sample = re.search(r"\[\{\"do\".*?\}\]", base.system_prompt().replace("\n", ""), re.S)
     check("o exemplo do mascote é uma sequência válida", sample is not None
           and len(steps.parse(json.loads(sample.group(0)))) == 4, sample.group(0) if sample else "")
@@ -498,7 +557,7 @@ def test_plugin() -> None:
 
 def main() -> None:
     for test in (test_focus, test_steps, test_ready, test_permissions, test_forgive, test_landed, test_elements,
-                 test_windows_and_apps, test_files, test_skills, test_prompt, test_plugin):
+                 test_windows_and_apps, test_files, test_skills, test_helper, test_quiet, test_prompt, test_plugin):
         print(f"\n== {test.__name__[5:]}", flush=True)
         try:
             test()

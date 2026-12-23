@@ -249,9 +249,9 @@ def kill_process(pid: int, force: bool = False) -> str:
     return name
 
 
-def launch(target: str, arguments: str = "", working_dir: str = "") -> None:
-    """Abre um programa, arquivo, pasta ou URL como o Explorer faria."""
-    result = shell32.ShellExecuteW(None, "open", target, arguments or None, working_dir or None, 1)
+def launch(target: str, arguments: str = "", working_dir: str = "", show: int = 1) -> None:
+    """Abre um programa, arquivo, pasta ou URL como o Explorer faria. ``show``: 1 = na frente, 4 = sem o foco."""
+    result = shell32.ShellExecuteW(None, "open", target, arguments or None, working_dir or None, show)
     code = ctypes.cast(result, ctypes.c_void_p).value or 0
     if code <= 32:
         reasons = {2: "arquivo não encontrado", 3: "caminho não encontrado", 5: "acesso negado",
@@ -322,3 +322,17 @@ def clipboard_set(text: str) -> None:
         win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, text)
     finally:
         win32clipboard.CloseClipboard()
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD)] + [
+        (name, ctypes.c_ulonglong) for name in ("ram", "ram_free", "commit", "commit_free", "virtual", "virtual_free",
+                                                "extended")]
+
+
+def memory_left() -> int:
+    """Quanto os programas ainda podem reservar, em bytes: a memória mais o arquivo de paginação."""
+    status = _MEMORYSTATUSEX()
+    status.length = ctypes.sizeof(status)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+    return int(status.commit_free)

@@ -6,6 +6,7 @@ carregar o controle do computador.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -13,10 +14,26 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 MAX_STEPS = 40
 
 StepName = Literal["focus", "open", "click", "type", "keys", "scroll", "drag", "move", "wait", "wait_for", "read",
-                   "screenshot"]
+                   "find", "screenshot"]
 
 # Só olham ou trocam a janela da frente: uma sequência feita só deles não pede aprovação.
-HARMLESS = {"focus", "scroll", "move", "wait", "wait_for", "read", "screenshot"}
+HARMLESS = {"focus", "scroll", "move", "wait", "wait_for", "read", "find", "screenshot"}
+
+# Depois destes, o texto do relatório já conta o resultado: a imagem do fim só gastaria tokens.
+TELLS = {"read", "wait_for", "find"}
+
+# Onde uma sequência acontece. Qualquer outro nome é o de uma tela invisível.
+FRONT, BACK = "frente", "fundo"
+_SAME_PLACE = {"front": FRONT, "foreground": FRONT, "tela": FRONT, "background": BACK, "segundo plano": BACK,
+               "em segundo plano": BACK, "back": BACK}
+
+
+def place(where: Any) -> str:
+    """O lugar pedido: "", "frente", "fundo" ou o nome de uma tela invisível."""
+    text = " ".join(str(where or "").split())
+    low = text.lower()
+    return low if low in ("", FRONT, BACK) else _SAME_PLACE.get(low, text)
+
 
 # Outros nomes para a mesma ação, comuns em ferramentas parecidas.
 _SAME = {
@@ -25,7 +42,7 @@ _SAME = {
     "press_keys": "keys", "hotkey": "keys", "keypress": "keys", "launch": "open", "app_launch": "open",
     "navigate": "open", "window_focus": "focus", "activate": "focus", "sleep": "wait", "mouse_scroll": "scroll",
     "mouse_click": "click", "mouse_move": "move", "hover": "move", "mouse_drag": "drag", "waitfor": "wait_for",
-    "screen_read": "read", "capture": "screenshot",
+    "screen_read": "read", "screen_find": "find", "capture": "screenshot",
 }
 _SAME_FIELD = {
     "press_enter": "enter", "submit": "enter", "ref": "on", "element": "on", "label": "on", "field": "into",
@@ -42,7 +59,7 @@ class Step(BaseModel):
     do: Annotated[StepName, Field(description=(
         "focus (window) | open (target) | click (on, ou x e y) | type (text, into, clear, enter) | keys (keys) | "
         "scroll (direction, amount) | drag (x, y, to_x, to_y) | move | wait (seconds) | "
-        "wait_for (text ou window; gone) | read | screenshot"))]
+        "wait_for (text ou window; gone) | read (what, max_chars, end) | find (text) | screenshot"))]
     on: Annotated[str, Field(description="click, move, scroll: o nome do botão, link, aba ou campo, ou uma "
                                          "referência (e12). Espera ele aparecer.")] = ""
     x: Annotated[Optional[float], Field(description="Ponto na captura feita ANTES desta chamada.")] = None
@@ -51,7 +68,8 @@ class Step(BaseModel):
     to_y: Optional[float] = None
     window: Annotated[str, Field(description="Título, programa, aba do navegador ou hwnd. Omitido = a janela do "
                                              "passo anterior.")] = ""
-    text: Annotated[str, Field(description="type: o texto. wait_for: o texto a esperar na janela.")] = ""
+    text: Annotated[str, Field(description="type: o texto. wait_for: o texto a esperar na janela. find: o que "
+                                           "procurar.")] = ""
     into: Annotated[str, Field(description="type: o campo, pelo nome ou referência. Omitido = onde você clicou.")] = ""
     clear: Annotated[bool, Field(description="type: apaga antes o que houver no campo.")] = False
     enter: Annotated[bool, Field(description="type: Enter no fim. Só é enviado se o texto entrou no campo.")] = False
@@ -70,6 +88,9 @@ class Step(BaseModel):
     seconds: Annotated[float, Field(ge=0, le=60)] = 1.0
     gone: Annotated[bool, Field(description="wait_for: espera o texto ou a janela sumir.")] = False
     timeout: Annotated[float, Field(ge=0.1, le=120, description="Quanto esperar o elemento, em segundos.")] = 6.0
+    what: Annotated[Literal["text", "controls"], Field(description="read: o texto, ou o que dá para clicar.")] = "text"
+    max_chars: Annotated[int, Field(ge=200, le=40000, description="read: quanto ler.")] = 6000
+    end: Annotated[bool, Field(description="read: o fim do texto em vez do começo.")] = False
     monitor: Optional[int] = None
     optional: Annotated[bool, Field(description="Se este passo falhar, segue para o próximo (um aviso que pode "
                                                 "não aparecer).")] = False
@@ -117,10 +138,10 @@ class Step(BaseModel):
             "focus": not self.window, "open": not self.target, "click": not (self.on or point),
             "type": not (self.text or self.enter), "keys": not self.keys.strip(),
             "drag": not point or self.to_x is None or self.to_y is None, "move": not (self.on or point),
-            "wait_for": not (self.text or self.window),
+            "wait_for": not (self.text or self.window), "find": not (self.text or self.on),
         }
         needs = {"focus": "window", "open": "target", "click": "on, ou x e y", "type": "text", "keys": "keys",
-                 "drag": "x, y, to_x e to_y", "move": "on, ou x e y", "wait_for": "text ou window"}
+                 "drag": "x, y, to_x e to_y", "move": "on, ou x e y", "wait_for": "text ou window", "find": "text"}
         if missing.get(self.do):
             raise ValueError(f"o passo “{self.do}” precisa de {needs[self.do]}")
         return self
@@ -160,6 +181,8 @@ def summary(step: Step, size: int = 60) -> str:
     if step.do == "wait_for":
         what = f"“{clip(step.text, 40)}”" if step.text else f"a janela “{clip(step.window, 40)}”"
         return f"esperar {what} {'sumir' if step.gone else 'aparecer'}"
+    if step.do == "find":
+        return f"procurar “{clip(step.text or step.on, 40)}”"
     return {"read": "ler a janela", "screenshot": "ver a tela"}[step.do]
 
 
@@ -174,7 +197,7 @@ def parse(raw: Any) -> list[Step]:
     return found
 
 
-def describe_all(raw: Any, size: int = 1100) -> str:
+def describe_all(raw: Any, size: int = 1100, where: Any = "") -> str:
     """A sequência inteira, para o usuário aprovar sabendo o que vai acontecer."""
     steps = parse(raw)
     total = len(raw) if isinstance(raw, list) else 0
@@ -191,10 +214,17 @@ def describe_all(raw: Any, size: int = 1100) -> str:
         text = "\n".join(shown) + f"\ne mais {len(parts) - len(shown)} passo(s)"
     if len(steps) < total:  # um passo que não se lê ainda é um passo: o usuário precisa saber
         text += f"\n{total - len(steps)} passo(s) que não consegui ler"
-    return f"Fazer em sequência:\n{text}"
+    spot = place(where)
+    how = {"": "", FRONT: ", com o seu mouse e teclado", BACK: ", em segundo plano"}.get(
+        spot, f", na tela invisível “{clip(spot, 40)}”")
+    return f"Fazer em sequência{how}:\n{text}"
 
 
-def harmless(raw: Any) -> bool:
-    """Nenhum passo clica, digita nem abre nada."""
+def harmless(raw: Any, where: Any = "") -> bool:
+    """Nenhum passo clica, digita nem abre nada. Numa tela invisível, abrir um site só para ler também é livre: o
+    navegador de lá não tem as contas do usuário, e a leitura de páginas públicas já não pede aprovação."""
     steps = parse(raw)
-    return bool(steps) and len(steps) == len(raw) and all(step.do in HARMLESS for step in steps)
+    apart = place(where) not in ("", FRONT, BACK)
+    return bool(steps) and len(steps) == len(raw) and all(
+        step.do in HARMLESS or (apart and step.do == "open" and not step.arguments
+                                and re.match(r"https?://", step.target.strip(), re.I)) for step in steps)

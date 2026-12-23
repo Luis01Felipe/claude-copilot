@@ -156,6 +156,11 @@ class Settings:
     mascot_gesture_commands: dict = field(default_factory=lambda: {"rock": "mic", "pinky": "chat"})
     # Mão aberta parada abre o menu de gestos, em que o número de dedos escolhe a opção.
     mascot_gesture_menu: bool = True
+    # A IA trabalha nas janelas sem usar o seu mouse nem o seu teclado, sempre que o programa permite. Desligado,
+    # ela traz a janela para a frente e usa os seus, à vista.
+    quiet_first: bool = True
+    # Uma tela invisível que a IA abriu e não usa há este tempo fecha sozinha, com os programas dela.
+    screen_idle_minutes: float = 5.0
     # Atualização automática: ao abrir, o mascote confere a release mais recente no GitHub e, se houver
     # uma mais nova, instala e reabre. Desligado, ele só confere quando você pede em Ajustes.
     auto_update: bool = True

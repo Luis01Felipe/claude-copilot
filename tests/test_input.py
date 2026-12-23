@@ -12,11 +12,13 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 
-from piu import screen, system, win32_input  # noqa: E402
+from piu import finder, hands, screen, system, win32_input  # noqa: E402
 
 win32_input.MAGIC = 0  # neste processo, a entrada simulada faz o papel do usuário: vai sem a marca do Piu
 results: list[tuple[str, bool]] = []
@@ -122,6 +124,8 @@ async def main_async() -> None:
                 await session.initialize()
 
                 async def call(name: str, **args):
+                    if name == "run_steps":
+                        args.setdefault("where", "frente")  # aqui o que se testa é o mouse e o teclado de verdade
                     return await session.call_tool(name, args)
 
                 async def capture():
@@ -132,9 +136,13 @@ async def main_async() -> None:
                     sx, sy = int(found.group(4)) / int(found.group(2)), int(found.group(5)) / int(found.group(3))
                     return lambda p: {"x": (p[0] - mon["left"]) / sx, "y": (p[1] - mon["top"]) / sy}
 
-                await sequences(call, capture, alfa)
-                await right_place(call, capture, alfa, beta)
-                await programs(call)
+                for part in (sequences(call, capture, alfa), right_place(call, capture, alfa, beta), behind(call, beta),
+                             covered_page(call), programs(call)):
+                    name = part.__name__
+                    try:  # um bloco que quebra não esconde o resultado dos outros
+                        await part
+                    except Exception:
+                        check(f"{name} vai até o fim", False, traceback.format_exc())
     finally:
         alfa.close()
         beta.close()
@@ -292,6 +300,128 @@ async def right_place(call, capture, alfa: Chat, beta: Chat) -> None:
     res = await call("type_text", text="onde o usuário pôs o cursor", here=True)
     check("here digita onde o usuário deixou o cursor",
           beta.until(lambda s: s["message"] == "onde o usuário pôs o cursor"), said(res))
+
+
+class Watch:
+    """Vigia, sem parar, a janela da frente e o mouse do usuário enquanto a IA trabalha por trás."""
+
+    def __enter__(self):
+        self.fronts, self.spots, self._on = set(), set(), True
+        self._thread = threading.Thread(target=self._look, daemon=True)
+        self._thread.start()
+        return self
+
+    def _look(self) -> None:
+        while self._on:
+            self.fronts.add(system.foreground_window())
+            self.spots.add(win32_input.get_cursor_pos())
+            time.sleep(0.005)
+
+    def __exit__(self, *_exc):
+        self._on = False
+        self._thread.join()
+        return False
+
+
+async def behind(call, beta: Chat) -> None:
+    """O usuário escreve numa conversa e a IA, ao mesmo tempo, preenche outra que está escondida atrás dela."""
+    alfa = Chat("Conversa Alfa", 40, 60)  # a primeira foi fechada em right_place
+    try:
+        await _behind(call, alfa, beta)
+    finally:
+        alfa.close()
+
+
+async def _behind(call, alfa: Chat, beta: Chat) -> None:
+    beta.tell(clear=True, move=[520, 60])
+    user_click(beta.state["at"]["message"])  # vem para cima antes de a outra ir para trás dela
+    alfa.tell(move=[520, 60])
+    user_click(beta.state["at"]["message"])
+    check("a janela do usuário está na frente, cobrindo a outra", system.foreground_window() == beta.hwnd)
+    phrase = "enquanto isso eu sigo escrevendo por aqui sem parar "
+
+    def keep_typing() -> None:
+        for letter in phrase:
+            win32_input.type_text(letter)
+            time.sleep(0.03)
+
+    typing = threading.Thread(target=keep_typing)
+    with Watch() as seen:
+        typing.start()
+        res = await call("run_steps", where="", steps=[
+            {"do": "focus", "window": "Conversa Alfa"},
+            {"do": "type", "into": "Nome", "text": "Íris Conceição"}, {"do": "type", "into": "Cidade", "text": "Natal"},
+            {"do": "click", "on": "botão Salvar"}, {"do": "wait_for", "text": "Salvo com sucesso"},
+            {"do": "type", "into": "Mensagem", "text": "um\ndois", "enter": True},
+        ])
+        typing.join()
+    check("a IA preenche, salva e envia na janela escondida",
+          alfa.until(lambda s: s["saved"] == [["Íris Conceição", "Natal"]] and s["sent"] == ["um\ndois"]), said(res))
+    check("o usuário continua escrevendo sem perder uma letra", beta.until(lambda s: s["message"] == phrase),
+          beta.state["message"])
+    check("a janela da frente não muda nem por um instante", seen.fronts == {beta.hwnd}, seen.fronts)
+    check("o mouse do usuário não se mexe", len(seen.spots) == 1, seen.spots)
+
+    res = await call("run_steps", where="", steps=[{"do": "click", "on": "campo Nome", "window": "Conversa Alfa"}])
+    size = re.search(r"imagem (\d+)x(\d+)", said(res))
+    check("a imagem do fim é a da janela escondida", bool(size) and "Conversa Alfa" in said(res), said(res))
+    if size:  # um clique avulso, com o mouse de verdade, num ponto dessa imagem: a janela vem para a frente e volta
+        left, top, width, height = hands.rect_of(alfa.hwnd)
+        x, y = alfa.state["at"]["save"]
+        res = await call("mouse_click", x=(x - left) * int(size.group(1)) / width,
+                         y=(y - top) * int(size.group(2)) / height)
+        check("um clique com o mouse na imagem dela acerta o botão dela, não a janela que está por cima",
+              alfa.until(lambda s: len(s["saved"]) == 2) and beta.state["message"] == phrase, said(res))
+        check("e devolve ao usuário a janela dele", system.foreground_window() == beta.hwnd, said(res))
+
+    user_click(beta.state["at"]["message"])
+    res = await call("run_steps", where="fundo", steps=[{"do": "type", "text": "x", "here": True}])
+    check("em “fundo”, o que exige o teclado do usuário é recusado",
+          failed(res) or "FALHOU" in said(res), said(res)[:200])
+
+
+async def covered_page(call) -> None:
+    """O navegador do usuário, coberto por outra janela: ele para de desenhar, mas a IA ainda age e lê."""
+    path = next(filter(None, map(finder._app_path, ("msedge", "chrome"))), None)
+    if not check("há um navegador para testar", bool(path)):
+        return
+    folder = tempfile.mkdtemp(prefix="piu-navegador-")
+    browser = subprocess.Popen([path, f"--user-data-dir={folder}", "--no-first-run", "--no-default-browser-check",
+                                # Sem isto, o Edge entra na conta do Windows de quem roda o teste e baixa os dados dela.
+                                "--disable-sync", "--disable-features=msImplicitSignin",
+                                "--window-position=60,60", "--window-size=900,640", "--new-window",
+                                (ROOT / "tests" / "pagina_teste.html").as_uri()])
+    cover = None
+    try:
+        await call("wait_for", window="Cadastro de teste", timeout_seconds=40)
+        time.sleep(2)
+        cover = Chat("Cobertura", 0, 0)
+        cover.tell(size=[1020, 740])
+        user_click(cover.state["at"]["message"])
+        time.sleep(1.5)
+        with Watch() as seen:
+            res = await call("run_steps", where="fundo", steps=[
+                {"do": "focus", "window": "Cadastro de teste"},
+                {"do": "type", "into": "Nome", "text": "João"},
+                {"do": "type", "into": "Cidade", "text": "Olinda", "clear": True},
+                {"do": "click", "on": "botão Salvar"}, {"do": "wait_for", "text": "Salvo", "timeout": 10},
+                {"do": "read", "max_chars": 500}])
+        check("age numa página do navegador do usuário, coberta por outra janela", "Salvo: João de Olinda" in said(res),
+              said(res))
+        check("a janela que o usuário usa continua na frente", seen.fronts == {cover.hwnd} and len(seen.spots) == 1,
+              f"{seen.fronts} {seen.spots}")
+    finally:
+        if cover:
+            cover.close()
+        for w in system.list_windows():
+            if "Cadastro de teste" in w["title"]:
+                system.window_action(w["hwnd"], "close")
+        browser.terminate()
+        for _ in range(20):  # o Windows prende os arquivos por alguns segundos
+            shutil.rmtree(folder, ignore_errors=True)
+            if not os.path.exists(folder):
+                break
+            await asyncio.sleep(0.5)
 
 
 async def programs(call) -> None:

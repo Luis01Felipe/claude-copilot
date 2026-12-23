@@ -1525,7 +1525,8 @@ def test_ipc() -> None:
         "time.sleep(0.3)\n"
         "server.close()\n"), old], stdin=subprocess.DEVNULL, env=dict(os.environ, PYTHONUTF8="1"))
     deadline = time.monotonic() + 20
-    while ipc.read_info(old) is None and time.monotonic() < deadline:
+    # O registro nasce com a versão e só depois a perde: antes disso, ainda não é um mascote antigo.
+    while "version" in (ipc.read_info(old) or {"version": ""}) and time.monotonic() < deadline:
         time.sleep(0.1)
     running = ipc.alive(old, max_age=0)
     check("o mascote antigo de teste aparece aberto e sem versão", running is not None and ipc.outdated(running))
