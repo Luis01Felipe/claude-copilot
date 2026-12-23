@@ -46,7 +46,7 @@ Antes de abrir um site com login, veja se ele já está numa aba: `window_list(q
 1. Leia os campos com `read` e `what: "controls"`. Veja quais são obrigatórios.
 2. Preencha tudo numa sequência, com `into` e `clear: true`. Um campo por passo.
 3. **Lista que sugere enquanto se digita:** digite, espere a opção com `wait_for` e clique nela. Só o texto digitado não vale como escolha.
-4. **Data, telefone, CPF, valor:** o site reformata. Leia de volta antes de continuar.
+4. **Data, telefone, CPF, valor:** muitos sites só conferem quando você sai do campo, e aí reformatam ou apagam. Tecle `tab` e leia o campo de volta **antes** de enviar, em outra sequência. Sumiu ou mudou? O formato é outro: siga o exemplo do campo. Site em inglês costuma querer o mês primeiro, `12/24/2026`.
 5. Pare antes de enviar se isso cria um compromisso (compra, inscrição, cadastro, pedido) e mostre o que está preenchido. Com o sim, clique uma vez.
 
 Dado que o usuário não deu: pergunte. Não invente telefone, documento nem endereço para passar do campo obrigatório.

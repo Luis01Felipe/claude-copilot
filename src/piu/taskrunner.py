@@ -34,7 +34,7 @@ class TaskSession(ChatSession):
     def __init__(self, settings: Settings, act: bool = False) -> None:
         super().__init__(replace(settings, chat_auto=False))
         self.act = act
-        self._typed = ""  # o último texto que a IA deixou num campo
+        self._typed: list[str] = []  # o que a IA escreveu desde a última pergunta, com o nome de cada campo
         self._seq = self.FIRST
         self._backend.task = True
 
@@ -44,13 +44,17 @@ class TaskSession(ChatSession):
     async def approve(self, tool: str, summary: str, args: dict | None = None, must_ask: bool = False) -> bool:
         name = tool.removeprefix(PREFIX)
         if name == "run_steps":
-            typed = [step.text for step in steps.parse((args or {}).get("steps")) if step.do == "type" and step.text]
-            self._typed = typed[-1] if typed else self._typed
-            if self._typed and (not typed or len(self._typed) > 160):  # quem aprova vê o texto inteiro, não um pedaço
-                summary += f"\n\nO texto que está no campo:\n{self._typed}"
+            typed = [f"{step.into}: {step.text}" if step.into else step.text
+                     for step in steps.parse((args or {}).get("steps")) if step.do == "type" and step.text]
+            self._typed = [*self._typed, *typed][-12:]
+            if self._typed and (len(self._typed) > len(typed) or max(map(len, typed)) > 60):
+                summary += "\n\nO que está escrito:\n" + "\n".join(self._typed)  # inteiro: quem aprova não vê um pedaço
         if not must_ask and not risky(tool, args) and (self.act or name in HELPERS | FREE or not tasks.needs_yes(name, args)):
             return True
-        return await self._permission(tool, summary, args, must_ask)  # um sim vale para esta ação, e só uma vez
+        allowed = await self._permission(tool, summary, args, must_ask)  # um sim vale para esta ação, e só uma vez
+        if allowed:
+            self._typed = []
+        return allowed
 
     async def ask(self, questions: list[dict]) -> dict[str, str] | None:
         return None  # ninguém está olhando: a IA segue pela opção segura, ou para e conta

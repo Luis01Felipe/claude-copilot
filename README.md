@@ -18,17 +18,18 @@ https://github.com/user-attachments/assets/fb9287b0-f320-4a0f-aa58-fcc9493cafab
 </p>
 
 <p align="center">
-  <img src="docs/img/chat.png" alt="Conversa com o mascote" width="300">
-  <img src="docs/img/aprovacao.png" alt="Pedido de aprovação" width="300">
-  <img src="docs/img/gestos.png" alt="Gestos pela webcam" width="300">
+  <img src="docs/img/chat.png" alt="Conversa com o mascote" width="230">
+  <img src="docs/img/aprovacao.png" alt="Pedido de aprovação" width="230">
+  <img src="docs/img/tarefas.png" alt="Tarefas agendadas" width="230">
+  <img src="docs/img/gestos.png" alt="Gestos pela webcam" width="230">
 </p>
 
-<p align="center"><em>Imagens geradas com conversa e mão simuladas, por <code>scripts/docs_images.py</code>.</em></p>
+<p align="center"><em>Imagens geradas com conversa, tarefas e mão simuladas, por <code>scripts/docs_images.py</code>.</em></p>
 
 São duas peças que funcionam juntas ou separadas:
 
 - **Mascote.** Janela com chat próprio, seletor de IA e de modelo, skills, microfone, voz, marcações na tela, histórico de conversas e o painel dos gestos.
-- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 44 ferramentas: tela, mouse, teclado, janelas, telas invisíveis, arquivos, processos, webcam, voz, gestos e leitura das outras conversas. Ele vem com sete skills, que ensinam a IA a usar o Windows, e com um ajudante para dividir o trabalho.
+- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 48 ferramentas: tela, mouse, teclado, janelas, telas invisíveis, tarefas agendadas, arquivos, processos, webcam, voz, gestos e leitura das outras conversas. Ele vem com onze skills, que ensinam a IA a usar o Windows, e com um ajudante para dividir o trabalho.
 
 Projeto independente, sem vínculo com a Anthropic.
 
@@ -55,7 +56,9 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Ações em sequência** | A IA planeja e manda vários passos de uma vez: ir para a janela, preencher os campos, clicar em **Salvar** e esperar o aviso. Cada passo espera o botão ou o campo aparecer, e a sequência para no primeiro problema. O pedido de aprovação mostra todos os passos, um por linha. |
 | **Trabalha sem o seu mouse** | A IA clica, digita e lê nas suas janelas sem mover o seu mouse, sem usar o seu teclado e sem trazer a janela para a frente. Você continua digitando em outra. Se um passo só funcionar com o mouse de verdade, ela usa e avisa. Desligue em **Ajustes > Trabalhar sem o meu mouse**. |
 | **Telas invisíveis** | Para pesquisar, comparar sites ou usar um programa à parte, a IA abre uma tela que não aparece em nenhum monitor, com um navegador limpo, sem as suas contas. Até quatro telas trabalham ao mesmo tempo. As telas fecham no fim da tarefa, e também se a IA falhar, esquecer ou for encerrada. |
-| **Assistir às telas** | Clique na linha que aparece no painel para ver as telas ao vivo, até quatro lado a lado. Um anel mostra onde a IA acabou de agir. Assistir não gasta tokens. Fechar uma tela, ou o mascote com a IA trabalhando, sempre pede confirmação. |
+| **Assistir e mexer nas telas** | Clique na linha que aparece no painel, ou em **Ajustes > Telas invisíveis**, para ver as telas ao vivo, até quatro lado a lado. Um anel mostra onde a IA acabou de agir. **Mexer** passa a tela para você, com o seu mouse e o seu teclado, enquanto a IA espera. **Devolver** a entrega de volta. Assistir não gasta tokens. Fechar uma tela, ou o mascote com a IA trabalhando, sempre pede confirmação. |
+| **Tarefas agendadas** | O Piu trabalha sozinho num horário (uma vez, de hora em hora, todo dia, dias úteis, toda semana), quando chega mensagem num programa ou quando o texto de uma janela muda. Crie em **Tarefas**, na lista de conversas, ou peça: "todo dia às 8, resuma as notícias". Vigiar um programa não gasta tokens: a IA só é chamada quando algo acontece. Antes de enviar, publicar ou gravar, a tarefa pede o seu sim. Ela só roda com o Piu aberto e o computador acordado. |
+| **Contas do Piu** | Um navegador só dele, em que você entra nas suas contas uma vez. Depois, a IA trabalha com elas numa tela invisível, sem tocar no seu navegador. Se você ligar, ela também entra sozinha com a senha salva nesse navegador e preenche o código que chegou por e-mail ou num aviso do Windows. A IA não vê a senha nem o código. Bancos e pagamentos ficam sempre com você. Fica em **Ajustes > Contas do Piu**. |
 | **Ajudantes** | No Claude, a IA divide uma tarefa entre ajudantes, cada um na sua tela invisível, enquanto faz outra parte. Eles usam um modelo mais barato e devolvem só o resultado. |
 | **Volta ao campo certo** | Você pode clicar em outra janela enquanto a IA pensa. Antes de digitar, ela confere onde está o cursor de texto, volta ao campo certo e depois devolve a sua janela. Se não conseguir voltar, ela não digita. |
 | **Botões pelo nome** | A IA acha botões, campos e textos pelo nome, direto da interface do Windows, e lê a janela como texto. Precisa de menos capturas de tela e erra menos o clique. |
@@ -100,9 +103,15 @@ No Claude, as skills da sua conta vêm ligadas. Os MCPs da sua conta vêm deslig
 | `entender-a-tela` | Descobrir de que tela, janela ou aba você está falando. |
 | `abrir-programas` | Abrir, reaproveitar e fechar programas, pela interface ou pelo terminal. |
 | `achar-arquivos` | Achar arquivos pelo nome, tipo, data ou conteúdo. |
-| `mensagens-e-chats` | Ler e enviar mensagens sem errar a pessoa. |
+| `mensagens-e-chats` | Ler e enviar mensagens sem errar a pessoa, sem usar o seu mouse. |
+| `navegar-em-sites` | Chegar direto na página, filtrar, preencher formulários e tirar dados exatos. |
+| `entrar-nas-contas` | Trabalhar em sites com login sem pedir nem ver a sua senha. |
+| `documentos-e-planilhas` | Criar e corrigir documentos e planilhas sem perder o que você fez. |
+| `tarefas-agendadas` | Criar, testar e consertar tarefas que rodam sozinhas. |
 | `trabalhar-em-segundo-plano` | Escolher onde trabalhar, usar telas invisíveis, dividir a tarefa e gastar poucos tokens. |
 | `instalar-o-piu` | Instalar, atualizar e consertar o próprio Piu. |
+
+Cada skill termina com a seção **Conferir**, que diz como provar que o trabalho deu certo.
 
 O instalador registra o Piu como um [plugin do Claude Code](https://code.claude.com/docs/en/plugins). As ferramentas e as skills chegam juntas ao Claude Code, à aba Code do app do Claude e ao mascote. As outras IAs leem as mesmas skills pela ferramenta `guide`.
 
@@ -174,7 +183,9 @@ Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. 
 - **Modo automático.** Vem desligado. Ligado, a IA age sem pedir aprovação a cada passo. Use quando confiar na tarefa, e pause com `Ctrl+Alt+F12` se algo sair do esperado.
 - **Contexto.** Cada mensagem leva o monitor em que o mascote está e o título da janela que você estava usando.
 - **Telas invisíveis.** O navegador delas é novo e vazio: não tem as suas contas, os seus favoritos nem as suas extensões. A pasta dele é apagada quando a tela fecha. Os programas abertos lá rodam com o seu usuário e alcançam os seus arquivos.
-- **Senhas.** A IA é instruída a não digitar senhas nem dados de pagamento. Digite você.
+- **Contas do Piu.** Esse navegador é a exceção: ele guarda as contas em que você entrou, numa pasta deste computador (`.piu\contas`, na sua pasta de usuário). Quem usa o seu Windows alcança essas contas. **Entrar sozinho** e **Preencher códigos** vêm desligados.
+- **Tarefas agendadas.** Uma tarefa roda sem você por perto. O que envia, publica ou grava espera o seu sim por 10 minutos. Só você libera uma tarefa para concluir sozinha, na tela **Tarefas**.
+- **Senhas.** A IA é instruída a não digitar senhas nem dados de pagamento. O Piu não lê as senhas do seu navegador: quem guarda e preenche a senha é o navegador do Piu, e só se você ligar.
 
 ## Documentação
 
@@ -183,6 +194,8 @@ A [wiki](https://github.com/Luis01Felipe/piu/wiki) tem o guia completo:
 - [Instalação](https://github.com/Luis01Felipe/piu/wiki/Instalação)
 - [Mascote](https://github.com/Luis01Felipe/piu/wiki/Mascote)
 - [Segundo plano](https://github.com/Luis01Felipe/piu/wiki/Segundo-plano)
+- [Tarefas](https://github.com/Luis01Felipe/piu/wiki/Tarefas)
+- [Contas do Piu](https://github.com/Luis01Felipe/piu/wiki/Contas-do-Piu)
 - [Gestos](https://github.com/Luis01Felipe/piu/wiki/Gestos)
 - [Ferramentas MCP](https://github.com/Luis01Felipe/piu/wiki/Ferramentas-MCP)
 - [Configuração](https://github.com/Luis01Felipe/piu/wiki/Configuração)
@@ -223,7 +236,14 @@ src/piu/
   desktops.py       área de trabalho invisível do Windows, com tudo o que nasce nela preso a um grupo
   desks.py          telas invisíveis: abrir, usar em paralelo, mostrar no mascote e fechar
   desk_worker.py    o processo que trabalha dentro de uma tela invisível
-  viewer.py         a janela em que o usuário assiste às telas invisíveis
+  viewer.py         a janela em que o usuário assiste às telas invisíveis e mexe nelas
+  takeover.py       o canal que leva os cliques e as teclas do usuário para uma tela invisível
+  accounts.py       as contas do Piu: o navegador que guarda os logins em que o usuário entrou
+  signin.py         entrar com a senha salva nesse navegador e preencher o código temporário
+  notices.py        os avisos do Windows, lidos como texto
+  tasks.py          tarefas agendadas: horários, gatilhos, pedido e histórico (lógica pura)
+  taskrunner.py     roda as tarefas, vigia os programas e leva os pedidos de aprovação ao mascote
+  taskpage.py       a página Tarefas do painel
   finder.py         procura de janelas, programas, elementos e arquivos pelo nome
   uia.py            leitura da interface do Windows (UI Automation): botões, campos e textos
   forgive.py        aceita pequenas trocas de nome nos argumentos das ferramentas

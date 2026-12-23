@@ -134,7 +134,7 @@ async def run(args) -> None:
             init = await session.initialize()
             check("initialize", True, f"servidor {init.server_info.name} {init.server_info.version}")
             tools = (await session.list_tools()).tools
-            check("list_tools", len(tools) == 44, f"{len(tools)} ferramentas")
+            check("list_tools", len(tools) == 48, f"{len(tools)} ferramentas")
 
             res = await session.call_tool("screen_info", {})
             info = text_of(res)

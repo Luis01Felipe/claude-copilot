@@ -3432,7 +3432,7 @@ class Companion(QWidget):
         run = task.runs[0]
         self.task_page.show_result(task)
         said = headline(run["text"])[0]
-        if run["state"] == "stopped" or (run["state"] == "ok" and said.lower().startswith(tasks.NOTHING.lower())):
+        if run["state"] == "stopped" or (run["state"] == "ok" and tasks.quiet(run["text"])):
             return
         self._happy_until = time.monotonic() + (1.5 if run["state"] == "ok" else 0)
         self._note(f"Tarefa <b>{html.escape(task.name)}</b>: {html.escape(said)} "
