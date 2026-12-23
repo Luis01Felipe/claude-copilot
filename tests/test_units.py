@@ -32,6 +32,7 @@ from piu.chats import ChatStore, day_group, when  # noqa: E402
 from piu.config import Settings, load_settings, save_settings  # noqa: E402
 from piu.providers import base  # noqa: E402
 from piu.stt import BLOCK, RATE, VAD_STEP, Endpointer, Listener  # noqa: E402
+import hidden_desktop  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 
@@ -2288,6 +2289,7 @@ def test_readme() -> None:
 
 
 def main() -> None:
+    hidden_desktop.protect()
     for test in (test_chat_store, test_when, test_day_group, test_theme, test_endpointer, test_listener, test_shortcuts, test_config, test_describe, test_richtext, test_errors, test_name, test_look, test_yes_no, test_binary_choice, test_camera_switch, test_memory,
                  test_browser_and_prompt, test_hidden_desktop, test_attachments, test_auto_and_context, test_history, test_updater, test_ipc,
                  test_talk, test_recorder_talk, test_speaker_pause, test_mcp_servers, test_registration, test_wake, test_readme):

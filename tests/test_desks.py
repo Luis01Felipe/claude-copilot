@@ -11,6 +11,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,7 @@ os.environ["PIU_CONFIG"] = str(TMP / "config.json")  # nunca o config.json real
 
 import psutil  # noqa: E402
 
-from piu import desk_worker, desks, server, system, win32_input  # noqa: E402
+from piu import desk_worker, desks, quiet, server, system, takeover, win32_input  # noqa: E402
 from piu import steps as steps_mod  # noqa: E402
 from piu.providers import base  # noqa: E402
 
@@ -258,6 +259,69 @@ def watching(mine: desks.Seen) -> None:
     check("terminada a sequência, a tela aparece como à espera", not last.working and last.doing == desks.WAITING, last)
 
 
+def hands_on() -> None:
+    """O usuário assume a tela: clica e digita nela, a IA espera, e depois é avisada de que algo mudou."""
+    logs = str(TMP / "logs")
+    run("minha vez", OPEN, {"do": "type", "into": "Nome", "text": "Marta"})
+    mine = next(s for s in desks.seen(logs) if s.name == "minha vez")
+    own = desk("minha vez")
+    base = str(Path(logs, desks.FOLDER, mine.key))
+    said, lost = [], []
+
+    # Onde ficam os campos, como fração da imagem que o usuário vê.
+    text, _ = run("minha vez", {"do": "find", "on": "campo Cidade"})
+    from PIL import Image
+    width, height = Image.open(mine.image).size
+    small = min(1.0, quiet.Quiet.IMAGE_EDGE / max(width, height))  # a imagem que a IA recebe é menor que a do usuário
+    spots = [(int(x) / width / small, int(y) / height / small) for x, y in re.findall(r"\((\d+), ?(\d+)\)", text)]
+    if not check("acha onde clicar na imagem", bool(spots), text):
+        return
+
+    grip = takeover.Grip(base, said.append, lambda: lost.append(True))
+    check("a tela passa para o usuário, e o mascote sabe", until(lambda: any(
+        s.yours for s in desks.seen(logs) if s.key == mine.key)))
+    box: dict = {}
+    waiting = threading.Thread(target=lambda: box.update(answer=run("minha vez", {"do": "click", "on": "botão Salvar"})))
+    waiting.start()
+    before = Path(mine.image).read_bytes()
+    grip.do("clique", *spots[0], "left", False)
+    for letter in "São":
+        grip.do("texto", letter)
+    grip.do("teclas", "backspace")
+    grip.do("texto", "o Luís")
+    mine.watch(logs)
+    check("o que ele faz aparece logo na imagem", until(lambda: Path(mine.image).read_bytes() != before, 3))
+    grip.do("teclas", "ctrl+alt+inventada")
+    check("uma tecla que não existe vira um aviso, sem derrubar nada", until(lambda: bool(said), 3) and not lost, said)
+    check("enquanto isso, a IA espera", waiting.is_alive())
+    grip.release()
+    waiting.join(20)
+    answer = box.get("answer", ("", 0))
+    check("devolvida, a IA é avisada e não age às cegas", "O usuário mexeu nesta tela" in answer[0]
+          and "Não fiz nada ainda" in answer[0], answer)
+    check("e recebe a imagem de como a tela ficou", answer[1] == 1, answer[1])
+    text, _ = run("minha vez", {"do": "click", "on": "botão Salvar"}, {"do": "wait_for", "text": "Salvo"},
+                  {"do": "read", "max_chars": 400})
+    check("o que o usuário digitou está na página, com acentos", "São Luís" in text.partition("Salvo: Marta de")[2][:24], text)
+    logged = "".join(p.read_text(encoding="utf-8", errors="replace") for p in Path(logs).rglob("*")
+                     if p.is_file() and p.suffix not in (".jpg",))
+    check("nada do que ele digitou fica em registro", "o Luís" not in logged.replace("São Luís", ""))
+
+    # A IA que chega e não consegue esperar não faz nada, e diz por quê.
+    grip = takeover.Grip(base, said.append, lambda: lost.append(True))
+    text, _ = run("minha vez", {"do": "read"}, close=True)
+    check("fechar a tela pela IA avisa quem estava com ela" if lost else "com o usuário mexendo, a IA diz que não fez nada",
+          "O usuário está mexendo" in text or until(lambda: bool(lost), 5), text)
+    grip.release()
+    own.close()
+    try:
+        takeover.Grip(base, said.append, lambda: None)
+        ok = False
+    except takeover.TakeoverError as exc:
+        ok = "não deixou você mexer" in str(exc)
+    check("tela que já fechou não prende o usuário", ok)
+
+
 def together() -> None:
     names = ("loja a", "loja b")
     began = time.monotonic()
@@ -476,7 +540,7 @@ def main() -> None:
     behind()
     collisions()
     scarce()
-    parts = (page, together, program, leftovers, sudden_death)
+    parts = (page, together, hands_on, program, leftovers, sudden_death)
 
     def safe(part) -> None:
         try:

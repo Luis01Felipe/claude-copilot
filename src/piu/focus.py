@@ -102,6 +102,11 @@ _WM_INPUT, _WM_TIMER, _RIDEV_INPUTSINK, _RID_INPUT = 0x00FF, 0x0113, 0x00000100,
 _HWND_MESSAGE = wintypes.HWND(-3)
 
 
+def seconds_idle() -> float:
+    """Há quantos segundos ninguém mexe no mouse nem no teclado."""
+    return ((kernel32.GetTickCount() - last_input_tick()) & 0xFFFFFFFF) / 1000
+
+
 def last_input_tick() -> int:
     """O instante (relógio do Windows, em ms) da última entrada de teclado ou mouse, de quem quer que seja."""
     info = _LASTINPUTINFO(ctypes.sizeof(_LASTINPUTINFO), 0)

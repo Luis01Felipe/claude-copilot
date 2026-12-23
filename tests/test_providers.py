@@ -32,6 +32,7 @@ from piu.config import Settings, load_settings  # noqa: E402
 from piu.providers import base, codex, local, localtools, mcpclient, skills  # noqa: E402
 from piu.providers.base import Host, describe  # noqa: E402
 from piu.providers.claude import ClaudeBackend, parse_catalog  # noqa: E402
+import hidden_desktop  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 
 PYTHON = os.path.join(os.path.dirname(sys.executable), "python.exe")
@@ -839,7 +840,7 @@ def test_localtools() -> None:
 
 
 async def _ollama(server: FakeServer) -> None:
-    local.configured_servers = lambda _settings: FAKE_MCP  # o servidor MCP de teste no lugar do real
+    local.configured_servers = lambda _settings, _task=False: FAKE_MCP  # o servidor MCP de teste no lugar do real
     settings = settings_for(ollama_host=server.url)
     check("Ollama no ar é reconhecido", local.OllamaBackend.status(settings).available)
     off = local.OllamaBackend.status(settings_for(ollama_host="http://127.0.0.1:9"))
@@ -1058,7 +1059,7 @@ def test_ollama() -> None:
 
 
 async def _lmstudio(server: FakeServer) -> None:
-    local.configured_servers = lambda _settings: FAKE_MCP
+    local.configured_servers = lambda _settings, _task=False: FAKE_MCP
     settings = settings_for(lmstudio_host=server.url)
     check("LM Studio com o servidor ligado é reconhecido", local.LMStudioBackend.status(settings).available)
     host = RecordingHost({"mcp__piu__type_text": True})
@@ -1145,7 +1146,7 @@ async def _mcp_servers(server: FakeServer, port: int) -> None:
     real_files, real_gesture, real_configured = mcpservers.external_files, mcpclient.gesture_server, local.configured_servers
     mcpservers.external_files = lambda: [(mcpservers.CLAUDE_CODE, "Claude Code", code),
                                          (mcpservers.LMSTUDIO, "LM Studio", studio)]
-    mcpclient.gesture_server = lambda: dict(FAKE_MCP["piu"])  # o servidor de teste no lugar do real
+    mcpclient.gesture_server = lambda _task=False: dict(FAKE_MCP["piu"])  # o servidor de teste no lugar do real
     local.configured_servers = mcpclient.configured_servers  # os outros testes trocam pela lista fixa
     try:
         settings = settings_for(ollama_host=server.url, mcp_config=own, mcp_enabled={})
@@ -1322,7 +1323,7 @@ def test_chat_session() -> None:
 
     app = QCoreApplication.instance() or QCoreApplication([])
     server = FakeServer()
-    local.configured_servers = lambda _settings: FAKE_MCP
+    local.configured_servers = lambda _settings, _task=False: FAKE_MCP
     with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as fh:
         json.dump({"log_dir": os.path.join(TMP, "logs"), "chat_provider": "ollama", "ollama_host": server.url,
                    "lmstudio_host": "http://127.0.0.1:9", "codex_path": os.path.join(TMP, "nao-existe.exe"),
@@ -1755,6 +1756,7 @@ def test_claude_quick_profile() -> None:
 
 
 def main() -> None:
+    hidden_desktop.protect()
     for test in (test_launch, test_registry, test_claude_catalog, test_claude_questions_and_background,
                  test_claude_quick_profile,
                  test_codex_parsing, test_skills, test_localtools,

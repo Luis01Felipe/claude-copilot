@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 MAX_STEPS = 40
 
 StepName = Literal["focus", "open", "click", "type", "keys", "scroll", "drag", "move", "wait", "wait_for", "read",
-                   "find", "screenshot"]
+                   "find", "screenshot", "login", "code"]
 
 # Só olham ou trocam a janela da frente: uma sequência feita só deles não pede aprovação.
 HARMLESS = {"focus", "scroll", "move", "wait", "wait_for", "read", "find", "screenshot"}
@@ -24,15 +24,17 @@ TELLS = {"read", "wait_for", "find"}
 
 # Onde uma sequência acontece. Qualquer outro nome é o de uma tela invisível.
 FRONT, BACK = "frente", "fundo"
-_SAME_PLACE = {"front": FRONT, "foreground": FRONT, "tela": FRONT, "background": BACK, "segundo plano": BACK,
+ACCOUNTS = "contas"  # a tela invisível com o navegador do Piu, em que o usuário já entrou nas contas dele
+_SAME_PLACE = {"conta": ACCOUNTS, "contas do piu": ACCOUNTS, "minhas contas": ACCOUNTS, "accounts": ACCOUNTS,
+               "front": FRONT, "foreground": FRONT, "tela": FRONT, "background": BACK, "segundo plano": BACK,
                "em segundo plano": BACK, "back": BACK}
 
 
 def place(where: Any) -> str:
-    """O lugar pedido: "", "frente", "fundo" ou o nome de uma tela invisível."""
+    """O lugar pedido: "", "frente", "fundo", "contas" ou o nome de uma tela invisível."""
     text = " ".join(str(where or "").split())
     low = text.lower()
-    return low if low in ("", FRONT, BACK) else _SAME_PLACE.get(low, text)
+    return low if low in ("", FRONT, BACK, ACCOUNTS) else _SAME_PLACE.get(low, text)
 
 
 # Outros nomes para a mesma ação, comuns em ferramentas parecidas.
@@ -42,7 +44,8 @@ _SAME = {
     "press_keys": "keys", "hotkey": "keys", "keypress": "keys", "launch": "open", "app_launch": "open",
     "navigate": "open", "window_focus": "focus", "activate": "focus", "sleep": "wait", "mouse_scroll": "scroll",
     "mouse_click": "click", "mouse_move": "move", "hover": "move", "mouse_drag": "drag", "waitfor": "wait_for",
-    "screen_read": "read", "screen_find": "find", "capture": "screenshot",
+    "screen_read": "read", "screen_find": "find", "capture": "screenshot", "sign_in": "login", "signin": "login",
+    "entrar": "login", "enter_code": "code", "otp": "code",
 }
 _SAME_FIELD = {
     "press_enter": "enter", "submit": "enter", "ref": "on", "element": "on", "label": "on", "field": "into",
@@ -59,7 +62,9 @@ class Step(BaseModel):
     do: Annotated[StepName, Field(description=(
         "focus (window) | open (target) | click (on, ou x e y) | type (text, into, clear, enter) | keys (keys) | "
         "scroll (direction, amount) | drag (x, y, to_x, to_y) | move | wait (seconds) | "
-        "wait_for (text ou window; gone) | read (what, max_chars, end) | find (text) | screenshot"))]
+        "wait_for (text ou window; gone) | read (what, max_chars, end) | find (text) | screenshot | "
+        "login: entra no site aberto com a conta salva no navegador do Piu (só em where=\"contas\") | "
+        "code (into): preenche o código que o site mandou por e-mail ou aviso"))]
     on: Annotated[str, Field(description="click, move, scroll: o nome do botão, link, aba ou campo, ou uma "
                                          "referência (e12). Espera ele aparecer.")] = ""
     x: Annotated[Optional[float], Field(description="Ponto na captura feita ANTES desta chamada.")] = None
@@ -70,7 +75,7 @@ class Step(BaseModel):
                                              "passo anterior.")] = ""
     text: Annotated[str, Field(description="type: o texto. wait_for: o texto a esperar na janela. find: o que "
                                            "procurar.")] = ""
-    into: Annotated[str, Field(description="type: o campo, pelo nome ou referência. Omitido = onde você clicou.")] = ""
+    into: Annotated[str, Field(description="type, code: o campo, pelo nome ou referência. Omitido = onde você clicou.")] = ""
     clear: Annotated[bool, Field(description="type: apaga antes o que houver no campo.")] = False
     enter: Annotated[bool, Field(description="type: Enter no fim. Só é enviado se o texto entrou no campo.")] = False
     paste: Annotated[bool, Field(description="type: cola em vez de digitar.")] = False
@@ -183,7 +188,10 @@ def summary(step: Step, size: int = 60) -> str:
         return f"esperar {what} {'sumir' if step.gone else 'aparecer'}"
     if step.do == "find":
         return f"procurar “{clip(step.text or step.on, 40)}”"
-    return {"read": "ler a janela", "screenshot": "ver a tela"}[step.do]
+    if step.do == "code":
+        return "preencher o código que o site mandou" + (f" em “{clip(step.into, 40)}”" if step.into else "")
+    return {"read": "ler a janela", "screenshot": "ver a tela",
+            "login": "entrar no site com a conta salva no navegador do Piu"}[step.do]
 
 
 def parse(raw: Any) -> list[Step]:
@@ -215,7 +223,8 @@ def describe_all(raw: Any, size: int = 1100, where: Any = "") -> str:
     if len(steps) < total:  # um passo que não se lê ainda é um passo: o usuário precisa saber
         text += f"\n{total - len(steps)} passo(s) que não consegui ler"
     spot = place(where)
-    how = {"": "", FRONT: ", com o seu mouse e teclado", BACK: ", em segundo plano"}.get(
+    how = {"": "", FRONT: ", com o seu mouse e teclado", BACK: ", em segundo plano",
+           ACCOUNTS: ", no navegador do Piu, com as suas contas"}.get(
         spot, f", na tela invisível “{clip(spot, 40)}”")
     return f"Fazer em sequência{how}:\n{text}"
 
@@ -224,7 +233,7 @@ def harmless(raw: Any, where: Any = "") -> bool:
     """Nenhum passo clica, digita nem abre nada. Numa tela invisível, abrir um site só para ler também é livre: o
     navegador de lá não tem as contas do usuário, e a leitura de páginas públicas já não pede aprovação."""
     steps = parse(raw)
-    apart = place(where) not in ("", FRONT, BACK)
+    apart = place(where) not in ("", FRONT, BACK, ACCOUNTS)
     return bool(steps) and len(steps) == len(raw) and all(
         step.do in HARMLESS or (apart and step.do == "open" and not step.arguments
                                 and re.match(r"https?://", step.target.strip(), re.I)) for step in steps)

@@ -178,14 +178,14 @@ class ClaudeBackend(Backend):
             allowed_tools=BUILTIN_AUTO + [PREFIX + name for name in sorted(AUTO_ALLOW)]
             + ([f"mcp__{BROWSER_SERVER}__{name}" for name in BROWSER_READ] if s.chat_browser else []),
             extra_args={"chrome": None} if s.chat_browser else {},
-            mcp_servers={SERVER_NAME: {"type": "stdio", **gesture_server()}},
+            mcp_servers={SERVER_NAME: {"type": "stdio", **gesture_server(self.task)}},
             # Sem os MCPs do usuário, só o servidor deste projeto entra: o contexto fica dez vezes menor.
             strict_mcp_config=not s.chat_user_mcps,
             setting_sources=["user"] if user_config else [],
             skills="all" if s.chat_skills else None,
             # As skills do próprio Piu, mesmo para quem não registrou o plugin no Claude Code.
             plugins=[{"type": "local", "path": str(PROJECT_ROOT / "plugin")}] if s.chat_skills else [],
-            system_prompt=system_prompt(self.who, browser=s.chat_browser),
+            system_prompt=system_prompt(self.who, browser=s.chat_browser, task=self.task),
             can_use_tool=self._can_use_tool,
             # No modo automático, a verificação de segurança do Claude Code aprova ou barra cada ação.
             # O que ela não consegue verificar vem perguntar ao usuário, em vez de ser recusado.

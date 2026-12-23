@@ -8,6 +8,7 @@ dados temporários, e os atalhos ficam numa pasta temporária. Sem PASTA, grava 
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -121,12 +122,40 @@ def inside(target: Path) -> int:
     save("conversas")
     window.btn_list.click()
 
+    save_tasks(tm.TMP)
+    window.show_tasks()
+    save("tarefas")
+    window.show_tasks()
+
     window._set_panel(False)
     pump(0.4)
     save("minimizado")
     window.quit()
     pump(0.3)
     return 0
+
+
+def save_tasks(log_dir: str) -> None:
+    """Tarefas inventadas, com o resultado da última vez."""
+    from datetime import datetime, timedelta
+
+    from piu.tasks import Store, Task
+
+    store, now = Store(log_dir), datetime.now()
+    today = now.replace(hour=8, minute=0, second=0, microsecond=0) - timedelta(days=now.hour < 9)
+    for task, ago, text in (
+            (Task("Notícias da manhã", "Resuma as três notícias de tecnologia do dia.", when="weekdays", at="08:00"), 0,
+             "Três notícias de hoje, com os links."),
+            (Task("Mensagens da Ana", "Leia a mensagem e rascunhe uma resposta.", when="message", app="WhatsApp", word="Ana"), 40,
+             "A Ana confirmou o jantar de sábado. Rascunho pronto."),
+            (Task("Preço do fone", "Veja o preço do fone na loja.", when="change", app="Loja de som", word="R$"), 95,
+             "O fone caiu de R$ 299,00 para R$ 249,00."),
+            (Task("Arrumar os downloads", "Separe os downloads por tipo.", when="weekly", day=4, at="17:30"), 60 * 24 * 3,
+             "42 arquivos separados em cinco pastas.")):
+        saved = store.save(task)
+        at = (today - timedelta(minutes=ago)).timestamp()
+        store.change(lambda found, key=saved.id, run={"at": at, "state": "ok", "why": "", "text": text}: [
+            t if t.id != key else dataclasses.replace(t, runs=[run]) for t in found])
 
 
 def lineup(path: Path, pump) -> None:

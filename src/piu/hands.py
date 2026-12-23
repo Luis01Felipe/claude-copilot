@@ -223,8 +223,10 @@ def _spot(hwnd: int, x: int, y: int) -> int:
 # --------------------------------------------------------------------- mouse ----
 
 
-def click(root: int, x: int, y: int, button: str = "left", clicks: int = 1, modifiers: list[int] | None = None) -> int:
-    """Clica num ponto da tela, na janela ``root``. Devolve a janela filha que recebeu o clique."""
+def click(root: int, x: int, y: int, button: str = "left", clicks: int = 1, modifiers: list[int] | None = None,
+          again: bool = False) -> int:
+    """Clica num ponto da tela, na janela ``root``. Devolve a janela filha que recebeu o clique. ``again``: este é o
+    segundo clique de um duplo, e o primeiro já foi."""
     target = child_at(root, x, y)
     down, up, double, mark = _BUTTONS[button]
     held = modifiers or []
@@ -234,7 +236,7 @@ def click(root: int, x: int, y: int, button: str = "left", clicks: int = 1, modi
         _post(target, WM_MOUSEMOVE, keys, where)
         time.sleep(0.015)
         for i in range(clicks):
-            _post(target, double if i % 2 else down, mark | keys, where)
+            _post(target, double if (i + again) % 2 else down, mark | keys, where)
             time.sleep(0.02)
             _post(target, up, keys, where)
             time.sleep(0.03)

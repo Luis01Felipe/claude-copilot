@@ -14,7 +14,8 @@ Escolha o primeiro que serve.
 | A tarefa | Onde |
 |---|---|
 | Sai por comando, arquivo ou leitura de página pública | Terminal ou `WebFetch`, sem tela nenhuma |
-| Usa uma janela, um arquivo aberto ou uma conta do usuário | `run_steps` sem `where` |
+| Usa uma janela, uma aba, um arquivo aberto ou uma conta do usuário | `run_steps` sem `where` |
+| Longa, num site com login, ou a aba dele está em uso | `where="contas"`: o navegador do Piu, já conectado. Veja a skill `entrar-nas-contas` |
 | O mesmo, e o usuário está digitando ou em reunião | `where="fundo"`: se não der sem o mouse dele, falha em vez de interromper |
 | Não depende das contas dele: pesquisar, comparar, formulário público, programa à parte | `where="precos"`: uma tela invisível com o nome que você der |
 | Ele quer ver acontecer, ou precisa da janela na frente no fim | `where="frente"` |
@@ -29,13 +30,16 @@ Escolha o primeiro que serve.
 ```
 
 - O primeiro uso do nome cria a tela. As próximas chamadas com o mesmo nome continuam nela.
-- O navegador de lá é limpo: sem as contas, os favoritos e as extensões do usuário. Se aparecer um login, a tarefa é das janelas dele.
+- O navegador de lá é limpo: sem as contas, os favoritos e as extensões do usuário. Se aparecer um login, mude para `where="contas"` ou para as janelas dele.
 - Não abrem lá: programas da Microsoft Store, pastas, `ms-settings:`, terminais e programas que já estão abertos na tela do usuário. O relatório diz o que fazer em cada caso.
 - Copiar e colar não funciona lá, porque a área de transferência é a do usuário. Leia com `read` e escreva com `type`.
 - Cabem até quatro telas ao mesmo tempo.
-- O usuário pode assistir a elas ao vivo no mascote. Se ele pedir para ver, chame `hidden_screens(show=true)` em vez de mandar imagens: não gasta tokens.
+- O usuário pode assistir a elas ao vivo no mascote, e assumir uma com o botão Mexer. Enquanto está com ele, o Piu não age lá: espere. Quando ele devolver, leia a tela antes de continuar, porque ela mudou.
+- Se ele pedir para ver, chame `hidden_screens(show=true)` em vez de mandar imagens: não gasta tokens.
 
 **Feche o que abriu.** Mande `close=true` na sequência que traz o último dado; antes disso, a tela fechada perde a página. Se a tarefa falhar ou você desistir, chame `hidden_screens(close="nome")`. Antes da resposta final, nenhuma tela sua pode estar aberta. O Piu fecha sozinho as esquecidas, mas até lá elas ocupam a memória do computador.
+
+Repetir isso todo dia, ou quando algo acontecer, é uma tarefa agendada: veja a skill `tarefas-agendadas`.
 
 ## Planejar
 
@@ -61,7 +65,7 @@ O que é difícil de desfazer (enviar, comprar, apagar) fica com você, depois d
 - Não peça captura para confirmar o que o relatório já disse.
 - Anote o fato que você precisa, com o valor exato, e não releia a página.
 
-## Terminar
+## Conferir
 
 Confira cada item da lista do começo com o que você viu **depois** da última mudança. Plano cumprido não é prova. Prova é o "Salvo" na tela, o arquivo na pasta, o valor lido de novo.
 

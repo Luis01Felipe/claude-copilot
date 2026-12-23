@@ -23,13 +23,13 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from . import desks, finder, hands, quiet, steps as steps_mod, system, uia, win32_input
+from . import accounts, desks, finder, hands, quiet, signin, steps as steps_mod, system, takeover, uia, win32_input
 from .config import load_settings
 from .control import KNOWN, ControlError
 from .hands import HandsError
 from .safety import ControlPaused, ControlState
 
-BROWSERS = ("chrome", "msedge", "brave", "vivaldi")
+BROWSERS = accounts.BROWSERS
 BROWSER_FLAGS = (
     "--no-first-run", "--no-default-browser-check", "--disable-sync", "--mute-audio", "--hide-crash-restore-bubble",
     "--disable-background-mode", "--force-renderer-accessibility",
@@ -40,6 +40,10 @@ BROWSER_FLAGS = (
 _WEB = re.compile(r"^(https?:|www\.|file:|about:|data:)", re.I)
 _PAGES = (".html", ".htm", ".mhtml", ".svg", ".pdf")
 _ONLY_THEIRS = "Este programa só abre na tela do usuário. Trabalhe na janela dele com where=\"fundo\"."
+
+
+class InUserHands(ControlError):
+    """O usuário assumiu esta tela: a IA para e espera."""
 
 
 class _Acting:
@@ -64,17 +68,27 @@ class Desk(quiet.Quiet):
     """O controle de dentro da tela invisível: o mesmo do segundo plano, com outro jeito de abrir programas."""
 
     FRAME = 0.35  # segundos entre duas imagens, enquanto o usuário assiste
+    HANDS_ON = 0.1  # e enquanto ele mexe
+    WAIT_USER = 90.0  # quanto uma chamada da IA espera o usuário devolver a tela
     FILM_EDGE = 1280
     MARK = 1.5  # segundos que o lugar da última ação fica marcado
+    accounts = False  # esta é a tela das contas do Piu
     PATIENCE = 30.0  # a primeira abertura do navegador, com o computador frio ou ocupado, passa dos 12 s
 
-    def __init__(self, acting, max_edge, profile: str, base: str = "") -> None:
-        super().__init__(acting, max_edge, lambda: None, lambda: 0, (ControlPaused,), hidden=True)
+    def __init__(self, acting, max_edge, profile: str, base: str = "", own: bool = False) -> None:
+        super().__init__(acting, max_edge, lambda: None, lambda: 0, (ControlPaused, InUserHands), hidden=True)
         self.profile = profile  # a pasta do navegador desta tela, apagada quando ela fecha
+        self.accounts = own  # a pasta é a das contas do Piu: fica guardada
         self.taken: set[str] = set()  # programas com janela aberta na tela do usuário
         self.base = base  # o começo do nome dos arquivos que o mascote lê; vazio = ninguém para ver
+        self.framed: tuple[int, tuple[int, int, int, int]] = (0, (0, 0, 1, 1))  # a janela da última imagem e o lugar dela
+        self.fresh = threading.Event()  # algo mudou: vale tirar a imagem já
+        self.reins = takeover.Reins(self, base) if base else None
 
     def do(self, step, frame, check) -> str:
+        if self.reins and self.reins.held:
+            raise InUserHands("O usuário assumiu esta tela no meio da sequência. Espere ele devolver: a próxima chamada espera "
+                              "por ele e mostra como a tela ficou.")
         if self.base and step.do != "wait":  # na espera, vale mais saber o que ela acabou de fazer
             desks.replace(self.base + ".passo", steps_mod.summary(step).encode("utf-8"))
         return super().do(step, frame, check)
@@ -83,7 +97,10 @@ class Desk(quiet.Quiet):
         """Enquanto o usuário assiste, renova a imagem desta tela. Não passa pela IA e não gasta tokens."""
         last = b""
         while True:
-            time.sleep(self.FRAME)
+            hands_on = self.reins is not None and self.reins.held
+            if self.fresh.wait(self.HANDS_ON if hands_on else self.FRAME):
+                self.fresh.clear()
+                time.sleep(0.03)  # a página ainda está desenhando o que mudou
             if not desks.watched(self.base):
                 last = b""
                 continue
@@ -104,6 +121,7 @@ class Desk(quiet.Quiet):
         if not hwnd:
             return b""
         image, (left, top, width, height) = hands.picture(hwnd)
+        self.framed = hwnd, (left, top, width, height)
         scale = min(1.0, self.FILM_EDGE / max(width, height))
         if scale < 1:
             image = image.resize((round(width * scale), round(height * scale)), Image.BILINEAR)
@@ -129,22 +147,23 @@ class Desk(quiet.Quiet):
             except OSError as exc:
                 raise ControlError(f"Não consegui abrir {target!r}: {exc.strerror or exc}.") from exc
             began = time.monotonic()
-            window = self._arrival(before, wait, started)
+            page = isinstance(command, list) and bool(_WEB.match(command[-1]))
+            window = self._arrival(before, wait, started, page)
             if window is None:
                 gone = started.poll() is not None
                 raise ControlError(f"{target} não abriu nenhuma janela nesta tela em {time.monotonic() - began:.0f} s." + (
                     " O programa saiu logo: ele pode aceitar uma cópia só, que já está aberta na tela do usuário. "
                     "Nesse caso use where=\"fundo\"." if gone else ""))
-            if isinstance(command, list) and _WEB.match(command[-1]):
+            if page:
                 self._loaded(window["hwnd"], max(began + self.PATIENCE, time.monotonic() + self.PATIENCE / 3))
             self._hand = 0
             self._known = {w["hwnd"] for w in system.list_windows()}
             self.focus.settle(hwnd=window["hwnd"])
             return f"Aberto: {target}. Janela “{uia.shorten(system._title(window['hwnd']) or window['title'], 80)}”."
 
-    def _arrival(self, before: dict[int, str], wait: float, started: subprocess.Popen) -> dict | None:
+    def _arrival(self, before: dict[int, str], wait: float, started: subprocess.Popen, page: bool = False) -> dict | None:
         """A janela que o programa abriu. Passado o prazo, segue esperando só se ele ainda estiver carregando."""
-        began = time.monotonic()
+        began, handed = time.monotonic(), 0.0
         while (spent := time.monotonic() - began) < wait or (spent < self.PATIENCE and started.poll() is None):
             windows = self.windows()
             fresh = [w for w in windows if w["hwnd"] not in before]
@@ -154,6 +173,10 @@ class Desk(quiet.Quiet):
             changed = [w for w in windows if before.get(w["hwnd"]) != w["title"]]
             if changed:  # o endereço abriu numa aba do navegador que já estava aqui
                 return changed[0]
+            if page and windows and started.poll() == 0:  # entregou o endereço ao navegador que já estava aqui
+                handed = handed or time.monotonic()
+                if time.monotonic() - handed > 1.0:  # a aba nova tem o mesmo título da outra
+                    return windows[0]
             time.sleep(0.1)
         return None
 
@@ -172,13 +195,25 @@ class Desk(quiet.Quiet):
             time.sleep(0.1)
 
     def _browser(self, address: str) -> list[str]:
-        for name in BROWSERS:
-            path = finder._app_path(name)
-            if path:
-                # O Edge entra sozinho na conta do Windows, até num perfil novo. Como visitante, não.
-                guest = ["--guest"] if name == "msedge" else []
-                return [path, f"--user-data-dir={self.profile}", *BROWSER_FLAGS, *guest, *([address] if address else [])]
-        raise ControlError("Não achei o Chrome, o Edge, o Brave nem o Vivaldi neste computador.")
+        try:
+            name, path = accounts.browser()
+        except accounts.AccountsError as exc:
+            raise ControlError(str(exc)) from exc
+        # O Edge entra sozinho na conta do Windows, até num perfil novo. Como visitante, não: mas ali nada fica guardado.
+        guest = ["--guest"] if name == "msedge" and not self.accounts else []
+        return [path, f"--user-data-dir={self.profile}", *BROWSER_FLAGS, *guest, *([address] if address else [])]
+
+    def sign_in(self) -> str:
+        return signin.sign_in(self) if self.accounts else super().sign_in()
+
+    def leave(self, seconds: float = 5.0) -> bool:
+        """Fecha o navegador das contas como o usuário fecharia, para ele guardar o que mudou."""
+        until = time.monotonic() + seconds
+        for window in self.windows():
+            system.window_action(window["hwnd"], "close")
+        while (self.windows() or accounts.in_use(self.profile)) and time.monotonic() < until:
+            time.sleep(0.05)
+        return not accounts.in_use(self.profile)
 
     def _command(self, target: str, arguments: str) -> list[str] | str:
         """A linha de comando que abre o alvo nesta tela. Recusa o que o Windows abriria na do usuário."""
@@ -219,11 +254,28 @@ class Desk(quiet.Quiet):
 
 
 def _answer(desk: Desk, state: ControlState, request: dict) -> dict:
+    if request.get("leave"):
+        return {"ok": desk.leave()}
     desk.taken = {str(name).lower() for name in request.get("taken") or ()}
     ok, report = True, ""
     steps = [steps_mod.Step.model_validate(item) for item in request.get("steps") or ()]
-    if steps:
-        ok, report = desk.run(steps, state.check)
+    reins, note, budget = desk.reins, "", 180.0
+    if reins:
+        began = time.monotonic()
+        while not reins.free.wait(0.25):
+            state.check()
+            if time.monotonic() - began > desk.WAIT_USER:
+                return {"ok": False, "windows": [w["title"] for w in desk.windows()], "report": (
+                    "O usuário está mexendo nesta tela agora. Não fiz nada. Espere ele devolver, ou fale com ele.")}
+        budget -= time.monotonic() - began
+        if reins.touched:
+            reins.touched = False
+            note = "O usuário mexeu nesta tela desde a sua última ação."
+    if note and steps and any(step.do not in steps_mod.HARMLESS for step in steps):
+        ok, report = False, f"{note} Não fiz nada ainda: veja como ela está e continue daqui."
+    elif steps:
+        ok, report = desk.run(steps, state.check, budget)
+        report = f"{note}\n{report}" if note else report
     out: dict = {"ok": ok, "report": report, "windows": [w["title"] for w in desk.windows()]}
     wants = request.get("shot")
     if wants or (wants is None and (not ok or not steps or steps[-1].do not in steps_mod.TELLS)):
@@ -246,7 +298,7 @@ def main() -> None:
     name, profile, base = sys.argv[1:4]
     settings = load_settings()
     state = ControlState(settings.claude_priority_seconds, settings.log_dir)
-    desk = Desk(_Acting(state, name), lambda: settings.screenshot_max_edge, profile, base)
+    desk = Desk(_Acting(state, name), lambda: settings.screenshot_max_edge, profile, base, name == steps_mod.ACCOUNTS)
     threading.Thread(target=desk.film, name="filme", daemon=True).start()
     ctypes.windll.kernel32.SetErrorMode(0x1 | 0x2)  # um programa que falha não fica preso numa caixa de erro
     replies = sys.stdout.buffer

@@ -29,9 +29,11 @@ from pathlib import Path
 
 import psutil
 
-from . import system
-from .config import PROJECT_ROOT
+from . import accounts, system
+from .config import PROJECT_ROOT, load_settings
 from .desktops import HiddenDesktop
+from .steps import ACCOUNTS
+from .takeover import CHANNEL, MINE
 from .uia import fold, shorten
 
 FOLDER = "telas"
@@ -55,6 +57,7 @@ class Seen:
     image: str  # caminho da última imagem, ou vazio
     working: bool = False  # a IA está no meio de uma sequência nela
     chat: bool = False  # é da IA do mascote: fecha junto com ele
+    yours: bool = False  # o usuário está mexendo nela
 
     def watch(self, log_dir: str) -> None:
         """O usuário está olhando: a tela renova a imagem dela pelos próximos segundos."""
@@ -103,7 +106,7 @@ def turn_over(log_dir: str) -> None:
     for path in glob.glob(os.path.join(glob.escape(os.path.join(log_dir, FOLDER)), "*.json")):
         with contextlib.suppress(OSError, ValueError):
             with open(path, encoding="utf-8") as fh:
-                if json.load(fh).get("chat"):
+                if json.load(fh).get("chat") not in (None, "", False, "tarefa"):  # a tarefa agendada segue trabalhando
                     Path(path[:-5] + ".fim").touch()
 
 
@@ -126,13 +129,14 @@ def seen(log_dir: str) -> list[Seen]:
             with contextlib.suppress(OSError, ValueError):  # o passo de agora, no meio de uma sequência
                 doing = _patient(Path(base + ".passo").read_bytes).decode("utf-8") or doing
         found.append(Seen(key, str(data.get("name", "")), doing, float(data.get("since", 0)),
-                          base + ".jpg" if os.path.exists(base + ".jpg") else "", working, bool(data.get("chat"))))
+                          base + ".jpg" if os.path.exists(base + ".jpg") else "", working, bool(data.get("chat")),
+                          os.path.exists(base + MINE)))
     return found
 
 
 def _erase(log_dir: str, key: str) -> None:
     base = os.path.join(log_dir, FOLDER, key)
-    for path in (*(base + ending for ending in (".json", ".jpg", ".fechar", ".fim", ".ver", ".passo")),
+    for path in (*(base + ending for ending in (".json", ".jpg", ".fechar", ".fim", ".ver", ".passo", CHANNEL, MINE)),
                  *glob.glob(glob.escape(base) + ".*.novo")):
         with contextlib.suppress(OSError):
             os.remove(path)
@@ -160,8 +164,10 @@ class Desk:
 
     BUDGET = 215.0  # um pouco mais que o teto de uma sequência (180 s) e da espera pela imagem
 
-    def __init__(self, name: str, log_dir: str) -> None:
+    def __init__(self, name: str, log_dir: str, profile: str = "") -> None:
+        """``profile``: a pasta das contas do Piu. Ela fica guardada; a das outras telas é nova e some no fim."""
         self.name, self.log_dir = name, log_dir
+        self.lasting = bool(profile)
         self.key = f"{os.getpid()}-{re.sub(r'[^a-z0-9]+', '-', fold(name)).strip('-') or 'x'}"
         self.base = os.path.join(log_dir, FOLDER, self.key)
         self.since = time.time()
@@ -170,7 +176,7 @@ class Desk:
         self.closed = False
         self.doing = "abrindo"
         _sweep()
-        self.profile = tempfile.mkdtemp(prefix=f"{_PROFILE}{os.getpid()}-")
+        self.profile = profile or tempfile.mkdtemp(prefix=f"{_PROFILE}{os.getpid()}-")
         os.makedirs(os.path.join(log_dir, FOLDER), exist_ok=True)
         ask_out, self._ask = os.pipe()
         self._reply, reply_in = os.pipe()
@@ -184,7 +190,7 @@ class Desk:
         except BaseException:
             os.close(self._ask)
             os.close(self._reply)
-            shutil.rmtree(self.profile, ignore_errors=True)
+            self._drop_profile()
             raise
         finally:
             os.close(ask_out)
@@ -238,15 +244,40 @@ class Desk:
             self.note(answer.get("image", ""))
             return answer
 
+    def _drop_profile(self) -> None:
+        if self.lasting:
+            accounts.release(self.profile)
+        else:
+            threading.Thread(target=_discard, args=(self.profile,), name="limpeza", daemon=True).start()
+
+    def _farewell(self) -> None:
+        """Deixa o navegador das contas fechar sozinho, para ele gravar as sessões. Preso numa ação, não espera."""
+        if not self.busy.acquire(blocking=False):
+            return
+        try:
+            def talk() -> None:
+                with contextlib.suppress(OSError, ValueError):
+                    self._asking.write(b'{"leave": true}\n')
+                    self._asking.flush()
+                    self._replies.readline()
+
+            thread = threading.Thread(target=talk, name="despedida", daemon=True)
+            thread.start()
+            thread.join(7.0)
+        finally:
+            self.busy.release()
+
     def close(self) -> None:
         if self.closed:
             return
         self.closed = True
+        if self.lasting:
+            self._farewell()
         self.desktop.close()  # encerra todos os processos: os canos fecham e quem os lê acorda
         for pipe in (self._asking, self._replies):
             with contextlib.suppress(OSError, ValueError):
                 pipe.close()
-        threading.Thread(target=_discard, args=(self.profile,), name="limpeza", daemon=True).start()
+        self._drop_profile()
         _erase(self.log_dir, self.key)
 
 
@@ -281,13 +312,26 @@ class Desks:
                                                             "Trabalhe sem tela invisível, ou peça ao usuário para fechar "
                                                             "algum programa."))
                 try:
-                    desk = self._desks[key] = Desk(name.strip()[:40], self.log_dir)
+                    desk = self._desks[key] = Desk(name.strip()[:40], self.log_dir,
+                                                   self._accounts() if key == ACCOUNTS else "")
                 except OSError as exc:
                     raise DeskError(f"O Windows não deixou criar a tela invisível: {exc}") from exc
                 if self._guard is None or not self._guard.is_alive():
                     self._guard = threading.Thread(target=self._watch, name="telas", daemon=True)
                     self._guard.start()
             return desk
+
+    @staticmethod
+    def _accounts() -> str:
+        """A pasta das contas do Piu, reservada para este servidor. Só uma tela a usa de cada vez."""
+        where = accounts.folder(load_settings())
+        if not accounts.ready(where):
+            raise DeskError("O usuário ainda não entrou em nenhuma conta no navegador do Piu. Peça a ele: no mascote, Ajustes, "
+                            "Contas do Piu, “Abrir e entrar nas contas”. Depois é só fechar aquele navegador.")
+        if not accounts.claim(where):
+            raise DeskError("O navegador das contas do Piu está em uso: aberto na tela do usuário, ou por outra conversa sua. "
+                            "Espere essa conversa terminar, ou peça ao usuário que feche o navegador do Piu.")
+        return where
 
     def _drop_closed(self) -> None:
         self._desks = {key: desk for key, desk in self._desks.items() if not desk.closed}
@@ -327,6 +371,9 @@ class Desks:
                     return
             for desk in desks:
                 limit = min(self.idle, self.AFTER) if os.path.exists(desk.base + ".fim") else self.idle
-                idle = 0.0 if desk.busy.locked() else time.monotonic() - desk.used
+                theirs = desk.busy.locked() or os.path.exists(desk.base + MINE)  # a IA ou o usuário está usando
+                if theirs:
+                    desk.used = time.monotonic()
+                idle = 0.0 if theirs else time.monotonic() - desk.used
                 if idle > limit or os.path.exists(desk.base + ".fechar"):
                     desk.close()

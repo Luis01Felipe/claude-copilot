@@ -161,6 +161,20 @@ class Settings:
     quiet_first: bool = True
     # Uma tela invisível que a IA abriu e não usa há este tempo fecha sozinha, com os programas dela.
     screen_idle_minutes: float = 5.0
+    # --- Contas do Piu ---
+    # Um navegador só do Piu, em que você entra nas suas contas uma vez. A IA o usa numa tela invisível, sem tocar
+    # no seu. Entrar sozinho: a IA pede e o navegador preenche a senha que você salvou nele (ela nunca vê a senha).
+    accounts_login: bool = False
+    # Preencher o código temporário que o site mandou por e-mail ou num aviso do Windows. A IA não vê o código.
+    accounts_codes: bool = False
+    # Onde procurar o código: "gmail", "outlook" ou o endereço da sua caixa de entrada na web.
+    accounts_mail: str = "gmail"
+    # Pasta desse navegador. Vazio = .piu/contas, na sua pasta de usuário.
+    accounts_folder: str = ""
+    # --- Tarefas ---
+    # As tarefas agendadas só rodam com o computador acordado. Ligado, o Windows não suspende sozinho enquanto o Piu
+    # estiver aberto e houver uma tarefa ligada. A tela pode apagar.
+    tasks_awake: bool = False
     # Atualização automática: ao abrir, o mascote confere a release mais recente no GitHub e, se houver
     # uma mais nova, instala e reabre. Desligado, ele só confere quando você pede em Ajustes.
     auto_update: bool = True

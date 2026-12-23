@@ -193,7 +193,7 @@ QToolTip {{ background: #12161A; color: {TEXT}; border: 1px solid {BORDER}; padd
 
 ICONS = ("menu", "plus", "minimize", "close", "sliders", "newchat", "mic", "send", "stop", "mark", "text", "trash",
          "help", "back", "hand", "cursor", "camera", "volume", "pause", "chat", "power", "spark", "check", "plug",
-         "refresh", "forward", "down", "file", "copy", "name", "globe", "palette", "hidden")
+         "refresh", "forward", "down", "file", "copy", "name", "globe", "palette", "hidden", "key", "clock")
 
 
 def stylesheet(scale: float) -> str:
@@ -416,6 +416,12 @@ def _draw(p: QPainter, name: str, c: QColor) -> None:
         p.drawRoundedRect(QRectF(3.8, 5, 16.4, 11.2), 2.2, 2.2)
         _stroke(p, c)
         _lines(p, (9, 19.4, 15, 19.4))
+    elif name == "key":  # as contas
+        p.drawEllipse(QRectF(4.2, 9.6, 8.2, 8.2))
+        _lines(p, (11.2, 10.8, 19, 4.6), (16.2, 6.9, 18.6, 9.6))
+    elif name == "clock":  # tarefas agendadas
+        p.drawEllipse(QRectF(4, 4, 16, 16))
+        _lines(p, (12, 7.6, 12, 12.4), (12, 12.4, 15.2, 14.2))
     elif name == "down":  # este botão abre um menu
         _stroke(p, c, 2.0)
         _lines(p, (6.5, 9.5, 12, 15), (12, 15, 17.5, 9.5))

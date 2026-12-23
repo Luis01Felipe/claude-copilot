@@ -330,6 +330,13 @@ class _MEMORYSTATUSEX(ctypes.Structure):
                                                 "extended")]
 
 
+def keep_awake(on: bool) -> None:
+    """Impede (ou volta a permitir) que o Windows suspenda o computador sozinho. Vale para a thread que chama, até ela
+    acabar. A tela pode apagar."""
+    es_continuous, es_system_required = 0x80000000, 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(es_continuous | (es_system_required if on else 0)))
+
+
 def memory_left() -> int:
     """Quanto os programas ainda podem reservar, em bytes: a memória mais o arquivo de paginação."""
     status = _MEMORYSTATUSEX()

@@ -1,6 +1,6 @@
 [project]
 name = "piu"
-version = "1.16.0"
+version = "1.17.0"
 description = "Piu: copiloto de mesa com Claude, Codex ou modelos locais: mascote com chat, voz e gestos, e um servidor MCP com tela, mouse, teclado, processos e câmera."
 readme = "README.md"
 license = "Apache-2.0"
@@ -24,6 +24,12 @@ dependencies = [
     "faster-whisper>=1.1",
     "sounddevice>=0.4",
     "comtypes>=1.5.0",
+    # Os avisos do Windows: gatilhos das tarefas e códigos que os sites mandam.
+    "winrt-Windows.UI.Notifications.Management>=3.2; sys_platform == 'win32'",
+    "winrt-Windows.UI.Notifications>=3.2; sys_platform == 'win32'",
+    "winrt-Windows.ApplicationModel>=3.2; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=3.2; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections>=3.2; sys_platform == 'win32'",
 ]
 
 [project.urls]

@@ -35,9 +35,9 @@ class McpTool:
         return f"mcp__{self.server}__{self.name}"
 
 
-def configured_servers(settings: Settings) -> dict[str, dict]:
+def configured_servers(settings: Settings, task: bool = False) -> dict[str, dict]:
     """O servidor deste projeto mais os ligados na aba MCPs."""
-    servers: dict[str, dict] = {SERVER_NAME: gesture_server()}
+    servers: dict[str, dict] = {SERVER_NAME: gesture_server(task)}
     for name, entry in mcpservers.enabled_servers(settings).items():
         servers.setdefault(name, entry)
     return servers

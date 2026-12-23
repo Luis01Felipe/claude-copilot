@@ -182,8 +182,8 @@ class CodexBackend(Backend):
         params: dict = {
             "cwd": self._cwd,
             "approvalPolicy": s.codex_approval_policy or "untrusted",
-            "developerInstructions": system_prompt(self.who, "PowerShell"),
-            "config": {"mcp_servers": {SERVER_NAME: gesture_server()}},
+            "developerInstructions": system_prompt(self.who, "PowerShell", task=self.task),
+            "config": {"mcp_servers": {SERVER_NAME: gesture_server(self.task)}},
         }
         if s.codex_sandbox:
             params["sandbox"] = s.codex_sandbox

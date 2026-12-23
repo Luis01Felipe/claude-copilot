@@ -412,6 +412,18 @@ def text_of(element: Element, limit: int = 20000, timeout: float = 3.0) -> str |
         return None
 
 
+def filled(element: Element, timeout: float = 1.5) -> bool:
+    """Há algo neste campo? Vale também para o de senha: só a resposta sai daqui, nunca o que está escrito."""
+    def job(c: _Client) -> bool:
+        pattern = c.pattern(element.raw, _PATTERN_VALUE, "IUIAutomationValuePattern")
+        return bool(pattern and str(pattern.CurrentValue or "").strip("\ufffc"))
+
+    try:
+        return _worker.call(job, timeout)
+    except UiaError:
+        return False
+
+
 # ----------------------------------------------------------------------- ação ----
 
 
@@ -580,7 +592,9 @@ def score(element: Element, wanted: str, kind: str = "") -> float:
         elif len(wanted) >= 4 and wanted in folded:
             found = 0.62 - min(0.2, (len(folded) - len(wanted)) / 300)
         else:
-            asked = [w for w in _WORDS.findall(wanted) if w not in _NOISE]
+            words = _WORDS.findall(wanted)
+            # No fim do nome, a palavra curta é o que distingue: "Página um", "opção A".
+            asked = [w for i, w in enumerate(words) if w not in _NOISE or 0 < i == len(words) - 1]
             have = set(_WORDS.findall(folded))
             hits = sum(1 for w in asked if w in have or any(len(w) > 3 and h.startswith(w) for h in have))
             found = 0.6 * hits / len(asked) if asked and hits * 2 > len(asked) else 0.0
