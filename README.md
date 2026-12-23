@@ -54,7 +54,8 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Agir no computador** | A IA vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
 | **Ações em sequência** | A IA planeja e manda vários passos de uma vez: ir para a janela, preencher os campos, clicar em **Salvar** e esperar o aviso. Cada passo espera o botão ou o campo aparecer, e a sequência para no primeiro problema. O pedido de aprovação mostra todos os passos, um por linha. |
 | **Trabalha sem o seu mouse** | A IA clica, digita e lê nas suas janelas sem mover o seu mouse, sem usar o seu teclado e sem trazer a janela para a frente. Você continua digitando em outra. Se um passo só funcionar com o mouse de verdade, ela usa e avisa. Desligue em **Ajustes > Trabalhar sem o meu mouse**. |
-| **Telas invisíveis** | Para pesquisar, comparar sites ou usar um programa à parte, a IA abre uma tela que não aparece em nenhum monitor, com um navegador limpo, sem as suas contas. Até quatro telas trabalham ao mesmo tempo. Uma linha no painel mostra o que está aberto, com a imagem de cada tela e o botão **Fechar**. As telas fecham no fim da tarefa, e também se a IA falhar, esquecer ou for encerrada. |
+| **Telas invisíveis** | Para pesquisar, comparar sites ou usar um programa à parte, a IA abre uma tela que não aparece em nenhum monitor, com um navegador limpo, sem as suas contas. Até quatro telas trabalham ao mesmo tempo. As telas fecham no fim da tarefa, e também se a IA falhar, esquecer ou for encerrada. |
+| **Assistir às telas** | Clique na linha que aparece no painel para ver as telas ao vivo, até quatro lado a lado. Um anel mostra onde a IA acabou de agir. Assistir não gasta tokens. Fechar uma tela, ou o mascote com a IA trabalhando, sempre pede confirmação. |
 | **Ajudantes** | No Claude, a IA divide uma tarefa entre ajudantes, cada um na sua tela invisível, enquanto faz outra parte. Eles usam um modelo mais barato e devolvem só o resultado. |
 | **Volta ao campo certo** | Você pode clicar em outra janela enquanto a IA pensa. Antes de digitar, ela confere onde está o cursor de texto, volta ao campo certo e depois devolve a sua janela. Se não conseguir voltar, ela não digita. |
 | **Botões pelo nome** | A IA acha botões, campos e textos pelo nome, direto da interface do Windows, e lê a janela como texto. Precisa de menos capturas de tela e erra menos o clique. |
@@ -222,6 +223,7 @@ src/piu/
   desktops.py       área de trabalho invisível do Windows, com tudo o que nasce nela preso a um grupo
   desks.py          telas invisíveis: abrir, usar em paralelo, mostrar no mascote e fechar
   desk_worker.py    o processo que trabalha dentro de uma tela invisível
+  viewer.py         a janela em que o usuário assiste às telas invisíveis
   finder.py         procura de janelas, programas, elementos e arquivos pelo nome
   uia.py            leitura da interface do Windows (UI Automation): botões, campos e textos
   forgive.py        aceita pequenas trocas de nome nos argumentos das ferramentas

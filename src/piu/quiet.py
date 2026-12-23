@@ -67,6 +67,7 @@ class Quiet(Control):
         self.used_front = False
         self._hand = 0  # a janela filha que recebeu o último clique: é nela que se digita
         self._known: set[int] = set()
+        self.touched: tuple[int, int, float] | None = None  # onde e quando foi a última ação, para quem assiste
         self._shot: tuple[screen.Frame, int] | None = None  # a última imagem de janela e de quem ela é
         self._shot_rect = (0, 0, 0, 0)
 
@@ -229,6 +230,7 @@ class Quiet(Control):
                 root = place["hwnd"]
                 self.bring(place)
                 self._ripen(element, root)
+                self.touched = (*element.center, time.monotonic())
                 if button == "left" and clicks == 1 and not mods and not element.editable:
                     done = uia.press(element)
                     if done is not False:
@@ -242,6 +244,7 @@ class Quiet(Control):
             if mods and self._same_program_as_user(root):
                 raise NeedsFront("um clique com tecla segurada atrapalharia o que o usuário digita nesse programa.")
             self._reach(root, px, py, "o clique")
+            self.touched = (px, py, time.monotonic())
             self._hand = hands.click(root, px, py, button, clicks, mods)
             if element is None:
                 element = self._field_at(root, px, py)
@@ -340,6 +343,8 @@ class Quiet(Control):
                 raise ControlError("É um campo de senha: quem digita é o usuário, na tela dele.")
             root = place["hwnd"]
             self.bring(place)
+            if element is not None:
+                self.touched = (*element.center, time.monotonic())
             before = uia.text_of(element, timeout=1.0) if element else None
             whole = self._write_whole(element, root, text, before, clear, enter)
             newline = "shift+enter" if enter and "\n" in text else "enter"

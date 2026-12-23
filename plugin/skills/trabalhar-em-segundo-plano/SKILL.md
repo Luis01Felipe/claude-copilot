@@ -33,6 +33,7 @@ Escolha o primeiro que serve.
 - Não abrem lá: programas da Microsoft Store, pastas, `ms-settings:`, terminais e programas que já estão abertos na tela do usuário. O relatório diz o que fazer em cada caso.
 - Copiar e colar não funciona lá, porque a área de transferência é a do usuário. Leia com `read` e escreva com `type`.
 - Cabem até quatro telas ao mesmo tempo.
+- O usuário pode assistir a elas ao vivo no mascote. Se ele pedir para ver, chame `hidden_screens(show=true)` em vez de mandar imagens: não gasta tokens.
 
 **Feche o que abriu.** Mande `close=true` na sequência que traz o último dado; antes disso, a tela fechada perde a página. Se a tarefa falhar ou você desistir, chame `hidden_screens(close="nome")`. Antes da resposta final, nenhuma tela sua pode estar aberta. O Piu fecha sozinho as esquecidas, mas até lá elas ocupam a memória do computador.
 

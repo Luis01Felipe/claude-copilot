@@ -8,6 +8,7 @@ Uma tela nunca fica para trás. Ela fecha, com todos os programas dela, quando:
 * este servidor sai ou morre: o Windows encerra o grupo de processos (``desktops``).
 
 Cada tela deixa em ``logs/telas/`` um arquivo com o que está fazendo e a última imagem: é o que o mascote mostra.
+Enquanto o usuário assiste (``Seen.watch``), a própria tela renova a imagem. Nada disso passa pela IA.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from .desktops import HiddenDesktop
 from .uia import fold, shorten
 
 FOLDER = "telas"
+WAITING = "esperando o próximo passo"
+WATCHED = 3.0  # segundos que um pedido para assistir vale: se o mascote cair, a tela para de se filmar
 _PROFILE = "piu-tela-"
 
 
@@ -50,11 +53,49 @@ class Seen:
     doing: str
     since: float
     image: str  # caminho da última imagem, ou vazio
+    working: bool = False  # a IA está no meio de uma sequência nela
+    chat: bool = False  # é da IA do mascote: fecha junto com ele
+
+    def watch(self, log_dir: str) -> None:
+        """O usuário está olhando: a tela renova a imagem dela pelos próximos segundos."""
+        with contextlib.suppress(OSError):
+            Path(log_dir, FOLDER, self.key + ".ver").touch()
 
     def close(self, log_dir: str) -> None:
-        """Pede ao servidor dono da tela que a feche."""
-        with contextlib.suppress(OSError):
-            Path(log_dir, FOLDER, self.key + ".fechar").touch()
+        """Pede ao servidor dono da tela que a feche. Se ela já fechou, não deixa um pedido perdido na pasta."""
+        base = os.path.join(log_dir, FOLDER, self.key)
+        if os.path.exists(base + ".json"):
+            with contextlib.suppress(OSError):
+                Path(base + ".fechar").touch()
+
+
+def watched(base: str) -> bool:
+    """Alguém está assistindo a esta tela agora?"""
+    try:
+        return abs(time.time() - os.path.getmtime(base + ".ver")) < WATCHED
+    except OSError:
+        return False
+
+
+def _patient(action):
+    """Repete por um instante. O Windows recusa trocar um arquivo que alguém lê, e ler um que alguém troca."""
+    for _ in range(10):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.005)
+    return action()
+
+
+def replace(path: str, data: bytes) -> bool:
+    """Troca um arquivo de uma vez. False se não deu."""
+    fresh = f"{path}.{os.getpid()}.novo"  # o servidor e a tela gravam a mesma imagem: um rascunho para cada
+    with contextlib.suppress(OSError):
+        with open(fresh, "wb") as fh:
+            fh.write(data)
+        _patient(lambda: os.replace(fresh, path))
+        return True
+    return False
 
 
 def turn_over(log_dir: str) -> None:
@@ -72,24 +113,29 @@ def seen(log_dir: str) -> list[Seen]:
     for path in sorted(glob.glob(os.path.join(glob.escape(os.path.join(log_dir, FOLDER)), "*.json"))):
         key = os.path.basename(path)[:-5]
         try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
+            data = json.loads(_patient(Path(path).read_bytes))
             alive = psutil.pid_exists(int(data["pid"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if not alive:
             _erase(log_dir, key)
             continue
-        image = os.path.join(log_dir, FOLDER, key + ".jpg")
-        found.append(Seen(key, str(data.get("name", "")), str(data.get("doing", "")), float(data.get("since", 0)),
-                          image if os.path.exists(image) else ""))
+        base = os.path.join(log_dir, FOLDER, key)
+        doing, working = str(data.get("doing", "")), bool(data.get("busy"))
+        if working:
+            with contextlib.suppress(OSError, ValueError):  # o passo de agora, no meio de uma sequência
+                doing = _patient(Path(base + ".passo").read_bytes).decode("utf-8") or doing
+        found.append(Seen(key, str(data.get("name", "")), doing, float(data.get("since", 0)),
+                          base + ".jpg" if os.path.exists(base + ".jpg") else "", working, bool(data.get("chat"))))
     return found
 
 
 def _erase(log_dir: str, key: str) -> None:
-    for ending in (".json", ".jpg", ".fechar", ".fim", ".json.novo", ".jpg.novo"):
+    base = os.path.join(log_dir, FOLDER, key)
+    for path in (*(base + ending for ending in (".json", ".jpg", ".fechar", ".fim", ".ver", ".passo")),
+                 *glob.glob(glob.escape(base) + ".*.novo")):
         with contextlib.suppress(OSError):
-            os.remove(os.path.join(log_dir, FOLDER, key + ending))
+            os.remove(path)
 
 
 def _discard(folder: str) -> None:
@@ -117,6 +163,7 @@ class Desk:
     def __init__(self, name: str, log_dir: str) -> None:
         self.name, self.log_dir = name, log_dir
         self.key = f"{os.getpid()}-{re.sub(r'[^a-z0-9]+', '-', fold(name)).strip('-') or 'x'}"
+        self.base = os.path.join(log_dir, FOLDER, self.key)
         self.since = time.time()
         self.used = time.monotonic()
         self.busy = threading.Lock()
@@ -132,7 +179,7 @@ class Desk:
         try:
             with open(os.path.join(log_dir, "telas.log"), "ab") as errors:
                 self.desktop = HiddenDesktop(
-                    [sys.executable, "-m", "piu.desk_worker", name, self.profile], env, "piu", ask_out, reply_in,
+                    [sys.executable, "-m", "piu.desk_worker", name, self.profile, self.base], env, "piu", ask_out, reply_in,
                     errors.fileno(), str(PROJECT_ROOT))
         except BaseException:
             os.close(self._ask)
@@ -148,16 +195,13 @@ class Desk:
 
     def note(self, image: str = "") -> None:
         """Atualiza o que o mascote mostra desta tela."""
-        base = os.path.join(self.log_dir, FOLDER, self.key)
-        files = [(".json", json.dumps({"name": self.name, "doing": self.doing, "since": self.since, "pid": os.getpid(),
-                                       "chat": os.environ.get("PIU_CHAT", "")}, ensure_ascii=False).encode("utf-8"))]
+        with contextlib.suppress(OSError):
+            os.remove(self.base + ".passo")
+        replace(self.base + ".json", json.dumps({
+            "name": self.name, "doing": self.doing, "since": self.since, "pid": os.getpid(),
+            "busy": self.doing != WAITING, "chat": os.environ.get("PIU_CHAT", "")}, ensure_ascii=False).encode("utf-8"))
         if image:
-            files.append((".jpg", base64.b64decode(image)))
-        for ending, data in files:
-            with contextlib.suppress(OSError):  # o mascote pode estar lendo: a próxima vez atualiza
-                with open(base + ending + ".novo", "wb") as fh:
-                    fh.write(data)
-                os.replace(base + ending + ".novo", base + ending)
+            replace(self.base + ".jpg", base64.b64decode(image))
 
     def ask(self, request: dict, doing: str) -> dict:
         with self.busy:
@@ -166,7 +210,7 @@ class Desk:
             self.used = time.monotonic()
             self.doing = doing
             with contextlib.suppress(OSError):  # a conversa continuou: o aviso de fim não vale mais
-                os.remove(os.path.join(self.log_dir, FOLDER, self.key + ".fim"))
+                os.remove(self.base + ".fim")
             self.note()
             box: dict = {}
 
@@ -190,7 +234,7 @@ class Desk:
                 self.close()
                 raise DeskError(f"A tela invisível “{self.name}” {why}. Fechei-a com tudo o que havia nela. O último passo "
                                 "pode ter acontecido: confira antes de repetir.") from None
-            self.doing = "esperando o próximo passo"
+            self.doing = WAITING
             self.note(answer.get("image", ""))
             return answer
 
@@ -282,8 +326,7 @@ class Desks:
                     self._guard = None
                     return
             for desk in desks:
-                base = os.path.join(self.log_dir, FOLDER, desk.key)
-                limit = min(self.idle, self.AFTER) if os.path.exists(base + ".fim") else self.idle
+                limit = min(self.idle, self.AFTER) if os.path.exists(desk.base + ".fim") else self.idle
                 idle = 0.0 if desk.busy.locked() else time.monotonic() - desk.used
-                if idle > limit or os.path.exists(base + ".fechar"):
+                if idle > limit or os.path.exists(desk.base + ".fechar"):
                     desk.close()

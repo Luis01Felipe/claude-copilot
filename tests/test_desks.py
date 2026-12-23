@@ -135,6 +135,22 @@ def words() -> None:
     drawing, blank = loaded(("https://a.b/", False)), loaded(("about:blank", False))
     check("espera a página carregar, e não só a janela aparecer",
           ready[0] == 5 and ready[1] < 0.8 and drawing[1] < 0.6 and 0.9 < blank[1] < 1.4, (ready, drawing, blank))
+    asked: list[tuple] = []
+    real, enabled = (server.ipc.launch, server.ipc.call), server.rt().settings.mascot_enabled
+    server.ipc.launch, server.ipc.call = lambda _logs: True, lambda _logs, *what: asked.append(what)
+    try:
+        server.rt().settings.mascot_enabled = True
+        said = server.hidden_screens(show=True)
+        server.ipc.launch = lambda _logs: False
+        try:
+            server.hidden_screens(show=True)
+            refused = ""
+        except Exception as exc:  # o servidor MCP embrulha o erro
+            refused = str(exc)
+    finally:
+        (server.ipc.launch, server.ipc.call), server.rt().settings.mascot_enabled = real, enabled
+    check("se o usuário pedir para ver, a IA abre a janela no mascote", asked == [("ui", "watch")] and "ao vivo" in said, said)
+    check("sem o mascote, ela sabe que precisa mostrar de outro jeito", "imagem" in refused, refused)
     check("os nomes do lugar valem em português e em inglês",
           [steps_mod.place(w) for w in ("", None, "Frente", "background", "em segundo plano", " Preços  da loja ")]
           == ["", "", "frente", "fundo", "fundo", "Preços da loja"])
@@ -185,6 +201,7 @@ def page() -> None:
     listed = desks.seen(str(TMP / "logs"))
     mine = next((s for s in listed if s.name == "página"), None)
     check("o mascote vê o nome, a imagem e o que a tela faz", bool(mine and mine.image and mine.doing), str(listed))
+    watching(mine)
     pids, profile = desk("página").desktop.pids(), desk("página").profile
     check("o navegador roda com uma pasta própria, sem as contas do usuário",
           len(pids) > 2 and Path(profile).name.startswith("piu-tela-") and os.listdir(profile))
@@ -195,6 +212,50 @@ def page() -> None:
           [p for p in alive if p.is_running()])
     check("a pasta do navegador é apagada", until(lambda: not os.path.exists(profile), 30), profile)
     check("o mascote deixa de mostrá-la", all(s.name != "página" for s in desks.seen(str(TMP / "logs"))))
+
+
+def watching(mine: desks.Seen) -> None:
+    """O usuário assiste: a imagem anda no meio da sequência, sem nada disso chegar à IA."""
+    import io
+
+    from PIL import Image
+
+    logs = str(TMP / "logs")
+    steps = [{"do": "type", "into": "Nome", "text": "Marta", "clear": True}, {"do": "wait", "seconds": 1.6},
+             {"do": "click", "on": "botão Salvar"}, {"do": "wait", "seconds": 1.6}, {"do": "read", "max_chars": 400}]
+
+    def film(look: bool) -> tuple[set[float], list[str], bool, tuple[str, int]]:
+        """As imagens que saíram durante a sequência, os passos anunciados e se o anel apareceu."""
+        stamps, told, ring, box = set(), [], False, {}
+        thread = threading.Thread(target=lambda: box.update(answer=run("página", *steps)))
+        thread.start()
+        while thread.is_alive():
+            if look:
+                mine.watch(logs)
+            now = next((s for s in desks.seen(logs) if s.key == mine.key), None)
+            if now and now.working and now.doing not in told[-1:]:
+                told.append(now.doing)
+            if now and now.working:
+                try:
+                    stamps.add(os.path.getmtime(now.image))
+                    small = Image.open(io.BytesIO(Path(now.image).read_bytes())).convert("RGB").crop((0, 90, 900, 788))
+                    ring |= sum(n for n, (r, g, b) in small.getcolors(2**20) or [] if r < 130 and g > 170 and b > 185) > 60
+                except OSError:  # a tela está trocando o arquivo
+                    pass
+            time.sleep(0.15)
+        return stamps, told, ring, box["answer"]
+
+    until(lambda: not desks.watched(str(Path(logs, desks.FOLDER, mine.key))), 5)
+    stamps, told, _ring, _answer = film(False)
+    check("sem ninguém olhando, a tela não se filma", len(stamps) == 1, len(stamps))
+    check("o mascote conta o passo de agora, e não só o começo da sequência",
+          any("Marta" in t for t in told) and any("Salvar" in t and "clicar" in t for t in told), told)
+    stamps, _told, ring, (text, images) = film(True)
+    check("com o usuário olhando, a imagem anda no meio da sequência", len(stamps) >= 3, len(stamps))
+    check("um anel mostra onde a IA acabou de agir", ring)
+    check("assistir não manda nenhuma imagem para a IA", images == 0 and "Salvo: Marta" in text, (images, text))
+    last = next(s for s in desks.seen(logs) if s.key == mine.key)
+    check("terminada a sequência, a tela aparece como à espera", not last.working and last.doing == desks.WAITING, last)
 
 
 def together() -> None:
@@ -248,6 +309,37 @@ def program() -> None:
 
 
 # ------------------------------------------------------------- nada fica aberto ----
+def collisions() -> None:
+    """O mascote lê o estado de uma tela no instante em que ela o grava: nenhum dos dois perde a vez."""
+    logs = str(TMP / "logs4")
+    os.makedirs(Path(logs, desks.FOLDER))
+    path = str(Path(logs, desks.FOLDER, "x.json"))
+
+    def write(busy: bool) -> bool:
+        return desks.replace(path, json.dumps({"name": "x", "doing": "y", "since": 1, "pid": os.getpid(), "busy": busy,
+                                               "chat": ""}).encode())
+
+    write(False)
+    reader = open(path, encoding="utf-8")  # quem lê segura o arquivo por um instante
+    threading.Timer(0.02, reader.close).start()
+    check("uma leitura no mesmo instante não faz a tela perder o estado novo", write(True) and desks.seen(logs)[0].working)
+    stop, missed, looks = threading.Event(), [], []
+
+    def look() -> None:
+        while not stop.is_set():
+            looks.append(1)
+            if not desks.seen(logs):
+                missed.append(len(looks))
+
+    thread = threading.Thread(target=look)
+    thread.start()
+    lost = sum(not write(bool(turn % 2)) for turn in range(400))
+    stop.set()
+    thread.join()
+    check("lendo sem parar, a tela nunca some do mascote nem deixa de gravar", not lost and not missed and len(looks) > 50,
+          (lost, len(missed), len(looks)))
+
+
 def scarce() -> None:
     """Com a memória no fim, o Piu recusa mais um navegador em vez de travar o computador."""
     real, system.memory_left = system.memory_left, lambda: 300 * 2**20
@@ -382,6 +474,7 @@ def main() -> None:
     server.start_runtime()
     words()
     behind()
+    collisions()
     scarce()
     parts = (page, together, program, leftovers, sudden_death)
 
