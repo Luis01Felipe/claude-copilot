@@ -29,7 +29,7 @@ with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as _fh:
 import mediapipe as mp  # noqa: E402
 import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QColor, QEnterEvent, QImage, QTextCursor  # noqa: E402
+from PySide6.QtGui import QColor, QEnterEvent, QImage, QPainter, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
@@ -3065,46 +3065,198 @@ def main() -> None:
     settings.mcp_config, settings.mcp_enabled = "", {}
     chat.provider = "claude"
 
-    # As telas invisíveis em que a IA trabalha aparecem acima do campo de texto, e dá para fechá-las dali.
+    # As telas invisíveis em que a IA trabalha aparecem acima do campo de texto. O clique abre a janela de assistir.
     window._set_panel(True)
     folder = Path(TMP) / desks.FOLDER
     folder.mkdir(exist_ok=True)
 
-    def fake_desk(key: str, name: str, in_chat: bool = True, pid: int = 0) -> None:
+    def fake_desk(key: str, name: str, in_chat: bool = True, pid: int = 0, busy: bool = True) -> None:
         (folder / f"{key}.json").write_text(json.dumps({
-            "pid": pid or os.getpid(), "name": name, "doing": f"Lendo a página de {name}", "since": time.time(),
-            "chat": in_chat}), encoding="utf-8")
+            "pid": pid or os.getpid(), "name": name, "doing": f"Lendo a página de {name}" if busy else desks.WAITING,
+            "since": time.time(), "chat": in_chat, "busy": busy}), encoding="utf-8")
+
+    def fake_page(key: str, color: str, title: str) -> None:
+        picture = QImage(1280, 900, QImage.Format.Format_RGB32)
+        picture.fill(QColor("#FFFFFF"))
+        painter = QPainter(picture)
+        painter.fillRect(0, 0, 1280, 74, QColor(color))
+        painter.setFont(ui.font(34, True))
+        painter.setPen(QColor("#FFFFFF"))
+        painter.drawText(36, 48, title)
+        for row in range(4):
+            painter.fillRect(36, 120 + row * 190, 240, 160, QColor("#E6EAED"))
+            painter.fillRect(306, 130 + row * 190, 620 - row * 60, 26, QColor("#C9D1D7"))
+            painter.fillRect(306, 176 + row * 190, 420, 18, QColor("#E6EAED"))
+        painter.end()
+        picture.save(str(folder / f"{key}.jpg"))
+
+    def answer(text: str) -> None:
+        window._asking.trigger(text)
+        pump(0.1)
 
     window._look_for_desks()
     check("sem tela invisível, não há linha nem página de gestos",
           not window.deskbar.isVisible() and "Telas invisíveis" not in gesture_labels())
     fake_desk("a", "preços")
-    picture = QImage(320, 200, QImage.Format.Format_RGB32)
-    picture.fill(QColor("#336699"))
-    picture.save(str(folder / "a.jpg"))
+    fake_page("a", "#336699", "Loja de teste")
+    (folder / "a.passo").write_text("digitar “teclado” em “Busca”", encoding="utf-8")
     window._desks_t = 0.0
     window._refresh()
     pump(0.1)
-    check("a tela invisível aberta aparece no painel, com o que a IA faz nela",
-          window.deskbar.isVisible() and "preços" in window.desk_text.full())
-    fake_desk("b", "e-mail", in_chat=False)
+    check("a tela invisível aberta aparece no painel, com o passo que a IA está dando",
+          window.deskbar.isVisible() and "preços" in window.desk_text.full() and "digitar “teclado”" in window.desk_text.full())
+    shot("telas-invisiveis")
+    window.deskbar.clicked.emit()
+    pump(0.4)
+    viewer = window.viewer
+    tile = viewer.tiles["a"]
+    check("o clique na linha abre a janela de assistir, e não fecha nada",
+          viewer.isVisible() and not tile.picture.image.isNull() and not (folder / "a.fechar").exists())
+    check("a janela avisa a tela de que alguém está olhando", desks.watched(str(folder / "a")))
+    check("ela diz o que a IA faz, e a borda acende", tile.doing.full().startswith("Digitar “teclado”") and tile.picture.live)
+    shot("assistir-uma", viewer)
+    before = tile.picture.image.copy()
+    fake_page("a", "#996633", "Loja de teste, página 2")
+    os.utime(folder / "a.jpg", (time.time() + 5, time.time() + 5))
+    pump(0.5)
+    check("a imagem se renova enquanto o usuário olha", tile.picture.image != before)
+
+    fake_desk("b", "e-mail", in_chat=False, busy=False)
+    fake_page("b", "#7A4E9C", "Formulário de teste")
     fake_desk("morta", "antiga", pid=2 ** 31 - 7)
     window._look_for_desks()
-    check("duas telas viram uma linha só, e a de um programa que já saiu é esquecida",
-          [d.name for d in window._desks] == ["preços", "e-mail"] and not (folder / "morta.json").exists())
-    shot("telas-invisiveis")
-    menu = window._desks_menu()
-    check("o clique na linha mostra cada tela, com a imagem dela, e como fechar todas",
-          {"preços", "e-mail", "Fechar todas"} <= set(menu.labels())
-          and any(not label.pixmap().isNull() for label in menu.findChildren(QLabel)), str(menu.labels()))
-    shot("telas-invisiveis-menu", menu)
-    menu.trigger("preços")
-    check("“Fechar” pede ao servidor para fechar só aquela tela",
+    pump(0.3)
+    check("duas telas ficam lado a lado, e a de um programa que já saiu é esquecida",
+          [d.name for d in window._desks] == ["preços", "e-mail"] and not (folder / "morta.json").exists()
+          and [t.desk.name for t in viewer.shown()] == ["preços", "e-mail"])
+    check("a tela parada não fica acesa e diz que espera", not viewer.tiles["b"].picture.live
+          and viewer.tiles["b"].doing.full() == "Esperando o próximo passo")
+    shot("assistir-duas", viewer)
+    size = viewer.size()
+    viewer.resize(560, 900)
+    pump(0.1)
+    tall = viewer.tiles["a"].y() != viewer.tiles["b"].y() and viewer.tiles["a"].x() == viewer.tiles["b"].x()
+    viewer.resize(1300, 460)
+    pump(0.1)
+    check("numa janela alta elas se empilham; numa larga, ficam lado a lado",
+          tall and viewer.tiles["a"].y() == viewer.tiles["b"].y())
+    viewer.resize(size)
+    viewer.tiles["b"].picture.clicked.emit()
+    pump(0.1)
+    check("o clique numa imagem amplia só aquela tela", [t.desk.name for t in viewer.shown()] == ["e-mail"]
+          and viewer.btn_every.isVisible() and not viewer.tiles["a"].isVisible())
+    QTest.keyClick(viewer, Qt.Key.Key_Escape)
+    pump(0.1)
+    check("Esc volta para todas, sem fechar a janela", len(viewer.shown()) == 2 and viewer.isVisible())
+
+    # Fechar uma tela sempre pede uma segunda resposta.
+    viewer.tiles["a"].button.click()
+    pump(0.1)
+    ask = window._asking
+    check("“Fechar tela” pergunta antes, e diz o que se perde",
+          ask.isVisible() and not (folder / "a.fechar").exists() and ask.labels() == ["Fechar a tela", "Manter aberta"]
+          and any("no meio de uma tarefa" in label.text() for label in ask.findChildren(QLabel)), str(ask.labels()))
+    spot = viewer.tiles["a"].button.mapToGlobal(viewer.tiles["a"].button.rect().center())
+    check("a pergunta não nasce debaixo do mouse: o clique repetido não acerta “Fechar”",
+          not ask.rows[0].rect().contains(ask.rows[0].mapFromGlobal(spot)))
+    shot("assistir-pergunta", ask)
+    answer("Manter aberta")
+    check("“Manter aberta” não fecha nada", not list(folder.glob("*.fechar")))
+    viewer.tiles["a"].button.click()
+    pump(0.1)
+    QTest.keyClick(window._asking, Qt.Key.Key_Escape)
+    pump(0.1)
+    check("Esc na pergunta também deixa aberta", not list(folder.glob("*.fechar")))
+    viewer.tiles["a"].button.click()
+    pump(0.1)
+    answer("Fechar a tela")
+    check("confirmado, pede ao servidor para fechar só aquela tela",
           (folder / "a.fechar").exists() and not (folder / "b.fechar").exists())
+    (folder / "a.fechar").unlink()
+    viewer.btn_close_all.click()
+    pump(0.1)
+    check("“Fechar todas” também pergunta", window._asking.labels()[0] == "Fechar todas" and not list(folder.glob("*.fechar")))
+    answer("Manter abertas")
+    viewer.close()
+    pump(0.1)
+    check("fechar a janela de assistir não fecha tela nenhuma", not viewer.isVisible() and not list(folder.glob("*.fechar"))
+          and len(desks.seen(TMP)) == 2)
+    pump(0.1)
+    (folder / "a.ver").unlink(missing_ok=True)
+    pump(1.2)
+    check("sem ninguém olhando, a tela não é filmada", not desks.watched(str(folder / "a")))
+
+    # Fechar o mascote derruba as telas da IA dele: também pergunta.
+    quits: list[bool] = []
+    real_quit, window.quit = window.quit, lambda: quits.append(True)
+    window.btn_close.click()
+    pump(0.1)
+    check("com a IA trabalhando numa tela, fechar o mascote pergunta antes", not quits
+          and window._asking.labels() == ["Manter aberto", "Fechar mesmo assim"], str(window._asking.labels()))
+    shot("fechar-mascote", window._asking)
+    answer("Manter aberto")
+    check("“Manter aberto” mantém", not quits)
+    window.close()
+    pump(0.1)
+    check("Alt+F4 passa pela mesma pergunta", not quits and window._asking.isVisible())
+    answer("Fechar mesmo assim")
+    check("confirmado, o mascote fecha", quits == [True])
+    fake_desk("a", "preços", in_chat=False)
+    window.btn_close.click()
+    pump(0.1)
+    check("telas de outro programa não prendem o mascote, porque não fecham com ele", quits == [True, True])
+    fake_desk("a", "preços")
+
+    # O mesmo só com a mão.
     check("com tela aberta, o menu de gestos também a mostra", gesture_labels()[1] == "Telas invisíveis")
-    _title, items = window._menu_items("desks")
-    next(item for item in items if item["label"] == "Fechar todas")["run"]()
+    window.engine.start(show_preview=False)
+    pump(0.2)
+    reopen("victory", "pointing")
+    pump(0.2)
+    check("com dois gestos, a janela de assistir abre", window._gmenu is None and viewer.isVisible())
+    ipc_result = window.handle_ipc("ui", "watch", (), {})
+    pump(0.1)
+    check("a IA também pode abri-la, se o usuário pedir", ipc_result is True and viewer.isVisible())
+    reopen("victory", "victory")
+    check("fechar com a mão leva a uma pergunta, com a opção segura primeiro",
+          labels() == ["Manter aberta", "Fechar a tela"] and not list(folder.glob("*.fechar")), str(labels()))
+    choose("pointing")
+    check("um dedo mantém a tela aberta", window._gmenu is None and not list(folder.glob("*.fechar")))
+    reopen("victory", "victory", "victory")
+    check("dois dedos confirmam e fecham só aquela", [p.name for p in folder.glob("*.fechar")] == ["a.fechar"])
+    window.engine.stop()
+    pump(0.2)
+    _title, items = window._menu_items("desk:")
+    items[1]["run"]()
     check("dá para fechar todas só com a mão", (folder / "b.fechar").exists())
+    check("fechar o mascote com a mão também pergunta",
+          any(item["label"] == "Fechar o mascote" and item.get("go") == "quit" for item in window._menu_items("settings")[1])
+          and [item["label"] for item in window._menu_items("quit")[1]] == ["Manter aberto", "Fechar mesmo assim"])
+    window.quit = real_quit
+    for name in ("c", "d"):
+        fake_desk(name, {"c": "voos", "d": "hotéis"}[name])
+        fake_page(name, {"c": "#2F7D5B", "d": "#B4502E"}[name], {"c": "Agência de teste", "d": "Hotéis de teste"}[name])
+    window._look_for_desks()
+    pump(0.4)
+    check("quatro telas cabem na mesma janela", len(viewer.shown()) == 4
+          and all(t.isVisible() and t.picture.width() > 250 for t in viewer.shown()))
+    check("as imagens aparecem inteiras, sem distorcer",
+          all(abs(t.picture.width() / t.picture.height() - 1280 / 900) < 0.02 for t in viewer.shown()))
+    shot("assistir-quatro", viewer)
+    scale = window.settings.mascot_scale
+    window.set_scale(1.3)
+    pump(0.2)
+    check("a janela de assistir acompanha o tamanho da interface", viewer.k == window.k and len(viewer.shown()) == 4
+          and viewer.btn_close_all.isVisible())
+    window.set_scale(scale)
+    pump(0.2)
+    for name in ("c", "d"):
+        for path in folder.glob(f"{name}.*"):
+            path.unlink()
+    window._look_for_desks()
+    late = desks.Seen("sumida", "sumida", "", 0, "")
+    late.close(TMP)
+    check("fechar uma tela que já fechou não deixa um pedido perdido", not (folder / "sumida.fechar").exists())
     chat.busy = True
     chat.finish("Pronto.")
     pump(0.1)
@@ -3118,6 +3270,15 @@ def main() -> None:
         path.unlink()
     window._look_for_desks()
     check("a linha some quando a última tela fecha", not window.deskbar.isVisible() and window.desk_text.full() == "")
+    check("para quem assistia, fica a última imagem, com o aviso de que a tela fechou",
+          viewer.isVisible() and all(t.picture.over and not t.button.isVisible() for t in viewer.shown())
+          and "já fechou" in viewer.shown()[0].doing.full())
+    shot("assistir-fechada", viewer)
+    viewer.close()
+    window.watch_desks()
+    pump(0.1)
+    check("sem tela nenhuma, a janela diz quando elas aparecem", viewer.empty.isVisible() and not viewer.tiles)
+    viewer.close()
 
     menu = window._settings_menu()
     check("trabalhar sem o mouse do usuário já vem ligado",

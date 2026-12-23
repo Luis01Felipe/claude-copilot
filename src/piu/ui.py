@@ -46,6 +46,7 @@ _DISPLAY = '"Bahnschrift SemiBold", "Segoe UI Semibold"'
 
 _TEMPLATE = f"""
 #panel {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 18px; }}
+#viewer {{ background: {BG}; }}
 #title {{ color: {TEXT}; font-family: {_DISPLAY}; font-size: 14px; }}
 #status {{ color: {FAINT}; font-size: 11px; }}
 #note {{ color: {MUTED}; font-size: 11px; }}
@@ -430,27 +431,6 @@ def pixmap(name: str, color: str = MUTED, size: int = 18) -> QPixmap:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(size * ratio / 24, size * ratio / 24)
     _draw(painter, name, QColor(color))
-    painter.end()
-    result.setDevicePixelRatio(ratio)
-    return result
-
-
-def thumbnail(path: str, width: int, height: int, radius: int) -> QPixmap | None:
-    """O alto de uma imagem, na largura pedida e com os cantos arredondados. None se ela não abre."""
-    source = QPixmap(path)
-    if source.isNull():
-        return None
-    screen = QGuiApplication.primaryScreen()
-    ratio = max(2.0, screen.devicePixelRatio() if screen else 1.0)
-    source = source.scaledToWidth(round(width * ratio), Qt.TransformationMode.SmoothTransformation)
-    result = QPixmap(source.width(), min(source.height(), round(height * ratio)))
-    result.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(result)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    path_ = QPainterPath()
-    path_.addRoundedRect(QRectF(result.rect()), radius * ratio, radius * ratio)
-    painter.setClipPath(path_)
-    painter.drawPixmap(0, 0, source)
     painter.end()
     result.setDevicePixelRatio(ratio)
     return result

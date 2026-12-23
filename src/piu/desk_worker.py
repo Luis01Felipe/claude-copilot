@@ -10,16 +10,20 @@ from __future__ import annotations
 import base64
 import ctypes
 import faulthandler
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
 
-from . import finder, quiet, steps as steps_mod, system, uia, win32_input
+from PIL import Image, ImageDraw
+
+from . import desks, finder, hands, quiet, steps as steps_mod, system, uia, win32_input
 from .config import load_settings
 from .control import KNOWN, ControlError
 from .hands import HandsError
@@ -59,12 +63,59 @@ class _Acting:
 class Desk(quiet.Quiet):
     """O controle de dentro da tela invisível: o mesmo do segundo plano, com outro jeito de abrir programas."""
 
+    FRAME = 0.35  # segundos entre duas imagens, enquanto o usuário assiste
+    FILM_EDGE = 1280
+    MARK = 1.5  # segundos que o lugar da última ação fica marcado
     PATIENCE = 30.0  # a primeira abertura do navegador, com o computador frio ou ocupado, passa dos 12 s
 
-    def __init__(self, acting, max_edge, profile: str) -> None:
+    def __init__(self, acting, max_edge, profile: str, base: str = "") -> None:
         super().__init__(acting, max_edge, lambda: None, lambda: 0, (ControlPaused,), hidden=True)
         self.profile = profile  # a pasta do navegador desta tela, apagada quando ela fecha
         self.taken: set[str] = set()  # programas com janela aberta na tela do usuário
+        self.base = base  # o começo do nome dos arquivos que o mascote lê; vazio = ninguém para ver
+
+    def do(self, step, frame, check) -> str:
+        if self.base and step.do != "wait":  # na espera, vale mais saber o que ela acabou de fazer
+            desks.replace(self.base + ".passo", steps_mod.summary(step).encode("utf-8"))
+        return super().do(step, frame, check)
+
+    def film(self) -> None:
+        """Enquanto o usuário assiste, renova a imagem desta tela. Não passa pela IA e não gasta tokens."""
+        last = b""
+        while True:
+            time.sleep(self.FRAME)
+            if not desks.watched(self.base):
+                last = b""
+                continue
+            try:
+                image = self.look()
+            except Exception:  # a janela fechou ou mudou no meio da foto: a próxima sai
+                continue
+            # Página parada não regrava o arquivo. Se a troca falhou, o próximo giro tenta de novo.
+            if image and image != last and desks.replace(self.base + ".jpg", image):
+                last = image
+
+    def look(self) -> bytes:
+        """A janela em que a IA está, como ela está agora, com um anel onde a última ação aconteceu."""
+        windows = self.windows()
+        anchor = self.focus.anchor  # outra thread o troca: uma leitura só
+        hwnd = next((w["hwnd"] for w in windows if anchor and w["hwnd"] == anchor.hwnd),
+                    windows[0]["hwnd"] if windows else 0)
+        if not hwnd:
+            return b""
+        image, (left, top, width, height) = hands.picture(hwnd)
+        scale = min(1.0, self.FILM_EDGE / max(width, height))
+        if scale < 1:
+            image = image.resize((round(width * scale), round(height * scale)), Image.BILINEAR)
+        spot = self.touched
+        if spot and time.monotonic() - spot[2] < self.MARK:
+            x, y = (spot[0] - left) * scale, (spot[1] - top) * scale
+            draw = ImageDraw.Draw(image)
+            for radius, color, line in ((17, "#1E2329", 7), (16, "#57CFDC", 4)):  # o contorno escuro vale em página clara
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=line)
+        out = io.BytesIO()
+        image.save(out, format="JPEG", quality=78)
+        return out.getvalue()
 
     def open(self, target: str, arguments: str = "", working_dir: str = "", new: bool = False,
              wait: float = 12.0) -> str:
@@ -192,10 +243,11 @@ def _answer(desk: Desk, state: ControlState, request: dict) -> dict:
 def main() -> None:
     faulthandler.enable()  # uma queda dentro do Windows deixa o rastro em logs/telas.log
     win32_input.enable_dpi_awareness()
-    name, profile = sys.argv[1], sys.argv[2]
+    name, profile, base = sys.argv[1:4]
     settings = load_settings()
     state = ControlState(settings.claude_priority_seconds, settings.log_dir)
-    desk = Desk(_Acting(state, name), lambda: settings.screenshot_max_edge, profile)
+    desk = Desk(_Acting(state, name), lambda: settings.screenshot_max_edge, profile, base)
+    threading.Thread(target=desk.film, name="filme", daemon=True).start()
     ctypes.windll.kernel32.SetErrorMode(0x1 | 0x2)  # um programa que falha não fica preso numa caixa de erro
     replies = sys.stdout.buffer
     sys.stdout = sys.stderr  # um print perdido não pode virar resposta

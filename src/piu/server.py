@@ -410,12 +410,20 @@ def _on_desk(name: str, todo: list, close: bool, shot: Optional[bool]):
 @tool(title="Telas invisíveis")
 def hidden_screens(
     close: Annotated[str, Field(description='Tela a fechar, pelo nome, ou "todas". Vazio = só a lista.')] = "",
+    show: Annotated[bool, Field(description="Abre para o usuário a janela em que ele assiste às telas. Só se ele pedir "
+                                            "para ver.")] = False,
 ) -> str:
-    """Lista ou fecha as telas invisíveis que você abriu com `run_steps(where=...)`.
+    """Lista, fecha ou mostra ao usuário as telas invisíveis que você abriu com `run_steps(where=...)`.
 
     Feche as suas ao terminar, também quando a tarefa falhar. Fechar encerra os programas abertos nelas.
     """
     all_desks = rt().desks
+    if show:
+        log_dir = rt().settings.log_dir
+        if not rt().settings.mascot_enabled or not ipc.launch(log_dir):
+            raise GestureError("As telas aparecem no mascote, e ele não abriu. Mostre uma imagem ao usuário no lugar.")
+        ipc.call(log_dir, "ui", "watch")
+        return "O usuário está vendo as telas ao vivo no mascote. Não precisa mandar imagens a ele."
     if close.strip():
         closed = all_desks.close("" if uia.fold(close) in ("todas", "tudo", "all", "*") else close)
         return f"Fechei: {', '.join(closed)}." if closed else f"Nenhuma tela aberta com o nome {close!r}."
