@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from . import accounts, desks, finder, hands, quiet, signin, steps as steps_mod, system, uia, win32_input
+from . import accounts, desks, finder, hands, quiet, signin, steps as steps_mod, system, takeover, uia, win32_input
 from .config import load_settings
 from .control import KNOWN, ControlError
 from .hands import HandsError
@@ -40,6 +40,10 @@ BROWSER_FLAGS = (
 _WEB = re.compile(r"^(https?:|www\.|file:|about:|data:)", re.I)
 _PAGES = (".html", ".htm", ".mhtml", ".svg", ".pdf")
 _ONLY_THEIRS = "Este programa só abre na tela do usuário. Trabalhe na janela dele com where=\"fundo\"."
+
+
+class InUserHands(ControlError):
+    """O usuário assumiu esta tela: a IA para e espera."""
 
 
 class _Acting:
@@ -64,19 +68,27 @@ class Desk(quiet.Quiet):
     """O controle de dentro da tela invisível: o mesmo do segundo plano, com outro jeito de abrir programas."""
 
     FRAME = 0.35  # segundos entre duas imagens, enquanto o usuário assiste
+    HANDS_ON = 0.1  # e enquanto ele mexe
+    WAIT_USER = 90.0  # quanto uma chamada da IA espera o usuário devolver a tela
     FILM_EDGE = 1280
     MARK = 1.5  # segundos que o lugar da última ação fica marcado
     accounts = False  # esta é a tela das contas do Piu
     PATIENCE = 30.0  # a primeira abertura do navegador, com o computador frio ou ocupado, passa dos 12 s
 
     def __init__(self, acting, max_edge, profile: str, base: str = "", own: bool = False) -> None:
-        super().__init__(acting, max_edge, lambda: None, lambda: 0, (ControlPaused,), hidden=True)
+        super().__init__(acting, max_edge, lambda: None, lambda: 0, (ControlPaused, InUserHands), hidden=True)
         self.profile = profile  # a pasta do navegador desta tela, apagada quando ela fecha
         self.accounts = own  # a pasta é a das contas do Piu: fica guardada
         self.taken: set[str] = set()  # programas com janela aberta na tela do usuário
         self.base = base  # o começo do nome dos arquivos que o mascote lê; vazio = ninguém para ver
+        self.framed: tuple[int, tuple[int, int, int, int]] = (0, (0, 0, 1, 1))  # a janela da última imagem e o lugar dela
+        self.fresh = threading.Event()  # algo mudou: vale tirar a imagem já
+        self.reins = takeover.Reins(self, base) if base else None
 
     def do(self, step, frame, check) -> str:
+        if self.reins and self.reins.held:
+            raise InUserHands("O usuário assumiu esta tela no meio da sequência. Espere ele devolver: a próxima chamada espera "
+                              "por ele e mostra como a tela ficou.")
         if self.base and step.do != "wait":  # na espera, vale mais saber o que ela acabou de fazer
             desks.replace(self.base + ".passo", steps_mod.summary(step).encode("utf-8"))
         return super().do(step, frame, check)
@@ -85,7 +97,10 @@ class Desk(quiet.Quiet):
         """Enquanto o usuário assiste, renova a imagem desta tela. Não passa pela IA e não gasta tokens."""
         last = b""
         while True:
-            time.sleep(self.FRAME)
+            hands_on = self.reins is not None and self.reins.held
+            if self.fresh.wait(self.HANDS_ON if hands_on else self.FRAME):
+                self.fresh.clear()
+                time.sleep(0.03)  # a página ainda está desenhando o que mudou
             if not desks.watched(self.base):
                 last = b""
                 continue
@@ -106,6 +121,7 @@ class Desk(quiet.Quiet):
         if not hwnd:
             return b""
         image, (left, top, width, height) = hands.picture(hwnd)
+        self.framed = hwnd, (left, top, width, height)
         scale = min(1.0, self.FILM_EDGE / max(width, height))
         if scale < 1:
             image = image.resize((round(width * scale), round(height * scale)), Image.BILINEAR)
@@ -243,8 +259,23 @@ def _answer(desk: Desk, state: ControlState, request: dict) -> dict:
     desk.taken = {str(name).lower() for name in request.get("taken") or ()}
     ok, report = True, ""
     steps = [steps_mod.Step.model_validate(item) for item in request.get("steps") or ()]
-    if steps:
-        ok, report = desk.run(steps, state.check)
+    reins, note, budget = desk.reins, "", 180.0
+    if reins:
+        began = time.monotonic()
+        while not reins.free.wait(0.25):
+            state.check()
+            if time.monotonic() - began > desk.WAIT_USER:
+                return {"ok": False, "windows": [w["title"] for w in desk.windows()], "report": (
+                    "O usuário está mexendo nesta tela agora. Não fiz nada. Espere ele devolver, ou fale com ele.")}
+        budget -= time.monotonic() - began
+        if reins.touched:
+            reins.touched = False
+            note = "O usuário mexeu nesta tela desde a sua última ação."
+    if note and steps and any(step.do not in steps_mod.HARMLESS for step in steps):
+        ok, report = False, f"{note} Não fiz nada ainda: veja como ela está e continue daqui."
+    elif steps:
+        ok, report = desk.run(steps, state.check, budget)
+        report = f"{note}\n{report}" if note else report
     out: dict = {"ok": ok, "report": report, "windows": [w["title"] for w in desk.windows()]}
     wants = request.get("shot")
     if wants or (wants is None and (not ok or not steps or steps[-1].do not in steps_mod.TELLS)):

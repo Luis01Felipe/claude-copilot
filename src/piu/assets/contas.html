@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contas do Piu</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1C2127; color: #ECEFF1;
+         font: 17px/1.55 "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+  main { max-width: 760px; padding: 48px 32px; }
+  h1 { font: 600 44px/1.1 "Bahnschrift SemiBold", "Segoe UI Semibold", sans-serif; margin: 0 0 14px; }
+  p { color: #AAB4BD; margin: 0; max-width: 60ch; }
+  ol { margin: 34px 0; padding: 0; list-style: none; counter-reset: passo; }
+  li { counter-increment: passo; padding: 14px 0 14px 46px; position: relative; border-top: 1px solid #353D46; }
+  li::before { content: counter(passo); position: absolute; left: 4px; top: 12px; color: #57CFDC;
+               font: 600 22px/1.4 "Bahnschrift SemiBold", "Segoe UI Semibold", sans-serif; }
+  nav { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 0; }
+  a { color: #1E2329; background: #F4EADF; text-decoration: none; padding: 7px 15px; border-radius: 9px; font-weight: 600; }
+  a:hover { background: #FFF6EC; }
+  a:focus-visible { outline: 3px solid #57CFDC; outline-offset: 3px; }
+  small { display: block; color: #93A0AB; margin-top: 30px; font-size: 14px; max-width: 72ch; }
+</style>
+<main>
+  <h1>Este navegador é do Piu</h1>
+  <p>Entre aqui nas contas em que ele pode trabalhar por você. Depois, ele as usa numa tela invisível, sem tocar no seu navegador.</p>
+  <ol>
+    <li>Entre nos sites. Só nos que você quer que ele use.
+      <nav>
+        <a href="https://web.whatsapp.com/">WhatsApp</a>
+        <a href="https://mail.google.com/">Gmail</a>
+        <a href="https://outlook.live.com/mail/">Outlook</a>
+        <a href="https://calendar.google.com/">Google Agenda</a>
+        <a href="https://chat.google.com/">Google Chat</a>
+        <a href="https://teams.microsoft.com/">Teams</a>
+        <a href="https://app.slack.com/client">Slack</a>
+        <a href="https://www.linkedin.com/">LinkedIn</a>
+        <a href="https://github.com/login">GitHub</a>
+      </nav>
+    </li>
+    <li>Quando o navegador perguntar, salve a senha. Com ela, o Piu entra de novo se a sessão cair.</li>
+    <li>Feche esta janela. Enquanto ela está aberta, o Piu não consegue usar estas contas.</li>
+  </ol>
+  <small>As senhas ficam neste navegador, neste computador, e é ele que as preenche. O Piu e a IA não as leem. Em bancos e
+  pagamentos, quem entra é sempre você.</small>
+</main>
+</html>

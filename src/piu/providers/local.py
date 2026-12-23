@@ -216,7 +216,7 @@ class LocalBackend(Backend):
 
     # ------------------------------------------------------------- conexão
     async def _start_pool(self) -> None:
-        servers = configured_servers(self.settings)
+        servers = configured_servers(self.settings, self.task)
         if self._pool is not None and self._pool.servers != servers:
             # ligaram, desligaram, colaram ou removeram um servidor na aba MCPs: reabre com a lista nova
             old, self._pool = self._pool, None
@@ -319,7 +319,7 @@ class LocalBackend(Backend):
 
     def _system(self, model: ModelInfo | None, depth: int) -> str:
         who = f"{self.who} ({model.label})" if model else self.who
-        text = system_prompt(who, "PowerShell") if depth == 0 else SUBAGENT_PROMPT
+        text = system_prompt(who, "PowerShell", task=self.task) if depth == 0 else SUBAGENT_PROMPT
         if model is not None and not model.tools:
             return text + "\n\nEste modelo não usa ferramentas: você só conversa. Diga isso se pedirem uma ação."
         if self._skills:

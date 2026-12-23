@@ -24,7 +24,7 @@ AUTO_ALLOW = {
     "window_list", "window_focus", "process_list", "system_info", "speak", "speech_stop", "speech_voices",
     "gestures_start", "gestures_stop", "gestures_status", "gestures_wait",
     "gesture_ask", "control_status", "wait", "mascot_show",
-    "screen_find", "screen_read", "wait_for", "file_search", "guide",
+    "screen_find", "screen_read", "wait_for", "file_search", "guide", "tasks_list",
     "hidden_screens",  # só fecha telas que a própria IA abriu
     "chats_list", "chats_read", "chats_search",  # só leem as conversas guardadas neste computador
     "memory_save", "memory_list", "memory_forget",  # notas do próprio mascote, num arquivo de texto
@@ -39,7 +39,7 @@ EFFORT_LABELS = {
 
 # No modo automático, o que ainda pede a confirmação do usuário quando quem decide é o mascote
 # (Codex, Ollama e LM Studio). No Claude, quem decide é a verificação de segurança do Claude Code.
-ASK_ALWAYS = {"process_kill", "camera_snapshot"}
+ASK_ALWAYS = {"process_kill", "camera_snapshot", "task_save", "task_delete"}
 SHELL_TOOLS = {"Bash", "PowerShell", "exec", "shell"}
 # Comandos difíceis de desfazer: apagar, mexer em disco, desligar, encerrar processos, registro,
 # histórico do Git, baixar e executar, desinstalar, contas e tarefas do Windows.
@@ -154,6 +154,8 @@ enviar uma mensagem a outra pessoa ou apagar algo, e confirme uma vez, com o tex
 
 Memória:
 - O bloco de contexto traz a sua memória: fatos que você guardou em conversas anteriores. Use-os.
+- O usuário pode pedir algo para depois ou para sempre que acontecer: "todo dia às 9h", "quando chegar mensagem no \
+WhatsApp". Crie uma tarefa com `task_save`; não fique esperando nesta conversa.
 - Guarde com `memory_save`, numa frase, o que vale para as próximas conversas: o que você descobriu sobre o \
 ambiente (navegador do dia a dia, o que fica em cada monitor, VPN, sites salvos, apelidos) e cada correção \
 do usuário que valeria de novo. Não guarde senhas, tokens nem dados pessoais de outras pessoas.
@@ -294,6 +296,7 @@ NO_BROWSER_RULES = """4. Páginas com login: vá até a aba do usuário com `run
 passo `read`."""
 
 CONTEXT_TAG = "contexto-do-mascote"
+TASK_CHAT = "tarefa"  # em PIU_CHAT: o servidor atende uma tarefa agendada, e não a conversa do usuário
 # Detalhe devolvido por ``turn`` quando a IA para no limite de passos (``chat_max_steps``). Não é uma
 # falha: a conversa continua de onde parou na próxima mensagem.
 STEP_LIMIT = "limite-de-passos"
@@ -312,10 +315,17 @@ def _system_name() -> str:
     return f"{platform.system()} {release}" + (f" (compilação {build})" if build else "")
 
 
-def system_prompt(who: str = "o Claude", shell: str = "PowerShell ou Bash", browser: bool = False) -> str:
-    """``browser``: a IA tem o navegador da extensão Claude in Chrome (só o Claude Code tem)."""
-    return _PROMPT.format(who=who, shell=shell, system=_system_name(), home=os.path.expanduser("~"),
+def system_prompt(who: str = "o Claude", shell: str = "PowerShell ou Bash", browser: bool = False,
+                  task: bool = False) -> str:
+    """``browser``: a IA tem o navegador da extensão Claude in Chrome (só o Claude Code tem). ``task``: ela está
+    rodando uma tarefa agendada, sem ninguém olhando."""
+    text = _PROMPT.format(who=who, shell=shell, system=_system_name(), home=os.path.expanduser("~"),
                           browser=BROWSER_RULES if browser else NO_BROWSER_RULES)
+    if task:
+        from ..tasks import RULES
+
+        text += RULES
+    return text
 
 
 # No modo conversa a resposta é ouvida, não lida: tem de ser curta e sem nada que só faz sentido na tela.
@@ -383,7 +393,7 @@ def with_context(text: str, context: str) -> str:
 SYSTEM_PROMPT = system_prompt()
 
 
-def gesture_server() -> dict:
+def gesture_server(task: bool = False) -> dict:
     """Como abrir o servidor MCP deste projeto (tela, mouse, teclado, janelas, voz, gestos)."""
     folder = os.path.dirname(sys.executable)
     python = os.path.join(folder, "python.exe")
@@ -391,8 +401,9 @@ def gesture_server() -> dict:
         "command": plugin_command(python if os.path.isfile(python) else sys.executable),
         "args": ["-m", "piu"],
         # PIU_CHAT: este servidor atende o chat do mascote. `screenshot` sem monitor
-        # captura a tela em que o mascote está, e não a primária.
-        "env": {"PYTHONPATH": str(PROJECT_ROOT / "src"), "PIU_CHAT": "mascot"},
+        # captura a tela em que o mascote está, e não a primária. Numa tarefa agendada, ele não oferece o
+        # que mexe no mouse, no teclado e na frente da tela do usuário.
+        "env": {"PYTHONPATH": str(PROJECT_ROOT / "src"), "PIU_CHAT": TASK_CHAT if task else "mascot"},
     }
 
 
@@ -401,6 +412,21 @@ def _first_question(args: dict) -> str:
     if isinstance(questions, list) and questions and isinstance(questions[0], dict):
         return str(questions[0].get("question") or "")
     return str(args.get("question") or "")
+
+
+def _describe_task(a: dict) -> str:
+    """A tarefa inteira, para o usuário aprovar o que vai acontecer sem ele olhando."""
+    from ..tasks import Task, TaskError, spoken_when
+
+    head = f"Mudar a tarefa “{a['change']}”" if a.get("change") else f"Criar a tarefa “{a.get('name', '')}”"
+    try:
+        when = spoken_when(Task("", "", **{key: a[key] for key in ("when", "at", "day", "date", "app", "word") if a.get(key)}))
+    except (TaskError, TypeError, KeyError, IndexError, ValueError):
+        when = str(a.get("when", ""))
+    parts = [head, *([when] if a.get("when") else []), *([str(a["prompt"])[:900]] if a.get("prompt") else [])]
+    if a.get("on") is not None:
+        parts.append("Ligada" if a["on"] else "Desligada")
+    return "\n".join(parts)
 
 
 def describe(tool: str, args: dict) -> str:
@@ -483,6 +509,10 @@ def describe(tool: str, args: dict) -> str:
         "wait": "Esperar",
         "memory_save": f"Guardar na memória: {clip(a.get('fact', ''))}",
         "memory_list": "Ver a memória",
+        "tasks_list": "Ver as tarefas agendadas",
+        "task_save": _describe_task(a),
+        "task_run": f"Rodar agora a tarefa “{clip(a.get('name', ''), 60)}”",
+        "task_delete": f"Apagar a tarefa “{clip(a.get('name', ''), 60)}”",
         "memory_forget": f"Esquecer da memória: {clip(a.get('text', ''))}",
     }
     if name in table:
@@ -600,6 +630,7 @@ class Backend:
         # trocar no meio da conversa ignora.
         self.quick: tuple[str, str] | None = None
         self.auto = False  # modo automático: age sem pedir aprovação a cada passo
+        self.task = False  # é uma tarefa agendada: ninguém está olhando, e o mouse do usuário não existe
         self.session_id: str | None = None  # conversa em uso
         self.resume: str | None = None  # conversa a retomar na próxima conexão
 

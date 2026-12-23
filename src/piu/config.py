@@ -171,6 +171,10 @@ class Settings:
     accounts_mail: str = "gmail"
     # Pasta desse navegador. Vazio = .piu/contas, na sua pasta de usuário.
     accounts_folder: str = ""
+    # --- Tarefas ---
+    # As tarefas agendadas só rodam com o computador acordado. Ligado, o Windows não suspende sozinho enquanto o Piu
+    # estiver aberto e houver uma tarefa ligada. A tela pode apagar.
+    tasks_awake: bool = False
     # Atualização automática: ao abrir, o mascote confere a release mais recente no GitHub e, se houver
     # uma mais nova, instala e reabre. Desligado, ele só confere quando você pede em Ajustes.
     auto_update: bool = True

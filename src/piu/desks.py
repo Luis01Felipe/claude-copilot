@@ -33,6 +33,7 @@ from . import accounts, system
 from .config import PROJECT_ROOT, load_settings
 from .desktops import HiddenDesktop
 from .steps import ACCOUNTS
+from .takeover import CHANNEL, MINE
 from .uia import fold, shorten
 
 FOLDER = "telas"
@@ -56,6 +57,7 @@ class Seen:
     image: str  # caminho da última imagem, ou vazio
     working: bool = False  # a IA está no meio de uma sequência nela
     chat: bool = False  # é da IA do mascote: fecha junto com ele
+    yours: bool = False  # o usuário está mexendo nela
 
     def watch(self, log_dir: str) -> None:
         """O usuário está olhando: a tela renova a imagem dela pelos próximos segundos."""
@@ -104,7 +106,7 @@ def turn_over(log_dir: str) -> None:
     for path in glob.glob(os.path.join(glob.escape(os.path.join(log_dir, FOLDER)), "*.json")):
         with contextlib.suppress(OSError, ValueError):
             with open(path, encoding="utf-8") as fh:
-                if json.load(fh).get("chat"):
+                if json.load(fh).get("chat") not in (None, "", False, "tarefa"):  # a tarefa agendada segue trabalhando
                     Path(path[:-5] + ".fim").touch()
 
 
@@ -127,13 +129,14 @@ def seen(log_dir: str) -> list[Seen]:
             with contextlib.suppress(OSError, ValueError):  # o passo de agora, no meio de uma sequência
                 doing = _patient(Path(base + ".passo").read_bytes).decode("utf-8") or doing
         found.append(Seen(key, str(data.get("name", "")), doing, float(data.get("since", 0)),
-                          base + ".jpg" if os.path.exists(base + ".jpg") else "", working, bool(data.get("chat"))))
+                          base + ".jpg" if os.path.exists(base + ".jpg") else "", working, bool(data.get("chat")),
+                          os.path.exists(base + MINE)))
     return found
 
 
 def _erase(log_dir: str, key: str) -> None:
     base = os.path.join(log_dir, FOLDER, key)
-    for path in (*(base + ending for ending in (".json", ".jpg", ".fechar", ".fim", ".ver", ".passo")),
+    for path in (*(base + ending for ending in (".json", ".jpg", ".fechar", ".fim", ".ver", ".passo", CHANNEL, MINE)),
                  *glob.glob(glob.escape(base) + ".*.novo")):
         with contextlib.suppress(OSError):
             os.remove(path)
@@ -368,6 +371,9 @@ class Desks:
                     return
             for desk in desks:
                 limit = min(self.idle, self.AFTER) if os.path.exists(desk.base + ".fim") else self.idle
-                idle = 0.0 if desk.busy.locked() else time.monotonic() - desk.used
+                theirs = desk.busy.locked() or os.path.exists(desk.base + MINE)  # a IA ou o usuário está usando
+                if theirs:
+                    desk.used = time.monotonic()
+                idle = 0.0 if theirs else time.monotonic() - desk.used
                 if idle > limit or os.path.exists(desk.base + ".fechar"):
                     desk.close()

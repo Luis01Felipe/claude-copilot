@@ -264,13 +264,18 @@ class ChatSession(QObject):
             return True
         if self.auto and not must_ask and not risky(tool, args):
             return True  # modo automático: só o que é difícil de desfazer chega ao usuário
+        return await self._permission(tool, summary, args, must_ask)
+
+    PATIENCE = 180  # segundos que um pedido espera o usuário
+
+    async def _permission(self, tool: str, summary: str, args: dict | None, must_ask: bool) -> bool:
         self._seq += 1
         request_id = self._seq
         future = self._loop.create_future()
         self._pending[request_id] = (future, tool, args, must_ask)
         self.permission_requested.emit(request_id, tool.removeprefix(PREFIX), summary)
         try:
-            return bool(await asyncio.wait_for(future, timeout=180))
+            return bool(await asyncio.wait_for(future, timeout=self.PATIENCE))
         except asyncio.TimeoutError:
             self._pending.pop(request_id, None)
             self.permission_closed.emit(request_id)

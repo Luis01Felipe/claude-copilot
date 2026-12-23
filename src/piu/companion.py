@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from . import screen as screen_mod  # noqa: E402
 from . import __version__, attachments, errors, memory, shortcuts, stt, system, talk, ui, updater, win32_input  # noqa: E402
-from . import desks, mcpservers, plugin, registration, uia, wake  # noqa: E402
+from . import accounts, desks, mcpservers, plugin, registration, tasks, uia, wake  # noqa: E402
 from .annotate import AnnotationOverlay, build_message, plain_capture  # noqa: E402
 from .camera import Camera, list_cameras  # noqa: E402
 from .chats import ChatStore, day_group, when  # noqa: E402
@@ -69,16 +69,19 @@ from .richtext import ReplyText  # noqa: E402
 from .providers.base import LOGIN_NEEDED, STEP_LIMIT, mascot_context  # noqa: E402
 from .safety import ControlState, HotkeyListener, beep  # noqa: E402
 from .speech import Speaker, SpeechError  # noqa: E402
+from .taskpage import TaskPage, headline  # noqa: E402
+from .taskrunner import TaskRunner, TaskSession  # noqa: E402
 from .viewer import DeskViewer  # noqa: E402
 
 NAME = talk.DEFAULT_NAME
 MIC_SETTINGS = "ms-settings:privacy-microphone"
 SCALES = (0.85, 1.0, 1.15, 1.3, 1.5)
-PAGE_CHAT, PAGE_INFO, PAGE_LIST, PAGE_MCP = 0, 1, 2, 3
+PAGE_CHAT, PAGE_INFO, PAGE_LIST, PAGE_MCP, PAGE_TASKS = 0, 1, 2, 3, 4
 CONTINUE_LINK = "gesto:continuar"  # link do aviso de pausa no limite de passos
 CONTINUE_TEXT = "Continue de onde você parou."
 UPDATE_LINK = "gesto:atualizar"  # link do aviso de versão nova
 LOGIN_LINK = "gesto:entrar"  # link do aviso de login vencido
+TASK_LINK = "gesto:tarefa:"  # link do aviso de uma tarefa que terminou, com o id dela
 LOGIN_COMMAND = "claude auth login"
 
 
@@ -378,6 +381,7 @@ class ElideLabel(QLabel):
 
     def __init__(self, text: str = "") -> None:
         super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)  # um título com <b> é texto, não formatação
         self._full = ""
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)
@@ -1639,6 +1643,7 @@ class Companion(QWidget):
     update_checked = Signal(object, str, str)  # o que a conferência achou, quem pediu, erro
     wake_heard = Signal(str)  # da escuta do "Oi {nome}": o pedido dito junto, se houve
     wake_error = Signal(str)
+    task_call = Signal(object)  # da thread das chamadas de outros processos: um pedido à lista de tarefas
 
     def __init__(self, settings: Settings, chat=None) -> None:
         super().__init__()
@@ -1668,6 +1673,7 @@ class Companion(QWidget):
         self.chat = chat
         self.store = ChatStore(settings.log_dir)
         self.chat_data = self.store.new()
+        self.tasks = TaskRunner(settings, lambda: self.state.paused)
         self.hotkeys = HotkeyListener()
         self.server: ipc.CompanionServer | None = None
         self.voice_on = settings.mascot_speak_replies
@@ -1696,6 +1702,7 @@ class Companion(QWidget):
         self._name_menu: Popover | None = None
         self._cameras: list[str] | None = None  # nomes lidos do Windows na primeira vez que a lista é aberta
         self._look_menu: Popover | None = None
+        self._awake = False  # o Windows está impedido de suspender, por causa das tarefas
         self._step_limited = False  # a IA parou no limite de passos e espera um "continue"
         self._login_needed = False  # o login do Claude Code venceu: a IA só volta depois de entrar de novo
         self._last_text = ""  # texto da última mensagem enviada, para devolver ao campo se ela não foi atendida
@@ -1794,6 +1801,11 @@ class Companion(QWidget):
         self.chat.tool_used.connect(self._on_tool)
         self.chat.permission_requested.connect(self._on_permission)
         self.chat.permission_closed.connect(self._on_permission_closed)
+        self.tasks.permission_requested.connect(self._on_permission)
+        self.tasks.permission_closed.connect(self._on_permission_closed)
+        self.tasks.changed.connect(self._on_tasks_changed)
+        self.tasks.finished.connect(self._on_task_finished)
+        self.task_call.connect(self._on_task_call)
         self.chat.question_requested.connect(self._on_question)
         self.chat.question_closed.connect(self._on_question_closed)
         self.chat.turn_finished.connect(self._on_turn_finished)
@@ -1937,8 +1949,9 @@ class Companion(QWidget):
         row = QHBoxLayout()
         row.setSpacing(S(6))
         row.addWidget(self._text_button("Permitir", "primary", lambda: self._decide(True), "Permite só esta ação"))
-        row.addWidget(self._text_button("Sempre", "ghost", lambda: self._decide(True, always=True),
-                                        "Permite esta ferramenta até o fim da conversa"))
+        self.btn_always = self._text_button("Sempre", "ghost", lambda: self._decide(True, always=True),
+                                            "Permite esta ferramenta até o fim da conversa")
+        row.addWidget(self.btn_always)
         row.addWidget(self._text_button("Negar", "ghost", lambda: self._decide(False), "Não executa esta ação"))
         row.addStretch(1)
         approval_box.addLayout(row)
@@ -2072,6 +2085,14 @@ class Companion(QWidget):
         self.btn_new_big.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_new_big.clicked.connect(lambda _checked=False: self._new_chat())
         list_box.addWidget(self.btn_new_big)
+        self.btn_tasks = QPushButton("  Tarefas")
+        self.btn_tasks.setObjectName("newchat")
+        self.btn_tasks.setIcon(ui.icon("clock", ui.LIGHT, S(15)))
+        self.btn_tasks.setIconSize(QSize(S(15), S(15)))
+        self.btn_tasks.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tasks.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_tasks.clicked.connect(lambda _checked=False: self.show_tasks())
+        list_box.addWidget(self.btn_tasks)
         scroll = QScrollArea()
         scroll.setObjectName("chatview")
         scroll.setWidgetResizable(True)
@@ -2091,6 +2112,10 @@ class Companion(QWidget):
         # ---- página dos servidores MCP dos modelos locais
         self.mcp_page = McpPage(self, Switch, ClickFrame)
         self.pages.addWidget(self.mcp_page)
+
+        # ---- página das tarefas agendadas
+        self.task_page = TaskPage(self, Switch, ClickFrame, FlowLayout, ElideLabel)
+        self.pages.addWidget(self.task_page)
 
         self.slash = SlashMenu(self.panel, self.k)
         self.slash.picked.connect(self._use_skill)
@@ -2125,7 +2150,8 @@ class Companion(QWidget):
         self._on_busy(self.chat.busy)
         self._on_catalog()
 
-    def _page_header(self, title: str) -> QHBoxLayout:
+    def _page_header(self, title: str, slot=None) -> QHBoxLayout:
+        """O título de uma página e o Voltar. ``slot``: para onde ele volta; sem ele, para a conversa."""
         S = self.S
         row = QHBoxLayout()
         row.setSpacing(S(8))
@@ -2137,8 +2163,8 @@ class Companion(QWidget):
         back.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         back.setCursor(Qt.CursorShape.PointingHandCursor)
         back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        back.clicked.connect(lambda _checked=False: self._show_page(PAGE_CHAT))
-        self.tips.attach(back, "Voltar para a conversa aberta")
+        back.clicked.connect(lambda _checked=False: slot() if slot else self._show_page(PAGE_CHAT))
+        self.tips.attach(back, "Voltar" if slot else "Voltar para a conversa aberta")
         label = QLabel(title)
         label.setObjectName("pagetitle")
         row.addWidget(back)
@@ -2590,6 +2616,8 @@ class Companion(QWidget):
             menu.row("MCPs dos modelos locais", self.show_mcps, "plug", sub="Ollama e LM Studio", opens=True)
         menu.row("Trabalhar sem o meu mouse", self._set_quiet, "cursor",
                  sub="A IA age nas janelas sem interromper você", checked=s.quiet_first)
+        menu.row("Telas invisíveis", self.watch_desks, "hidden", value=self._desks_label())
+        menu.row("Contas do Piu", self._show_accounts_menu, "key", value=self._accounts_label(), opens=True)
         menu.row("Pausar a IA", lambda _value: self._toggle_pause(), "pause",
                  _key(s.hotkey_pause_claude), checked=self.state.paused)
         menu.separator()
@@ -2603,9 +2631,70 @@ class Companion(QWidget):
         menu.row("Comandos e atalhos", self.show_commands, "help")
         return menu
 
+    # -------------------------------------------------------- contas do Piu ----
+    def _accounts_label(self) -> str:
+        return "Prontas" if accounts.ready(accounts.folder(self.settings)) else "Nenhuma ainda"
+
+    def _show_accounts_menu(self) -> Popover:
+        s, menu = self.settings, Popover(self, self.k, self.S(292))
+        ready = accounts.ready(accounts.folder(s))
+        menu.title("Contas do Piu")
+        menu.note("Um navegador só do Piu. Você entra nele uma vez, e a IA trabalha com essas contas numa tela invisível, sem "
+                  "tocar no seu.")
+        menu.row("Abrir e entrar nas contas", self.open_accounts, "globe")
+        menu.row("Trazer as senhas do meu navegador", lambda: self.open_accounts("import"), "down",
+                 sub="Você escolhe o que trazer, na página do navegador")
+        menu.separator()
+        menu.row("Entrar sozinho", lambda value: self._set_accounts("accounts_login", value), "key",
+                 sub="O navegador preenche a senha salva. A IA não a vê", checked=s.accounts_login)
+        menu.row("Preencher códigos", lambda value: self._set_accounts("accounts_codes", value), "name",
+                 sub="Os que chegam por e-mail ou num aviso do Windows", checked=s.accounts_codes)
+        menu.segments("E-mail em que os códigos chegam", [(label, key) for key, (label, _url) in accounts.MAILS.items()],
+                      s.accounts_mail, lambda key: self._set_accounts("accounts_mail", key))
+        if ready:
+            menu.separator()
+            menu.row("Apagar estas contas", self._ask_erase_accounts, "trash")
+        self._open_popover(menu, self.btn_menu, align_right=True)
+        return menu
+
+    def _set_accounts(self, key: str, value) -> None:
+        """A tela das contas relê estes ajustes a cada passo."""
+        setattr(self.settings, key, value)
+        self._save_session(**{key: value})
+
+    def open_accounts(self, page: str = "") -> None:
+        """Abre o navegador do Piu à vista, para o usuário entrar nas contas."""
+        try:
+            name = accounts.open_for_user(self.settings, page)
+        except (accounts.AccountsError, OSError) as exc:
+            self._tell(str(exc))
+            return
+        self._tell(f"Abri o navegador do Piu ({name}). Quando terminar, feche-o: só então a IA pode usar as contas.")
+
+    def _ask_erase_accounts(self) -> None:
+        self._confirm(self.btn_menu, "Apagar as contas do Piu?",
+                      "Ele sai de todos os sites, e as senhas salvas nesse navegador se perdem. O seu navegador fica como está.",
+                      "Manter", "Apagar", self.erase_accounts, above=False)
+
+    def erase_accounts(self) -> None:
+        try:
+            accounts.erase(self.settings)
+        except accounts.AccountsError as exc:
+            self._tell(str(exc))
+            return
+        self._tell("Apaguei as contas do Piu.")
+
+    def _desks_label(self) -> str:
+        return {0: "Nenhuma aberta", 1: "1 aberta"}.get(len(self._desks), f"{len(self._desks)} abertas")
+
     def _look_for_desks(self) -> None:
         """Atualiza a linha das telas invisíveis. Ela some quando a última fecha."""
         found = desks.seen(self.settings.log_dir)
+        known = {d.key for d in self._desks}
+        fresh = [d for d in found if d.key not in known]
+        if fresh and not self.panel.isVisible() and not (self.viewer and self.viewer.isVisible()):
+            self._say(f"Trabalhando na tela invisível “{uia.shorten(fresh[0].name, 28)}”. Para ver: botão direito em mim, "
+                      "Telas invisíveis.", 6)
         changed = [d.key for d in found] != [d.key for d in self._desks]
         self._desks = found
         if len(found) == 1:
@@ -2619,7 +2708,7 @@ class Companion(QWidget):
         if self.viewer is not None and self.viewer.isVisible():
             self.viewer.set_desks(found)
 
-    def watch_desks(self, activate: bool = True) -> None:
+    def watch_desks(self, activate: bool = True, full: bool = False) -> None:
         """Abre a janela em que se assiste às telas invisíveis. ``activate`` falso não tira o teclado do usuário."""
         if self.viewer is None:
             self.viewer = DeskViewer(self.settings.log_dir, self.k, ElideLabel)
@@ -2628,6 +2717,8 @@ class Companion(QWidget):
         self._look_for_desks()
         self.viewer.set_desks(self._desks)
         self.viewer.open_on((self.screen() or QGuiApplication.primaryScreen()).availableGeometry(), activate)
+        if full:
+            self.viewer.fill(True)
 
     def _confirm(self, button: QWidget, title: str, why: str, keep: str, close: str, run, above: bool = True) -> None:
         """Pergunta antes de fechar o que a IA está usando. Clicar fora ou apertar Esc deixa como está, e a opção
@@ -2667,13 +2758,15 @@ class Companion(QWidget):
 
     def ask_quit(self) -> None:
         """Fecha o mascote. Se a IA dele estiver usando telas invisíveis, pergunta antes."""
-        own = self._own_desks()
-        if not own:
+        own, task = self._own_desks(), self.tasks.current
+        if not own and task is None:
             self.quit()
             return
         self.show()
         opened = self.panel.isVisible()
-        self._confirm(self.btn_close if opened else self.mascot, "Fechar o mascote?", self._quit_risk(own), "Manter aberto",
+        why = (f"A tarefa “{uia.shorten(task.name, 28)}” para no meio, com o que ela está fazendo." if task is not None else
+               self._quit_risk(own))
+        self._confirm(self.btn_close if opened else self.mascot, "Fechar o mascote?", why, "Manter aberto",
                       "Fechar mesmo assim", self.quit, above=not opened)
 
     def _quit_risk(self, own: list[desks.Seen]) -> str:
@@ -3274,6 +3367,8 @@ class Companion(QWidget):
         menu.row("Marcar a tela", self.start_annotation, "mark", _key(s.hotkey_annotate))
         menu.row("Nova conversa", lambda: (self._set_panel(True), self._new_chat()), "newchat")
         menu.row("Conversas", lambda: (self._set_panel(True), self._show_page(PAGE_LIST)), "menu")
+        menu.row("Tarefas", self.show_tasks, "clock", value=self._tasks_label())
+        menu.row("Telas invisíveis", self.watch_desks, "hidden", value=self._desks_label())
         menu.separator()
         menu.row("Desligar os gestos" if self.engine.running else "Ligar os gestos", self._toggle_gestures, "hand",
                  _key(s.hotkey_toggle_gestures))
@@ -3296,6 +3391,8 @@ class Companion(QWidget):
             self._render_list()
         elif page == PAGE_MCP:
             self.mcp_page.refresh()
+        elif page == PAGE_TASKS:
+            self.task_page.refresh()
         self.pages.setCurrentIndex(page)
         self._update_slash()
         self.btn_list.setProperty("active", "true" if page == PAGE_LIST else "false")
@@ -3311,6 +3408,65 @@ class Companion(QWidget):
         self._set_panel(True)
         self._show_page(PAGE_MCP)
 
+    # ------------------------------------------------------------- tarefas ----
+    def show_tasks(self, task_id: str = "") -> None:
+        """Abre a página Tarefas, na lista ou numa tarefa."""
+        self._set_panel(True)
+        if self.task_page.view == "task":
+            self.task_page.view = "list"  # um formulário pela metade continua onde estava
+        self._show_page(PAGE_TASKS)
+        if task_id:
+            self.task_page.open_task(task_id)
+
+    def _tasks_label(self) -> str:
+        on = sum(1 for task in self.tasks.tasks if task.on and task.when != "manual")
+        return f"{on} ligada" + ("s" if on != 1 else "") if on else "Nenhuma ligada"
+
+    def _on_tasks_changed(self) -> None:
+        self._stay_awake()
+        if self.pages.currentIndex() == PAGE_TASKS:
+            self.task_page.refresh()
+
+    def _on_task_finished(self, task) -> None:
+        """O resultado chega até o usuário, sem abrir o painel na frente do que ele faz. "Nada a fazer" fica só no histórico."""
+        run = task.runs[0]
+        self.task_page.show_result(task)
+        said = headline(run["text"])[0]
+        if run["state"] == "stopped" or (run["state"] == "ok" and said.lower().startswith(tasks.NOTHING.lower())):
+            return
+        self._happy_until = time.monotonic() + (1.5 if run["state"] == "ok" else 0)
+        self._note(f"Tarefa <b>{html.escape(task.name)}</b>: {html.escape(said)} "
+                   f"<a href='{TASK_LINK}{task.id}' style='color:{ui.LINK}'>Ver</a>", rich=True)
+        if not self.panel.isVisible() or self.pages.currentIndex() != PAGE_CHAT:
+            self._say(f"{task.name}: {said}", 15)
+
+    def set_awake(self, on: bool) -> None:
+        self.settings.tasks_awake = bool(on)
+        try:
+            save_settings({"tasks_awake": bool(on)})
+        except (OSError, ValueError) as exc:
+            print(f"[mascote] não gravei o config.json: {exc}", file=sys.stderr)
+        self._stay_awake()
+        self.task_page.refresh()
+
+    def _stay_awake(self) -> None:
+        """Segura a suspensão do Windows enquanto há tarefa ligada. A tela pode apagar, e fechar o Piu solta."""
+        wanted = self.settings.tasks_awake and any(t.on and t.when != "manual" for t in self.tasks.tasks)
+        if wanted != self._awake:
+            self._awake = wanted
+            system.keep_awake(wanted)
+
+    def continue_run(self, task, run: dict) -> None:
+        """Leva o resultado de uma tarefa para o chat, com a memória dela, para o usuário responder."""
+        chat_id = f"tarefa-{task.id}-{int(run['at'])}"
+        if self.store.load(chat_id) is None:
+            data = {**self.store.new(), "id": chat_id, "title": f"Tarefa: {task.name}", "session_id": run.get("session"),
+                    "provider": run.get("provider") or "claude",
+                    "messages": [{"role": "user", "text": task.prompt}, {"role": "assistant", "text": run["text"]}]}
+            self.store.save(data)
+        self._open_chat(chat_id)
+        self.input.setFocus()
+
     def _open_link(self, url: str) -> None:
         if url == CONTINUE_LINK:
             self._continue_task()
@@ -3318,6 +3474,8 @@ class Companion(QWidget):
             self.apply_update()
         elif url == LOGIN_LINK:
             self._open_login()
+        elif url.startswith(TASK_LINK):
+            self.show_tasks(url.removeprefix(TASK_LINK))
         elif url.startswith("ms-settings:"):
             os.startfile(url)
 
@@ -4215,7 +4373,8 @@ class Companion(QWidget):
             items = [{"label": entry.get("title") or "Conversa sem título", "value": when(entry["updated"]),
                       "run": lambda chat_id=entry["id"]: (self._set_panel(True), self._open_chat(chat_id))}
                      for entry in self.store.list(GESTURE_LIST)]
-            return "Conversas", items or [{"label": "Nenhuma conversa guardada", "enabled": False}]
+            return "Conversas e tarefas", [{"label": "Tarefas", "go": "tasks", "value": self._tasks_label()},
+                                           *(items or [{"label": "Nenhuma conversa guardada", "enabled": False}])]
         if page == "skills":
             skills = sorted(chat.skills(), key=lambda item: (item.kind != "command", item.name.lower()))
             items = [{"label": f"/{skill.name}", "run": lambda name=skill.name: self._menu_skill(name)}
@@ -4269,6 +4428,24 @@ class Companion(QWidget):
                 items.append({"label": "Nenhum servidor encontrado", "enabled": False})
             items.append({"label": "Abrir a aba MCPs", "run": self.show_mcps})
             return "MCPs dos modelos locais", items
+        if page == "tasks":
+            items = [{"label": uia.shorten(task.name, 30), "go": f"task:{task.id}",
+                      "value": "Rodando" if task.running else on_off(task.on).replace("ado", "ada") if task.when != "manual" else ""}
+                     for task in self.tasks.tasks]
+            if not items:
+                items.append({"label": "Nenhuma ainda. Peça uma por voz", "enabled": False})
+            return "Tarefas", [*items, {"label": "Abrir a página Tarefas", "run": self.show_tasks}]
+        if page.startswith("task:"):
+            task = self.tasks.store.get(page[5:])
+            if task is None:
+                return "Tarefa", [{"label": "Ela não existe mais", "enabled": False}]
+            items = [{"label": "Parar", "run": self.tasks.stop} if task.running else
+                     {"label": "Rodar agora", "run": lambda: self._tell(self.tasks.run_now(task.id))}]
+            if task.when != "manual":
+                items.append({"label": "Desligar" if task.on else "Ligar", "stay": True,
+                              "run": lambda: self._tell(self.task_page.switch(task.id, not task.on))})
+            items.append({"label": "Ver os resultados", "run": lambda: self.show_tasks(task.id)})
+            return uia.shorten(task.name, 34), items
         if page == "desks":
             if not self._desks:
                 return "Telas invisíveis", [{"label": "Nenhuma aberta agora", "enabled": False}]
@@ -4276,6 +4453,7 @@ class Companion(QWidget):
             items += [{"label": f"Fechar “{uia.shorten(desk.name, 22)}”", "go": f"desk:{desk.key}"} for desk in self._desks]
             if len(self._desks) > 1:
                 items.append({"label": "Fechar todas", "go": "desk:"})
+            items.append({"label": "Assistir em tela cheia", "run": lambda: self.watch_desks(activate=False, full=True)})
             return "Telas invisíveis", items
         if page.startswith("desk:"):  # fechar pede mais um gesto: a opção segura vem primeiro
             wanted = [desk for desk in self._desks if page in ("desk:", f"desk:{desk.key}")]
@@ -4286,6 +4464,18 @@ class Companion(QWidget):
                 {"label": "Manter aberta" if one else "Manter abertas", "run": lambda: None},
                 {"label": "Fechar a tela" if one else "Fechar todas",
                  "run": (lambda: self.close_desk(one)) if one else self.close_desks}]
+        if page == "accounts":
+            mails = list(accounts.MAILS)
+            now = s.accounts_mail if s.accounts_mail in accounts.MAILS else mails[0]
+            return "Contas do Piu", [
+                {"label": "Abrir e entrar nas contas", "run": self.open_accounts},
+                {"label": "Entrar sozinho", "value": on_off(s.accounts_login), "stay": True,
+                 "run": lambda: self._set_accounts("accounts_login", not s.accounts_login)},
+                {"label": "Preencher códigos", "value": on_off(s.accounts_codes), "stay": True,
+                 "run": lambda: self._set_accounts("accounts_codes", not s.accounts_codes)},
+                {"label": "E-mail dos códigos", "value": accounts.MAILS[now][0], "stay": True,
+                 "run": lambda: self._set_accounts("accounts_mail", mails[(mails.index(now) + 1) % len(mails)])},
+            ]
         if page == "quit":
             return "Fechar o mascote e as telas dele?", [{"label": "Manter aberto", "run": lambda: None},
                                                          {"label": "Fechar mesmo assim", "run": self.quit}]
@@ -4336,6 +4526,7 @@ class Companion(QWidget):
                 {"label": self._wake_label(), "value": on_off(s.wake_word), "stay": True,
                  "run": lambda: self._set_wake(not s.wake_word)},
                 {"label": "Aparência", "go": "look", "value": self.look.summary()},
+                {"label": "Contas do Piu", "go": "accounts", "value": self._accounts_label()},
                 {"label": "Fechar o mascote", "go": "quit"} if self._own_desks()
                 else {"label": "Fechar o mascote", "run": self.quit},
             ]
@@ -4359,7 +4550,7 @@ class Companion(QWidget):
             *hidden,
             {"label": "Nova conversa", "run": self._menu_new_chat},
             {"label": "Modelo e permissões", "go": "ai", "value": chosen.label if chosen is not None else chat.label},
-            {"label": "Conversas", "go": "chats"},
+            {"label": "Conversas e tarefas", "go": "chats"},
             {"label": "Skills", "go": "skills"},
             {"label": "Minimizar o painel" if shown else "Abrir o painel", "run": lambda: self._set_panel(not shown)},
             {"label": "Ajustes", "go": "settings"},
@@ -4752,17 +4943,23 @@ class Companion(QWidget):
             self._show_approval()
 
     def _fill_approval(self) -> None:
-        _request_id, summary = self._approvals[0]
+        request_id, summary = self._approvals[0]
+        task = self.tasks.current if request_id > TaskSession.FIRST else None  # o pedido é de uma tarefa, não do chat
+        who = f"A tarefa “{task.name}”" if task is not None else self._speaker_name()
+        self.btn_always.setVisible(task is None)
         hint = ""
         if self.engine.running:
             hint = (f"<br><span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>Ou responda com a mão: "
                     "joinha permite, polegar para baixo nega.</span>")
-        if self.chat.auto:  # no modo automático, só chega aqui o que não pôde seguir sozinho
+        if self.chat.auto and task is None:  # no modo automático, só chega aqui o que não pôde seguir sozinho
             hint = (f"<br><span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>Modo automático: esta ação é "
                     "difícil de desfazer ou não pôde ser verificada.</span>") + hint
+        if task is not None and not task.act:
+            hint = (f"<br><span style='color:{ui.MUTED}; font-size:{self.S(11)}px'>Sem resposta em "
+                    f"{TaskSession.PATIENCE // 60} minutos, ela deixa como está e conta no resultado.</span>") + hint
         shown = html.escape(summary if len(summary) <= 1200 else summary[:1199] + "…").replace("\n", "<br>")
         self.approval_text.setText(
-            f"<span style='color:{ui.MUTED}'>{html.escape(self._speaker_name())} quer:</span><br><b>{shown}</b>{hint}")
+            f"<span style='color:{ui.MUTED}'>{html.escape(who)} quer:</span><br><b>{shown}</b>{hint}")
         self._show_page(PAGE_CHAT)
         self.approval.show()
         self.approval_text.ensurePolished()
@@ -4804,7 +5001,10 @@ class Companion(QWidget):
             self._happy_until = time.monotonic() + 1.5
         else:
             self._on_tool(f"✕ Negado: {' '.join(summary.split())[:240]}")
-        self.chat.resolve(request_id, allow, always)
+        if request_id > TaskSession.FIRST:
+            self.tasks.resolve(request_id, allow)
+        else:
+            self.chat.resolve(request_id, allow, always)
 
     def _on_permission_closed(self, request_id: int) -> None:
         was_first = bool(self._approvals) and self._approvals[0][0] == request_id
@@ -5305,7 +5505,19 @@ class Companion(QWidget):
             if method in ("show", "summon", "hide", "quit", "watch"):
                 self.ui_request.emit(method, args[0] if args else None)
                 return True
+        if target == "tasks" and method == "run":
+            box: dict = {"id": str(args[0]), "done": threading.Event()}
+            self.task_call.emit(box)  # quem roda as tarefas vive na thread da janela
+            if not box["done"].wait(10):
+                raise TimeoutError("o mascote está ocupado")
+            return box["said"]
         raise ValueError(f"chamada desconhecida: {target}.{method}")
+
+    def _on_task_call(self, box: dict) -> None:
+        try:
+            box["said"] = self.tasks.run_now(box["id"])
+        finally:
+            box["done"].set()
 
     # ------------------------------------------------------------- atualização ----
     def _refresh(self) -> None:
@@ -5429,6 +5641,7 @@ class Companion(QWidget):
             self._note(f"O modelo de voz ({s.stt_model}) será baixado no primeiro uso. Pode levar alguns minutos.")
         self.transcriber.preload()
         QTimer.singleShot(1500, self.chat.warm_up)
+        self.tasks.start()
         # Atalhos criados por versões antigas abriam um terminal junto: são refeitos sem ninguém pedir.
         threading.Thread(target=shortcuts.repair, name="shortcut-repair", daemon=True).start()
         self._fix_registration()
@@ -5485,7 +5698,7 @@ class Companion(QWidget):
             self._overlay.cancel()
         if self.server is not None:
             self.server.close()
-        for step in (self.wake.stop, self.recorder.cancel, self.chat.close, self.engine.stop, self.hotkeys.stop,
+        for step in (self.tasks.close, self.wake.stop, self.recorder.cancel, self.chat.close, self.engine.stop, self.hotkeys.stop,
                      self.speaker.stop, win32_input.release_all):
             try:
                 step()

@@ -1,7 +1,8 @@
-"""A janela em que o usuário assiste às telas invisíveis em que a IA está trabalhando.
+"""A janela em que o usuário assiste às telas invisíveis em que a IA está trabalhando, e em que mexe nelas.
 
-Só mostra: nada do que se faz aqui chega às telas, e fechar esta janela não fecha nenhuma. Encerrar uma tela é um
-botão à parte, e quem pergunta antes é o mascote (``close_asked`` e ``close_all_asked``).
+Assistir não muda nada nas telas, e fechar esta janela não fecha nenhuma. Em "Mexer", o usuário assume uma delas: os
+cliques e as teclas dele vão para lá (``takeover``) e a IA espera ele devolver. Encerrar uma tela é um botão à parte,
+e quem pergunta antes é o mascote (``close_asked`` e ``close_all_asked``).
 """
 
 from __future__ import annotations
@@ -11,12 +12,35 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QToolButton, QVBoxLayout, QWidget
 
-from . import ui
-from .desks import Seen
+from . import takeover, ui
+from .desks import FOLDER, Seen
+
+_KEYS = {
+    Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter", Qt.Key.Key_Tab: "tab", Qt.Key.Key_Backtab: "tab",
+    Qt.Key.Key_Backspace: "backspace", Qt.Key.Key_Delete: "delete", Qt.Key.Key_Escape: "esc", Qt.Key.Key_Space: "space",
+    Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right", Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down",
+    Qt.Key.Key_Home: "home", Qt.Key.Key_End: "end", Qt.Key.Key_PageUp: "pageup", Qt.Key.Key_PageDown: "pagedown",
+    Qt.Key.Key_Insert: "insert", **{Qt.Key(Qt.Key.Key_F1 + i): f"f{i + 1}" for i in range(12)},
+}
+
+
+def key_event(event) -> tuple[str, str] | None:
+    """A tecla como a tela a entende: ("texto", "ã") ou ("teclas", "ctrl+c"). None = só um Shift, por exemplo."""
+    held = event.modifiers()
+    ctrl, alt, shift = (bool(held & m) for m in (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier,
+                                                 Qt.KeyboardModifier.ShiftModifier))
+    text = event.text()
+    if text and text.isprintable() and ctrl == alt and text != " ":  # Ctrl com Alt é o AltGr: digita um sinal
+        return "texto", text
+    key = event.key()
+    name = _KEYS.get(Qt.Key(key)) if key in _KEYS else chr(key).lower() if 0x30 <= key <= 0x5A else ""
+    if not name:
+        return None
+    return "teclas", "+".join([*(["ctrl"] if ctrl else []), *(["alt"] if alt else []), *(["shift"] if shift else []), name])
 
 
 def _plain(text: str) -> str:
@@ -24,9 +48,10 @@ def _plain(text: str) -> str:
 
 
 class Picture(QWidget):
-    """A imagem da tela, inteira. A borda acende enquanto a IA age nela."""
+    """A imagem da tela, inteira. A borda acende enquanto a IA age nela, ou enquanto ela está com o usuário."""
 
     clicked = Signal()
+    acted = Signal(tuple)  # o que o usuário fez nela, quando está com ele: ("clique", 0.5, 0.2, "left", False)
 
     def __init__(self, scale: float) -> None:
         super().__init__()
@@ -34,6 +59,9 @@ class Picture(QWidget):
         self.image = QImage()
         self.live = False  # a IA está agindo
         self.over = False  # a tela já fechou: esta é a última imagem
+        self.mine = False  # está com o usuário: cliques e teclas vão para ela
+        self._from: QPoint | None = None  # onde o botão desceu
+        self._turn = 0  # o que a roda andou e ainda não deu um passo inteiro
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -52,16 +80,62 @@ class Picture(QWidget):
             painter.setOpacity(0.45 if self.over else 1.0)
             painter.drawImage(spot, self.image)
             painter.restore()
-        color = ui.LIGHT if self.live else ui.LINE_STRONG if self.hasFocus() else ui.BORDER
-        painter.setPen(QPen(QColor(color), 2 if self.live or self.hasFocus() else 1))
+        color = ui.ACCENT if self.mine else ui.LIGHT if self.live else ui.LINE_STRONG if self.hasFocus() else ui.BORDER
+        painter.setPen(QPen(QColor(color), 3 if self.mine else 2 if self.live or self.hasFocus() else 1))
         painter.drawPath(shape)
 
+    def _at(self, point) -> tuple[float, float]:
+        """Um ponto daqui como fração da imagem: a tela tem outro tamanho."""
+        return point.x() / max(1, self.width()), point.y() / max(1, self.height())
+
+    def mousePressEvent(self, event) -> None:
+        if self.mine:
+            self.setFocus()
+            self._from = event.position().toPoint()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self.mine and event.button() == Qt.MouseButton.LeftButton:
+            self._from = None  # o primeiro clique já foi; este é o segundo
+            self.acted.emit(("clique", *self._at(event.position()), "left", True))
+
+    def wheelEvent(self, event) -> None:
+        if not self.mine:
+            super().wheelEvent(event)
+            return
+        sideways = not event.angleDelta().y()
+        self._turn += event.angleDelta().x() if sideways else event.angleDelta().y()
+        steps, self._turn = int(self._turn / 120), self._turn - int(self._turn / 120) * 120
+        if steps:
+            self.acted.emit(("roda", *self._at(event.position()), -steps if sideways else steps, sideways))
+        event.accept()
+
+    def event(self, event) -> bool:
+        if self.mine and event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            self.keyPressEvent(event)  # senão o Tab levaria o foco para os botões desta janela
+            return True
+        return super().event(event)
+
     def mouseReleaseEvent(self, event) -> None:
+        if self.mine:
+            start, self._from = self._from, None
+            button = {Qt.MouseButton.LeftButton: "left", Qt.MouseButton.RightButton: "right",
+                      Qt.MouseButton.MiddleButton: "middle"}.get(event.button())
+            if start is None or button is None:
+                return
+            if (event.position().toPoint() - start).manhattanLength() > 6 * self.k and button == "left":
+                self.acted.emit(("arrasto", *self._at(start), *self._at(event.position())))
+            else:
+                self.acted.emit(("clique", *self._at(event.position()), button, False))
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
             self.clicked.emit()
 
     def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        if self.mine and event.key() != Qt.Key.Key_F11:
+            done = key_event(event)
+            if done:
+                self.acted.emit(done)
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             self.clicked.emit()
         else:
             super().keyPressEvent(event)
@@ -91,11 +165,15 @@ class Tile(QFrame):
         texts.addWidget(self.name)
         texts.addWidget(self.doing)
         foot.addLayout(texts, 1)
-        self.button = QToolButton()
-        self.button.setObjectName("ghost")
-        self.button.setText("Fechar tela")
-        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
-        foot.addWidget(self.button)
+        self.hands, self.button = QToolButton(), QToolButton()
+        self.hands.setToolTip("Você assume esta tela, e a IA espera")
+        for button, text in ((self.hands, "Mexer"), (self.button, "Fechar tela")):
+            button.setObjectName("ghost")
+            button.setText(text)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            foot.addWidget(button)
+        foot.setSpacing(S(8))
         self.show_desk(desk)
 
     def fit(self, width: int, height: int) -> QSize:
@@ -119,11 +197,22 @@ class Tile(QFrame):
         """O estado de agora. None = a tela fechou: fica a última imagem, apagada."""
         self.picture.live, self.picture.over = bool(desk and desk.working), desk is None
         self.button.setVisible(desk is not None)
+        self.hands.setVisible(desk is not None)
         if desk is not None:
             self.desk = desk
         self.name.set_full(self.desk.name)
-        self.doing.set_full(_plain(desk.doing) if desk else "A tela já fechou. Esta é a última imagem.")
+        self.doing.set_full(_plain("esta tela está com você" if desk.yours else desk.doing) if desk else "A tela já fechou. Esta é a última imagem.")
         self.picture.setAccessibleName(f"Tela {self.desk.name}: {self.doing.full()}")
+        self.picture.update()
+
+    def hold(self, mine: bool) -> None:
+        """A tela passou para o usuário, ou voltou para a IA."""
+        self.picture.mine = mine
+        self.hands.setText("Devolver" if mine else "Mexer")
+        self.hands.setToolTip("A IA continua de onde você deixar" if mine else "Você assume esta tela, e a IA espera")
+        self.hands.setObjectName("primary" if mine else "ghost")
+        self.hands.style().unpolish(self.hands)
+        self.hands.style().polish(self.hands)
         self.picture.update()
 
     def refresh(self) -> None:
@@ -151,8 +240,11 @@ class DeskViewer(QWidget):
 
     close_asked = Signal(object, object)  # a tela e o botão clicado
     close_all_asked = Signal(object)
+    _said, _lost = Signal(str), Signal()  # vêm da thread que fala com a tela
 
-    BEAT = 200  # milissegundos entre duas olhadas nas imagens
+    BEAT, HANDS_ON = 200, 50  # milissegundos entre duas olhadas nas imagens: assistindo e mexendo
+    WATCHING = "Fechar esta janela não para a IA."
+    HOLDING = "A IA espera você devolver a tela. F11 a deixa em tela cheia."
     SIZES = {1: (900, 740), 2: (1120, 510)}  # o tamanho com que nasce, para as telas que há; mais que isso, (1000, 800)
 
     def __init__(self, log_dir: str, scale: float, line) -> None:
@@ -165,6 +257,10 @@ class DeskViewer(QWidget):
         self.tiles: dict[str, Tile] = {}
         self.open_count = 0
         self.big = ""  # a tela ampliada
+        self.mine = ""  # a que está com o usuário
+        self._grip: takeover.Grip | None = None
+        self._said.connect(self._complain)
+        self._lost.connect(lambda: self.give_back("A tela fechou enquanto você mexia nela."))
         self._columns = 0
         self._watched = 0.0
         self._timer = QTimer(self)
@@ -193,16 +289,18 @@ class DeskViewer(QWidget):
         foot.setSpacing(S(8))
         self.note = self._line()
         self.note.setObjectName("hint")
-        self.note.set_full("Só para assistir. Fechar esta janela não para a IA.")
+        self.note.set_full(self.WATCHING)
         foot.addWidget(self.note, 1)
-        self.btn_every, self.btn_close_all = QToolButton(), QToolButton()
-        for button, text in ((self.btn_every, "Ver todas"), (self.btn_close_all, "Fechar todas")):
+        self.btn_every, self.btn_close_all, self.btn_full = QToolButton(), QToolButton(), QToolButton()
+        for button, text in ((self.btn_every, "Ver todas"), (self.btn_close_all, "Fechar todas"),
+                             (self.btn_full, "Tela cheia")):
             button.setObjectName("ghost")
             button.setText(text)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             foot.addWidget(button)
         self.btn_every.clicked.connect(lambda: self.enlarge(""))
         self.btn_close_all.clicked.connect(lambda: self.close_all_asked.emit(self.btn_close_all))
+        self.btn_full.clicked.connect(lambda: self.fill())
         box.addLayout(foot)
 
     # ------------------------------------------------------------------ telas ----
@@ -219,6 +317,8 @@ class DeskViewer(QWidget):
         else:
             for tile in self.tiles.values():
                 tile.show_desk(None)
+        if self.mine and self.mine not in {desk.key for desk in found}:
+            self.give_back()
         if self.big not in self.tiles:
             self.big = ""
         self.open_count = len(found)
@@ -228,6 +328,8 @@ class DeskViewer(QWidget):
         tile = self.tiles[desk.key] = Tile(desk, self.k, self._line)
         tile.picture.clicked.connect(lambda key=desk.key: self.enlarge("" if self.big else key))
         tile.button.clicked.connect(lambda _on=False, tile=tile: self.close_asked.emit(tile.desk, tile.button))
+        tile.hands.clicked.connect(lambda _on=False, key=desk.key: self.give_back() if self.mine == key else self.take(key))
+        tile.picture.acted.connect(lambda event: self._grip.do(*event) if self._grip else None)
         tile.refresh()
 
     def _drop(self, tile: Tile) -> None:
@@ -235,7 +337,56 @@ class DeskViewer(QWidget):
         tile.hide()
         tile.deleteLater()
 
+    # ------------------------------------------------------------ mexer nelas ----
+    def take(self, key: str) -> bool:
+        """Entrega esta tela ao usuário: ela fica grande, e os cliques e as teclas dele vão para lá."""
+        self.give_back()
+        tile = self.tiles.get(key)
+        if tile is None or tile.picture.over:
+            return False
+        try:
+            self._grip = takeover.Grip(os.path.join(self.log_dir, FOLDER, key), self._said.emit, self._lost.emit)
+        except takeover.TakeoverError as exc:
+            self._complain(str(exc))
+            return False
+        self.mine = key
+        self.enlarge(key)
+        tile.hold(True)
+        tile.desk.watch(self.log_dir)
+        self.note.set_full(self.HOLDING)
+        self._timer.setInterval(self.HANDS_ON)
+        self._arrange()
+        tile.picture.setFocus()
+        return True
+
+    def give_back(self, why: str = "") -> None:
+        """Devolve a tela à IA."""
+        grip, self._grip = self._grip, None
+        if grip:
+            grip.release()
+        tile, self.mine = self.tiles.get(self.mine), ""
+        if tile:
+            tile.hold(False)
+        self._timer.setInterval(self.BEAT)
+        self.note.set_full(why or self.WATCHING)
+        if grip:
+            self._arrange()
+
+    def _complain(self, text: str) -> None:
+        self.note.set_full(text)
+        QTimer.singleShot(6000, lambda: self.note.set_full(self.HOLDING if self.mine else self.WATCHING))
+
+    def fill(self, whole: bool | None = None) -> None:
+        """Tela cheia, ou de volta ao tamanho de antes."""
+        whole = not self.isFullScreen() if whole is None else whole
+        self.showFullScreen() if whole else self.showNormal()
+        self.btn_full.setText("Sair da tela cheia" if whole else "Tela cheia")
+        if self.mine in self.tiles:
+            self.tiles[self.mine].picture.setFocus()
+
     def enlarge(self, key: str) -> None:
+        if self.mine and key != self.mine:
+            self.give_back()
         self.big = key if key in self.tiles and len(self.tiles) > 1 else ""
         self._columns = 0
         self._arrange()
@@ -265,13 +416,14 @@ class DeskViewer(QWidget):
                 self.grid.setColumnStretch(index, int(index < columns))
             for index, tile in enumerate(shown):
                 self.grid.addWidget(tile, index // columns, index % columns)
-        several = len(self.tiles) > 1
-        for tile in self.tiles.values():
+        for key, tile in self.tiles.items():
+            several = len(self.tiles) > 1 and key != self.mine
             tile.picture.setCursor(Qt.CursorShape.PointingHandCursor if several else Qt.CursorShape.ArrowCursor)
-            tile.picture.setFocusPolicy(Qt.FocusPolicy.StrongFocus if several else Qt.FocusPolicy.NoFocus)
+            tile.picture.setFocusPolicy(Qt.FocusPolicy.StrongFocus if several or key == self.mine else Qt.FocusPolicy.NoFocus)
             tile.picture.setToolTip(("Ver todas" if self.big else "Ampliar") if several else "")
         self.empty.setVisible(not self.tiles)
         self.btn_every.setVisible(bool(self.big))
+        self.btn_full.setVisible(bool(self.tiles))
         self.btn_close_all.setVisible(self.open_count > 1 and not self.big)
 
     def beat(self) -> None:
@@ -290,6 +442,7 @@ class DeskViewer(QWidget):
     def set_scale(self, scale: float) -> None:
         if abs(scale - self.k) < 0.005:
             return
+        self.give_back()
         desks = [tile.desk for tile in self.tiles.values() if not tile.picture.over]
         for tile in self.tiles.values():
             self._drop(tile)
@@ -345,6 +498,9 @@ class DeskViewer(QWidget):
     def closeEvent(self, event) -> None:
         """Some, mas guarda o lugar e o tamanho para a próxima vez. As telas seguem abertas."""
         event.ignore()
+        self.give_back()
+        if self.isFullScreen():
+            self.fill(False)
         self.hide()
         self.big = ""
         for tile in self.tiles.values():
@@ -353,8 +509,10 @@ class DeskViewer(QWidget):
         self._columns = 0
 
     def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_Escape:
-            self.enlarge("") if self.big else self.close()
+        if event.key() == Qt.Key.Key_F11:
+            self.fill()
+        elif event.key() == Qt.Key.Key_Escape:
+            self.fill(False) if self.isFullScreen() else self.enlarge("") if self.big else self.close()
         else:
             super().keyPressEvent(event)
 

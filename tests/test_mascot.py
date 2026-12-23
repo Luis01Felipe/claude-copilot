@@ -29,7 +29,7 @@ with open(os.environ["PIU_CONFIG"], "w", encoding="utf-8") as _fh:
 import mediapipe as mp  # noqa: E402
 import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QColor, QEnterEvent, QImage, QPainter, QTextCursor  # noqa: E402
+from PySide6.QtGui import QColor, QEnterEvent, QImage, QKeyEvent, QPainter, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
@@ -40,6 +40,7 @@ from piu.companion import ReplyText, ClickFrame, Companion  # noqa: E402
 from piu.config import Settings  # noqa: E402
 from piu.gesture_logic import analyze_hand  # noqa: E402
 from piu.providers import Catalog, ModelInfo, ProviderStatus, SkillInfo  # noqa: E402
+import hidden_desktop  # noqa: E402
 from smoke_mcp import check, results  # noqa: E402
 from test_engine import FakeCamera, Script  # noqa: E402
 from test_logic import FIST, OPEN, POINTING, VICTORY, frame_hands, hand, thumbs  # noqa: E402
@@ -214,6 +215,7 @@ class FakeChat(QObject):
 
 
 def main() -> None:
+    hidden_desktop.protect()
     shots = None
     if "--shots" in sys.argv:
         shots = Path(sys.argv[sys.argv.index("--shots") + 1])
@@ -1979,7 +1981,7 @@ def main() -> None:
 
     reopen("four")
     check("quatro dedos passam para as próximas opções",
-          labels() == ["Conversas", "Skills", "Minimizar o painel", "Mais opções"]
+          labels() == ["Conversas e tarefas", "Skills", "Minimizar o painel", "Mais opções"]
           and window._gmenu.part.text() == "2 de 3", f"{labels()} {window._gmenu.part.text()}")
     choose("open_palm")
     check("a mão aberta vale como quatro dedos",
@@ -1993,10 +1995,10 @@ def main() -> None:
     saved_chats = window.store.list(9)
     reopen("four", "pointing")
     check("Conversas lista as conversas guardadas, da mais recente para a mais antiga",
-          bool(saved_chats) and labels()[0] == saved_chats[0]["title"][:34]
-          and window._gmenu.heading.text() == "Conversas", f"{labels()} {[c['title'] for c in saved_chats]}")
-    choose("pointing")
-    check("um dedo abre a conversa escolhida",
+          bool(saved_chats) and labels()[:2] == ["Tarefas", saved_chats[0]["title"][:34]]
+          and window._gmenu.heading.text() == "Conversas e tarefas", f"{labels()} {[c['title'] for c in saved_chats]}")
+    choose("victory")
+    check("dois dedos abrem a conversa escolhida",
           window.chat_data["id"] == saved_chats[0]["id"] and window._gmenu is None and window.panel.isVisible())
 
     reopen("four", "victory")
@@ -2067,8 +2069,8 @@ def main() -> None:
     check("desligar os gestos, navegador e nome vêm em seguida",
           labels()[:3] == ["Desligar os gestos", "Navegador do Chrome", "Nome"], str(labels()))
     choose("four")
-    check("o “Oi”, a aparência e fechar o mascote ficam na última parte",
-          labels() == ["Ouvir “Oi Piu”", "Aparência", "Fechar o mascote", "Mais opções"], str(labels()))
+    check("o “Oi”, a aparência e as contas vêm depois",
+          labels() == ["Ouvir “Oi Piu”", "Aparência", "Contas do Piu", "Mais opções"], str(labels()))
     choose("victory")  # dois dedos: a segunda linha, Aparência
     check("Aparência pelos dedos mostra modelo, tema e cor primeiro, com o valor atual",
           labels() == ["Modelo", "Tema", "Cor do corpo", "Mais opções"] and window._gmenu.rows[1].value.text() == "Piu",
@@ -2114,6 +2116,7 @@ def main() -> None:
     window.set_look(Look())
     window.close_gesture_menu()
     reopen("four", "four", "pointing", "four", "four", "four")
+    choose("four")
     choose("four")
     check("fechar o mascote fica na última parte dos ajustes", labels()[-2:] == ["Fechar o mascote", "Mais opções"],
           str(labels()))
@@ -3149,6 +3152,73 @@ def main() -> None:
     pump(0.1)
     check("Esc volta para todas, sem fechar a janela", len(viewer.shown()) == 2 and viewer.isVisible())
 
+    # Mexer numa tela: o canal é o de verdade; do outro lado, em vez de uma tela, um caderno de anotações.
+    import threading
+
+    from piu import takeover, viewer as viewer_module
+
+    class Pad:
+        framed, fresh, _hand = (1, (0, 0, 1280, 900)), threading.Event(), 0
+
+    class Notes(takeover.Reins):
+        def act(self, what: str, *more) -> None:
+            if more == ("recuse",):
+                raise ValueError("A janela fechou.")
+            told.append((what, *more))
+
+    told: list[tuple] = []
+    viewer.tiles["b"].hands.click()
+    pump(0.1)
+    check("uma tela que não deixa mexer explica por quê", not viewer.mine and "não deixou você mexer" in viewer.note.full())
+    reins = Notes(Pad(), str(folder / "a"))
+    tile = viewer.tiles["a"]
+    tile.hands.click()
+    pump(0.4)
+    check("“Mexer” entrega a tela ao usuário: ela fica grande, e a IA espera",
+          viewer.mine == "a" and [t.desk.name for t in viewer.shown()] == ["preços"] and reins.held
+          and not reins.free.is_set() and "A IA espera" in viewer.note.full())
+    check("a janela mostra com quem ela está", tile.hands.text() == "Devolver" and tile.picture.mine
+          and tile.doing.full() == "Esta tela está com você", tile.doing.full())
+    shot("mexer", viewer)
+    wide, high = tile.picture.width(), tile.picture.height()
+    QTest.mouseClick(tile.picture, Qt.MouseButton.LeftButton, pos=QPoint(wide // 2, high // 4))
+    for letter in "Olá ç":  # o keyClicks do Qt só conhece letras sem acento
+        key = Qt.Key.Key_Space if letter == " " else Qt.Key(ord(letter.upper()))
+        QApplication.sendEvent(tile.picture, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, letter))
+    for key, held in ((Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier), (Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier),
+                      (Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier), (Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier)):
+        QTest.keyClick(tile.picture, key, held)
+    until_told = time.monotonic() + 3
+    while len(told) < 9 and time.monotonic() < until_told:
+        pump(0.02)
+    check("o clique chega como fração da imagem", told[0][0] == "clique" and abs(told[0][1] - 0.5) < 0.01
+          and abs(told[0][2] - 0.25) < 0.01 and told[0][3:] == ("left", False), str(told[:1]))
+    check("as teclas chegam na ordem, com acentos, atalhos, Tab e Esc, e o Shift sozinho não conta",
+          told[1:] == [("texto", "O"), ("texto", "l"), ("texto", "á"), ("teclas", "space"), ("texto", "ç"), ("teclas", "tab"),
+                       ("teclas", "ctrl+a"), ("teclas", "esc")], str(told[1:]))
+    check("o Esc foi para a tela, e a janela segue aberta", viewer.isVisible() and viewer.mine == "a")
+    tile.picture.acted.emit(("texto", "recuse"))
+    pump(0.3)
+    check("o que a tela recusa aparece na janela", viewer.note.full() == "A janela fechou.", viewer.note.full())
+    QTest.keyClick(tile.picture, Qt.Key.Key_F11)
+    pump(0.2)
+    check("F11 deixa em tela cheia, sem perder a tela", viewer.isFullScreen() and viewer.mine == "a"
+          and viewer.btn_full.text() == "Sair da tela cheia")
+    viewer.btn_full.click()
+    pump(0.2)
+    tile.hands.click()
+    pump(0.4)
+    check("“Devolver” solta a tela, e a IA continua", not viewer.mine and reins.free.is_set() and not (folder / "a.meu").exists()
+          and tile.hands.text() == "Mexer" and not viewer.isFullScreen() and viewer._timer.interval() == viewer_module.DeskViewer.BEAT)
+    viewer.tiles["a"].hands.click()
+    pump(0.3)
+    viewer.close()
+    pump(0.3)
+    check("fechar a janela também devolve a tela", reins.free.is_set() and not viewer.mine)
+    window.watch_desks()
+    viewer.enlarge("")
+    pump(0.3)
+
     # Fechar uma tela sempre pede uma segunda resposta.
     viewer.tiles["a"].button.click()
     pump(0.1)
@@ -3279,6 +3349,52 @@ def main() -> None:
     pump(0.1)
     check("sem tela nenhuma, a janela diz quando elas aparecem", viewer.empty.isVisible() and not viewer.tiles)
     viewer.close()
+
+    # Contas do Piu.
+    from piu import accounts
+
+    window.settings.accounts_folder = str(Path(TMP) / "contas")
+    told_page: list[str] = []
+    real_open, real_erase = accounts.open_for_user, accounts.erase
+    accounts.open_for_user = lambda settings, page="": told_page.append(page) or "Navegador de teste"
+    menu = window._settings_menu()
+    check("os Ajustes mostram as telas e as contas, mesmo sem nenhuma",
+          [next(r for r in menu.rows if r.text == name).value for name in ("Telas invisíveis", "Contas do Piu")]
+          == ["Nenhuma aberta", "Nenhuma ainda"])
+    shot("ajustes-com-contas", menu)
+    pump(0.3)  # a janela das telas acabou de fechar: um menu aberto junto fecharia com ela
+    menu = window._show_accounts_menu()
+    check("entrar sozinho e preencher códigos vêm desligados",
+          [next(r for r in menu.rows if r.text == name).switch.on for name in ("Entrar sozinho", "Preencher códigos")]
+          == [False, False])
+    check("sem contas, não há o que apagar", "Apagar estas contas" not in menu.labels())
+    shot("contas", menu)
+    menu.trigger("Entrar sozinho")
+    check("ligar “Entrar sozinho” fica gravado", window.settings.accounts_login
+          and json.loads(Path(os.environ["PIU_CONFIG"]).read_text(encoding="utf-8"))["accounts_login"] is True)
+    menu.trigger("Abrir e entrar nas contas")
+    pump(0.2)  # entre um clique e outro de verdade, o menu anterior já terminou de fechar
+    window._show_accounts_menu().trigger("Trazer as senhas do meu navegador")
+    pump(0.2)
+    check("abre o navegador do Piu, e a página de trazer senhas", told_page == ["", "import"], str(told_page))
+    _title, items = window._menu_items("accounts")
+    items[2]["run"]()
+    check("com a mão também", window.settings.accounts_codes and window._menu_items("accounts")[1][1]["value"] == "Ligado")
+    (Path(TMP) / "contas" / "Default").mkdir(parents=True)
+    erased: list[bool] = []
+    accounts.erase = lambda settings: erased.append(True)
+    window._settings_menu().trigger("Contas do Piu")  # o caminho inteiro: Ajustes, Contas do Piu, Apagar
+    pump(0.3)
+    opened = next(m for m in window.findChildren(companion_module.Popover) if "Apagar estas contas" in m.labels())
+    opened.trigger("Apagar estas contas")
+    pump(0.3)
+    check("apagar as contas pergunta antes", not erased and window._asking.labels() == ["Manter", "Apagar"],
+          str(window._asking.labels()))
+    answer("Apagar")
+    check("confirmado, apaga", erased == [True])
+    accounts.open_for_user, accounts.erase = real_open, real_erase
+    window._set_accounts("accounts_login", False)
+    window._set_accounts("accounts_codes", False)
 
     menu = window._settings_menu()
     check("trabalhar sem o mouse do usuário já vem ligado",
