@@ -174,6 +174,8 @@ async def run(args) -> None:
                 win = TestWindow()
                 try:
                     await asyncio.sleep(0.4)
+                    # Outra captura, já com a janela aberta: o Piu recusa o clique se o que ele viu mudou.
+                    await session.call_tool("screenshot", {})
                     bx, by = to_img(*win.geom["btn"])
                     res = await session.call_tool("mouse_click", {"x": bx, "y": by})
                     await asyncio.sleep(0.3)
