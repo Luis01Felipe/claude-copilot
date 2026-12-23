@@ -84,6 +84,8 @@ class Desk(quiet.Quiet):
                 raise ControlError(f"{target} não abriu nenhuma janela nesta tela em {time.monotonic() - began:.0f} s." + (
                     " O programa saiu logo: ele pode aceitar uma cópia só, que já está aberta na tela do usuário. "
                     "Nesse caso use where=\"fundo\"." if gone else ""))
+            if isinstance(command, list) and _WEB.match(command[-1]):
+                self._loaded(window["hwnd"], max(began + self.PATIENCE, time.monotonic() + self.PATIENCE / 3))
             self._hand = 0
             self._known = {w["hwnd"] for w in system.list_windows()}
             self.focus.settle(hwnd=window["hwnd"])
@@ -103,6 +105,20 @@ class Desk(quiet.Quiet):
                 return changed[0]
             time.sleep(0.1)
         return None
+
+    def _loaded(self, hwnd: int, until: float) -> None:
+        """Espera a página ter algo dentro. Num computador lento, a janela aparece segundos antes dela."""
+        bare = 0.0  # desde quando a página está no endereço, mas vazia: pode ser só um desenho
+        while time.monotonic() < until:
+            try:
+                address, full = uia.page(hwnd)
+            except uia.UiaError:  # ocupado demais para responder
+                address, full = "", False
+            if address and address != "about:blank":
+                bare = bare or time.monotonic()
+                if full or time.monotonic() - bare > self.PATIENCE / 6:
+                    return
+            time.sleep(0.1)
 
     def _browser(self, address: str) -> list[str]:
         for name in BROWSERS:

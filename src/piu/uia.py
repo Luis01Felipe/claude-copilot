@@ -307,6 +307,20 @@ def elements(hwnd: int, kinds: set[int] | None = None, visible_only: bool = True
     return found
 
 
+def page(hwnd: int, timeout: float = 6.0) -> tuple[str, bool]:
+    """A página aberta num navegador: o endereço dela ("" se ainda não há) e se já tem algo dentro."""
+    def job(c: _Client):
+        root = c.api.ElementFromHandle(hwnd)
+        found = root.FindFirst(_SCOPE_SUBTREE, c.condition({_BY_NAME["document"]}, False)) if root else None
+        if not found:
+            return "", False
+        value = c.pattern(found, _PATTERN_VALUE, "IUIAutomationValuePattern")
+        inside = c.condition(INTERACTIVE - {_BY_NAME["document"]} | {_BY_NAME["text"], _BY_NAME["image"]}, False)
+        return str(value.CurrentValue or "") if value else "", bool(found.FindFirst(_SCOPE_SUBTREE, inside))
+
+    return _worker.call(job, timeout)
+
+
 def _web_children(hwnd: int) -> list[int]:
     """As janelas internas em que o Chromium desenha as páginas."""
     import ctypes

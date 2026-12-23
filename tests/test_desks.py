@@ -110,6 +110,31 @@ def words() -> None:
     slow, dead, stuck = arrival(True, 0.5), arrival(False, 0.5), arrival(True, 99)
     check("espera o programa que demora a abrir, mas não o que já saiu nem para sempre",
           slow[0] and not dead[0] and dead[1] < 0.45 and not stuck[0] and 0.9 < stuck[1] < 1.6, (slow, dead, stuck))
+
+    def loaded(*seen: object) -> tuple[int, float]:
+        """Quantas vezes olha a página e quanto espera, se ela responde assim. A última resposta se repete."""
+        looks, began, real = list(seen), time.monotonic(), desk_worker.uia.page
+        count = [0]
+
+        def page_now(_hwnd: int) -> tuple[str, bool]:
+            count[0] += 1
+            now = looks.pop(0) if len(looks) > 1 else looks[0]
+            if isinstance(now, Exception):
+                raise now
+            return now
+
+        desk_worker.uia.page = page_now
+        try:
+            edge._loaded(1, began + 1.0)
+        finally:
+            desk_worker.uia.page = real
+        return count[0], time.monotonic() - began
+
+    busy = desk_worker.uia.UiaTimeout("ocupado")
+    ready = loaded(("", False), busy, ("about:blank", True), ("https://a.b/", False), ("https://a.b/", True))
+    drawing, blank = loaded(("https://a.b/", False)), loaded(("about:blank", False))
+    check("espera a página carregar, e não só a janela aparecer",
+          ready[0] == 5 and ready[1] < 0.8 and drawing[1] < 0.6 and 0.9 < blank[1] < 1.4, (ready, drawing, blank))
     check("os nomes do lugar valem em português e em inglês",
           [steps_mod.place(w) for w in ("", None, "Frente", "background", "em segundo plano", " Preços  da loja ")]
           == ["", "", "frente", "fundo", "fundo", "Preços da loja"])
@@ -140,6 +165,7 @@ def page() -> None:
     first.append(time.monotonic() - began)
     check("abre a página, preenche com acentos, salva e lê o resultado",
           "Salvo: Conceição Ávila de Niterói" in text, text)
+    check("diz o título da página, não o da janela ainda em branco", "Janela “Cadastro de teste" in text, text[:200])
     check("com o resultado no texto, não gasta uma imagem", images == 0)
     check("a resposta lembra que a tela está aberta", "“página” segue aberta" in text, text[-160:])
     text, _ = run("página", {"do": "type", "into": "Mensagem", "text": "linha a\nlinha b", "enter": True},
