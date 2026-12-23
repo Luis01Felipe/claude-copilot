@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 
-from piu import finder, screen, system, win32_input  # noqa: E402
+from piu import finder, hands, screen, system, win32_input  # noqa: E402
 
 win32_input.MAGIC = 0  # neste processo, a entrada simulada faz o papel do usuário: vai sem a marca do Piu
 results: list[tuple[str, bool]] = []
@@ -366,12 +366,12 @@ async def _behind(call, alfa: Chat, beta: Chat) -> None:
     size = re.search(r"imagem (\d+)x(\d+)", said(res))
     check("a imagem do fim é a da janela escondida", bool(size) and "Conversa Alfa" in said(res), said(res))
     if size:  # um clique avulso, com o mouse de verdade, num ponto dessa imagem: a janela vem para a frente antes
-        left, top, right, bottom = system._rect(alfa.hwnd)
+        left, top, width, height = hands.rect_of(alfa.hwnd)
         x, y = alfa.state["at"]["city"]
-        await call("mouse_click", x=(x - left) * int(size.group(1)) / (right - left),
-                   y=(y - top) * int(size.group(2)) / (bottom - top))
+        res = await call("mouse_click", x=(x - left) * int(size.group(1)) / width,
+                         y=(y - top) * int(size.group(2)) / height)
         check("um clique com o mouse na imagem dela acerta a janela dela, não a que está por cima",
-              system.foreground_window() == alfa.hwnd)
+              system.foreground_window() == alfa.hwnd, said(res))
         user_types("!")
         check("e no ponto certo", alfa.until(lambda s: s["city"].count("!") == 1), alfa.state["city"])
 
