@@ -11,10 +11,20 @@ Cada chamada de ferramenta custa alguns segundos de raciocínio. Nesse tempo a t
 
 1. **Situe-se.** Saiba em que janela a tarefa acontece. Se o pedido disser "aqui" ou "essa janela", veja a skill `entender-a-tela`.
 2. **Planeje até a próxima dúvida.** Liste os passos até o ponto em que você precisa ver o resultado para decidir. Pare também antes do que precisa do sim do usuário.
-3. **Mande tudo num `run_steps`.** Ele executa em ordem, espera cada elemento aparecer e devolve uma captura no fim.
-4. **Confira a captura.** Se deu certo, mande a próxima sequência ou termine. Se falhou, o relatório diz em que passo: corrija e continue dali, sem refazer o que já foi feito.
+3. **Mande tudo num `run_steps`.** Ele executa em ordem, espera cada elemento aparecer e conta o que aconteceu.
+4. **Confira o resultado.** Termine a sequência com `wait_for`, `find` ou `read`: o relatório já traz a prova. Sem isso, vem uma imagem da janela. Se deu certo, mande a próxima sequência ou termine. Se falhou, o relatório diz em que passo: corrija e continue dali, sem refazer o que já foi feito.
 
 Uma tarefa comum cabe em uma a três sequências. Se você está fazendo captura, clique, captura, clique, pare e junte.
+
+## O mouse é do usuário
+
+`run_steps` age nas janelas sem tirá-las do lugar e sem mexer no mouse nem no teclado do usuário, que continua trabalhando. Se um passo só der com eles, o Piu usa, devolve a janela e avisa.
+
+- `where="frente"`: com o mouse dele, à vista. Use quando ele quer ver acontecer, ou quando a janela deve ficar na frente no fim.
+- `where="fundo"`: nunca usa o mouse dele. Se não der, falha e explica.
+- `where="um nome"`: numa tela invisível só sua, sem as contas dele.
+
+As ferramentas avulsas (`mouse_click`, `type_text`, `press_keys`) usam sempre o mouse e o teclado dele. Para tarefa longa, partes em paralelo ou telas invisíveis, veja a skill `trabalhar-em-segundo-plano`.
 
 ## Escolha o caminho mais curto
 
@@ -51,8 +61,8 @@ Fechar um aviso que pode não aparecer:
 ```
 
 - **Não ponha `wait` entre os passos.** Clicar em "Salvar" já espera o "Salvar" aparecer, e `read` depois de um clique espera a tela parar. Para um resultado demorado, use `wait_for` com o texto ou a janela que você espera.
-- **Não sabe que texto aparece quando termina?** Encerre a sequência depois do "Salvar" e olhe a captura. Na próxima vez, você já sabe. O Piu espera avisos como "Salvando…" sumirem, mas nem todo programa avisa.
-- **Coordenadas valem para a captura feita antes da chamada**, na sequência inteira. Se um passo muda a tela, os cliques por coordenada depois dele ficam para a próxima sequência.
+- **Não sabe que texto aparece quando termina?** Encerre a sequência depois do "Salvar" e olhe a imagem. Na próxima vez, você já sabe. O Piu espera avisos como "Salvando…" sumirem, mas nem todo programa avisa.
+- **Coordenadas valem para a última imagem recebida antes da chamada**, na sequência inteira. Se um passo muda a tela, os cliques por coordenada depois dele ficam para a próxima sequência.
 - **Dois elementos com o mesmo nome:** o Piu recusa e lista as referências (`e12`). Repita com a certa.
 - **Não sabe os nomes?** `screen_find` procura um; `screen_read(what="controls")` lista todos.
 
@@ -76,6 +86,7 @@ Para saber o que está escrito numa página, conversa ou documento, use `screen_
 
 - **Falhou duas vezes do mesmo jeito:** suba um degrau na lista de caminhos ou troque de método. Repetir igual não muda o resultado.
 - **A janela não mostra elementos** (jogo, área de trabalho remota, programa antigo): use captura, `screen_zoom` e coordenadas.
+- **O programa não aceita ação em segundo plano** (jogo, alguns programas da Microsoft Store): o relatório diz. Repita com `where="frente"`.
 - **O Windows bloqueou a entrada:** a janela é de administrador ou é um aviso de segurança. Peça ao usuário para agir ali.
 - **O controle foi pausado:** o usuário mandou parar. Pare e avise.
 - **Clicou no lugar errado:** diga o que aconteceu, desfaça se der (`ctrl+z`) e siga.

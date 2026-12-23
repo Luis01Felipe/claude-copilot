@@ -350,6 +350,16 @@ class Focus:
             self.anchor = None
             self._round += 1
 
+    def adopt(self, anchor: Anchor) -> None:
+        """A IA trabalhou em segundo plano neste lugar: digitar agora precisa ir para lá, e não para a janela
+        que o usuário tem na frente."""
+        self.watch.start()
+        with self._lock:
+            self.anchor = anchor
+            self.acted = time.monotonic()
+            self._round += 1
+            self._away = True
+
     def settle(self, point: tuple[int, int] | None = None, hwnd: int = 0) -> None:
         """Uma ação terminou: o lugar em que o foco ficar agora é a âncora.
 

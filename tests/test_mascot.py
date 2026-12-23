@@ -34,7 +34,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from piu import companion as companion_module  # noqa: E402
-from piu import ipc, mcpservers, shortcuts, stt, ui  # noqa: E402
+from piu import desks, ipc, mcpservers, shortcuts, stt, ui  # noqa: E402
 from piu.chat import describe  # noqa: E402
 from piu.companion import ReplyText, ClickFrame, Companion  # noqa: E402
 from piu.config import Settings  # noqa: E402
@@ -1646,8 +1646,8 @@ def main() -> None:
     menu = window._settings_menu()
     labels = [label.text() for label in menu.findChildren(QLabel)]
     menu.close()
-    check("ajustes não oferecem mais mover o mouse com a mão", not any("mouse" in text.lower() for text in labels),
-          str(labels))
+    check("ajustes não oferecem mais mover o mouse com a mão",
+          [text for text in labels if "mouse" in text.lower()] == ["Trabalhar sem o meu mouse"], str(labels))
     info = window._info_html()
     check("comandos explicam os gestos do copiloto",
           "Moldura com as duas mãos" in info and "Passar a mão aberta" in info and "Gestos do mouse" not in info
@@ -1830,6 +1830,9 @@ def main() -> None:
     def labels() -> list[str]:
         return window._gmenu.labels() if window._gmenu is not None else []
 
+    def gesture_labels() -> list[str]:
+        return [item["label"] for item in window._menu_items("root")[1]]
+
     def reopen(*path: str) -> None:
         window.open_gesture_menu()
         window._hand_timer.stop()  # o teste entrega as poses
@@ -1896,9 +1899,10 @@ def main() -> None:
     chat.set_model("")
 
     reopen("three", "three")
-    check("a página de permissões tem os dois modos", labels() == ["Perguntar antes", "Automático"], str(labels()))
+    modes = ["Perguntar antes", "Automático", "Trabalhar sem o meu mouse"]
+    check("a página de permissões tem os dois modos e o ajuste do mouse", labels() == modes, str(labels()))
     choose("four")
-    check("número sem opção não faz nada", labels() == ["Perguntar antes", "Automático"])
+    check("número sem opção não faz nada", labels() == modes)
     choose("victory")
     check("dois dedos ligam o modo automático", chat.auto and window._gmenu is None)
     window._pick_auto(False)
@@ -3060,6 +3064,75 @@ def main() -> None:
     mcpservers.external_files = real_files
     settings.mcp_config, settings.mcp_enabled = "", {}
     chat.provider = "claude"
+
+    # As telas invisíveis em que a IA trabalha aparecem acima do campo de texto, e dá para fechá-las dali.
+    window._set_panel(True)
+    folder = Path(TMP) / desks.FOLDER
+    folder.mkdir(exist_ok=True)
+
+    def fake_desk(key: str, name: str, in_chat: bool = True, pid: int = 0) -> None:
+        (folder / f"{key}.json").write_text(json.dumps({
+            "pid": pid or os.getpid(), "name": name, "doing": f"Lendo a página de {name}", "since": time.time(),
+            "chat": in_chat}), encoding="utf-8")
+
+    window._look_for_desks()
+    check("sem tela invisível, não há linha nem página de gestos",
+          not window.deskbar.isVisible() and "Telas invisíveis" not in gesture_labels())
+    fake_desk("a", "preços")
+    picture = QImage(320, 200, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#336699"))
+    picture.save(str(folder / "a.jpg"))
+    window._desks_t = 0.0
+    window._refresh()
+    pump(0.1)
+    check("a tela invisível aberta aparece no painel, com o que a IA faz nela",
+          window.deskbar.isVisible() and "preços" in window.desk_text.full())
+    fake_desk("b", "e-mail", in_chat=False)
+    fake_desk("morta", "antiga", pid=2 ** 31 - 7)
+    window._look_for_desks()
+    check("duas telas viram uma linha só, e a de um programa que já saiu é esquecida",
+          [d.name for d in window._desks] == ["preços", "e-mail"] and not (folder / "morta.json").exists())
+    shot("telas-invisiveis")
+    menu = window._desks_menu()
+    check("o clique na linha mostra cada tela, com a imagem dela, e como fechar todas",
+          {"preços", "e-mail", "Fechar todas"} <= set(menu.labels())
+          and any(not label.pixmap().isNull() for label in menu.findChildren(QLabel)), str(menu.labels()))
+    shot("telas-invisiveis-menu", menu)
+    menu.trigger("preços")
+    check("“Fechar” pede ao servidor para fechar só aquela tela",
+          (folder / "a.fechar").exists() and not (folder / "b.fechar").exists())
+    check("com tela aberta, o menu de gestos também a mostra", gesture_labels()[1] == "Telas invisíveis")
+    _title, items = window._menu_items("desks")
+    next(item for item in items if item["label"] == "Fechar todas")["run"]()
+    check("dá para fechar todas só com a mão", (folder / "b.fechar").exists())
+    chat.busy = True
+    chat.finish("Pronto.")
+    pump(0.1)
+    check("quando a resposta termina, só as telas do mascote são liberadas",
+          (folder / "a.fim").exists() and not (folder / "b.fim").exists())
+    (folder / "a.fim").unlink()
+    chat.turn_finished.emit(True, companion_module.STEP_LIMIT)
+    pump(0.1)
+    check("no limite de passos, a tela espera o “continue”", not (folder / "a.fim").exists())
+    for path in folder.iterdir():
+        path.unlink()
+    window._look_for_desks()
+    check("a linha some quando a última tela fecha", not window.deskbar.isVisible() and window.desk_text.full() == "")
+
+    menu = window._settings_menu()
+    check("trabalhar sem o mouse do usuário já vem ligado",
+          next(r for r in menu.rows if r.text == "Trabalhar sem o meu mouse").switch.on is True)
+    menu.trigger("Trabalhar sem o meu mouse")
+    saved = json.loads(Path(os.environ["PIU_CONFIG"]).read_text(encoding="utf-8"))
+    check("desligar vale na hora e fica gravado para o servidor", settings.quiet_first is False
+          and saved.get("quiet_first") is False)
+    title, items = window._menu_items("permission")
+    row = next(item for item in items if item["label"] == "Trabalhar sem o meu mouse")
+    was = row["value"]
+    row["run"]()
+    now = next(item for item in window._menu_items("permission")[1] if item["label"] == row["label"])["value"]
+    check("com a mão, o mesmo ajuste fica em Permissões", title == "Permissões" and (was, now) == ("Desligado", "Ligado")
+          and settings.quiet_first is True, f"{was} {now}")
 
     # A memória da conversa fica na IA que a criou: trocar no meio começa outra conversa.
     window._set_panel(True)

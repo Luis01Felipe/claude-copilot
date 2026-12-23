@@ -25,6 +25,7 @@ AUTO_ALLOW = {
     "gestures_start", "gestures_stop", "gestures_status", "gestures_wait",
     "gesture_ask", "control_status", "wait", "mascot_show",
     "screen_find", "screen_read", "wait_for", "file_search", "guide",
+    "hidden_screens",  # só fecha telas que a própria IA abriu
     "chats_list", "chats_read", "chats_search",  # só leem as conversas guardadas neste computador
     "memory_save", "memory_list", "memory_forget",  # notas do próprio mascote, num arquivo de texto
 }
@@ -82,7 +83,7 @@ def free(tool: str, args: dict | None) -> bool:
     if name == "run_steps":
         from ..steps import harmless
 
-        return harmless((args or {}).get("steps"))
+        return harmless((args or {}).get("steps"), (args or {}).get("where"))
     return name in AUTO_ALLOW
 
 
@@ -219,14 +220,24 @@ mande tudo num `run_steps`. Uma ação por chamada é lenta, e nesse tempo o usu
 {{"do":"wait_for","text":"Salvo"}}].
 - Chame botões, links e campos pelo nome (`on`, `into`): não precisa de captura, e o Piu espera eles \
 aparecerem. Sem saber o nome, `screen_find` procura e `screen_read` com what="controls" lista.
-- Coordenadas são para o que não tem nome. Valem para a última captura, tirada antes da chamada.
-- Para esperar um resultado, use `wait_for`, não `wait` seguido de captura.
+- Coordenadas são para o que não tem nome. Valem para a última imagem recebida antes da chamada.
+- Para esperar um resultado, use `wait_for`, não `wait` seguido de captura. Termine a sequência com `wait_for`, \
+`find` ou `read`: o texto prova o resultado e custa menos que uma imagem.
 - Diga o destino do texto com `into`. Se você clicou por coordenada, ponha o clique e a digitação na mesma \
 sequência. Se o usuário foi para outra janela, o Piu volta ao campo antes de digitar. Se ele recusar, olhe a \
 tela e escolha o destino de novo; não force.
-- Confira a captura que vem no fim. Se um passo falhou, corrija e continue dele, sem refazer os anteriores.
+- Confira o relatório. Se um passo falhou, corrija e continue dele, sem refazer os anteriores.
 - `guide` traz o passo a passo de cada assunto (controlar o Windows, achar arquivos, abrir programas, entender \
-a tela, mensagens e chats). Leia o do assunto antes de uma tarefa com mais de dois ou três passos.
+a tela, mensagens e chats, segundo plano). Leia o do assunto antes de uma tarefa com mais de dois ou três passos.
+
+Sem atrapalhar o usuário, que está usando o mesmo computador:
+- `run_steps` age nas janelas dele sem tomar o mouse nem o teclado. Use where="frente" quando ele quiser ver \
+acontecer ou ficar com a janela na frente.
+- where="nome" cria uma tela invisível só sua, com um navegador limpo. Use para o que não depende das contas dele: \
+pesquisar, comparar sites, formulário público.
+- Partes que não dependem uma da outra correm ao mesmo tempo: uma tela para cada uma, na mesma mensagem. Se você \
+tem o agente `piu:ajudante`, passe a ele cada parte de várias idas e voltas e faça a sua enquanto isso.
+- Termine com close=true. Se falhar ou desistir, feche com `hidden_screens`. Nenhuma tela sua fica aberta no fim.
 
 Permissões e cuidados:
 - Ler é livre. O resto depende do modo de permissões, informado no bloco de contexto.
@@ -398,7 +409,7 @@ def describe(tool: str, args: dict) -> str:
     if name == "run_steps":
         from ..steps import describe_all
 
-        return describe_all(a.get("steps"))
+        return describe_all(a.get("steps"), where=a.get("where"))
     at = f" em ({a.get('x')}, {a.get('y')})" if a.get("x") is not None else ""
     if a.get("on"):
         at = f" em “{clip(a['on'], 50)}”"
@@ -437,6 +448,8 @@ def describe(tool: str, args: dict) -> str:
         "press_keys": f"Pressionar {clip(a.get('keys', ''))}{inside}",
         "screen_find": f"Procurar “{clip(a.get('query', ''), 50)}” na janela",
         "screen_read": "Ler o texto da janela" + (f" “{clip(a['window'], 40)}”" if a.get("window") else ""),
+        "hidden_screens": f"Fechar a tela invisível “{clip(a['close'], 40)}”" if a.get("close")
+        else "Ver as telas invisíveis",
         "wait_for": f"Esperar “{clip(a.get('text') or a.get('window', ''), 50)}”",
         "file_search": f"Procurar arquivos: {clip(a.get('query') or a.get('content') or a.get('kind', ''), 60)}",
         "guide": f"Ler o guia {clip(a.get('topic', ''), 40)}".rstrip(),

@@ -77,12 +77,16 @@ class Control:
         self._ref_windows: dict[str, int] = {}
         self._next_ref = 1
         self._seen: tuple[screen.Frame, float, list[dict]] | None = None  # as janelas na hora da captura
+        self._behind = False  # a última imagem é de uma janela que pode estar atrás de outras
         self._steady: set[tuple[int, str]] = set()  # avisos que parecem espera, mas ficam na janela o tempo todo
 
-    def saw(self, frame: screen.Frame) -> None:
-        """Guarda onde estava cada janela nesta captura: é com base nela que a IA vai escolher onde clicar."""
+    def saw(self, frame: screen.Frame, window: dict | None = None) -> None:
+        """Guarda onde estava cada janela nesta captura: é com base nela que a IA vai escolher onde clicar.
+        ``window``: a imagem é só dela, que pode estar atrás de outras."""
         self.focus.watch.start()
-        self._seen = (frame, time.monotonic(), [w for w in system.list_windows() if not w["minimized"]])
+        self._behind = window is not None
+        self._seen = (frame, time.monotonic(), [w for w in system.list_windows() if not w["minimized"]
+                                                and (window is None or w["hwnd"] == window["hwnd"])])
 
     # --------------------------------------------------------------- janelas
     def _home_rect(self) -> dict | None:
@@ -299,9 +303,9 @@ class Control:
                 raise ControlError(f"A janela do elemento {query} foi fechada.")
             return element, place
         until = time.monotonic() + timeout
-        place = self.target(window)
         failure = ""
         while True:
+            place = self.target(window)  # a cada volta: a ação anterior pode ter aberto um diálogo
             try:
                 everything = uia.elements(place["hwnd"])
                 failure = ""
@@ -387,7 +391,7 @@ class Control:
         cairia em outro lugar. A janela que estava ali volta para a frente; se não dá, a ação é recusada.
         """
         now = window_at(x, y)
-        if self._seen and self._seen[0] == frame and self.focus.moved_since(self._seen[1]):
+        if self._seen and self._seen[0] == frame and (self._behind or self.focus.moved_since(self._seen[1])):
             def inside(w: dict) -> bool:
                 left, top, width, height = w["rect"]
                 return left <= x < left + width and top <= y < top + height
@@ -748,9 +752,12 @@ class Control:
                 return element.name
         return ""
 
+    def _front_window(self) -> int:
+        return root_of(system.foreground_window())
+
     def ready(self, check: Callable[[], None] = lambda: None, timeout: float = 10.0) -> str:
         """Espera a janela terminar o que o passo anterior pediu, se ela avisa que está trabalhando."""
-        hwnd = root_of(system.foreground_window())
+        hwnd = self._front_window()
         said = first = self._busy(hwnd) if hwnd else ""
         start = time.monotonic()
         while said:
@@ -793,12 +800,20 @@ class Control:
         if s.do == "wait_for":
             return self.wait_for(s.text, s.window, s.gone, s.timeout, check)
         if s.do == "read":
-            return self.read(s.window)
+            return self.read(s.window, s.what, s.max_chars, s.end)
+        if s.do == "find":
+            return self.find(s.text or s.on, s.window)
         raise ControlError(f"Passo desconhecido: {s.do}")
+
+    def _frame(self) -> screen.Frame:
+        return screen.current_frame(self.max_edge())
+
+    def _still(self, frame: screen.Frame, **limits) -> None:
+        screen.wait_still(frame, **limits)
 
     def run(self, steps: list[steps_mod.Step], check: Callable[[], None], budget: float = 180.0) -> tuple[bool, str]:
         """Executa os passos em ordem e para no primeiro problema. Devolve se deu certo e o relatório."""
-        frame = screen.current_frame(self.max_edge())  # as coordenadas valem para a captura de antes da sequência
+        frame = self._frame()  # as coordenadas valem para a captura de antes da sequência
         begin, lines = time.monotonic(), []
         pressed = False  # um clique ou um Enter ainda pode estar sendo atendido pelo programa
         for number, step in enumerate(steps, 1):
@@ -808,11 +823,11 @@ class Control:
                 if time.monotonic() - begin > budget:
                     raise ControlError(f"A sequência passou de {budget:.0f} s.")
                 if step.do == "screenshot":  # a captura sai no fim, depois do último passo
-                    screen.wait_still(frame)
+                    self._still(frame)
                     continue
                 waited = ""
                 if pressed and step.do == "read":  # ler logo depois do clique traria a página de antes
-                    screen.wait_still(frame, start=0.3, limit=1.5)
+                    self._still(frame, start=0.3, limit=1.5)
                 if pressed and (step.do in _ACTS or step.do == "read"):
                     waited = self.ready(check)
                 pressed = step.do in ("click", "keys") or (step.do == "type" and step.enter)

@@ -30,6 +30,7 @@ import hidden_desktop  # noqa: E402
 SUITES = [
     ("unidades", "test_units.py", [], "base"),
     ("controle do Windows (janelas simuladas) e skills", "test_control.py", [], "base"),
+    ("segundo plano e telas invisíveis", "test_desks.py", [], "base"),
     ("lógica dos gestos", "test_logic.py", [], "base"),
     ("motor de gestos (câmera e mãos simuladas)", "test_engine.py", [], "base"),
     ("mascote (janela, chat e conversas simulados)", "test_mascot.py", [], "base"),

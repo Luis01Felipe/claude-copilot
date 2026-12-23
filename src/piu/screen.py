@@ -188,16 +188,24 @@ def zoom(
     return data, fmt, img.size
 
 
-def wait_still(frame: Frame, start: float = 0.45, quiet: float = 0.2, limit: float = 2.5) -> float:
+def use_frame(frame: Frame) -> None:
+    """As próximas coordenadas valem para esta imagem."""
+    global _frame
+    with _lock:
+        _frame = frame
+
+
+def wait_still(frame: Frame, start: float = 0.45, quiet: float = 0.2, limit: float = 2.5, grab=None) -> float:
     """Espera a tela responder e parar de mudar. Devolve quanto esperou, em segundos.
 
     ``start`` é o prazo para a primeira mudança: passado ele sem nada mexer, a ação não mudou a tela.
-    ``limit`` corta a espera quando algo se move sem parar (vídeo, animação).
+    ``limit`` corta a espera quando algo se move sem parar (vídeo, animação). ``grab``: de onde tirar a imagem,
+    quando não é da tela.
     """
     import numpy as np
 
     def sample():
-        image = _grab(frame.left, frame.top, frame.phys_w, frame.phys_h)
+        image = grab() if grab else _grab(frame.left, frame.top, frame.phys_w, frame.phys_h)
         return np.asarray(image.reduce(max(1, min(image.size) // 135)).convert("L"), dtype=np.int16)
 
     begin = time.monotonic()

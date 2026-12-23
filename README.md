@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/fb9287b0-f320-4a0f-aa58-fcc9493cafab
 São duas peças que funcionam juntas ou separadas:
 
 - **Mascote.** Janela com chat próprio, seletor de IA e de modelo, skills, microfone, voz, marcações na tela, histórico de conversas e o painel dos gestos.
-- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 43 ferramentas: tela, mouse, teclado, janelas, arquivos, processos, webcam, voz, gestos e leitura das outras conversas. Ele vem com seis skills, que ensinam a IA a usar o Windows.
+- **Servidor MCP `piu`.** Dá ao app do Claude e ao Claude Code 44 ferramentas: tela, mouse, teclado, janelas, telas invisíveis, arquivos, processos, webcam, voz, gestos e leitura das outras conversas. Ele vem com sete skills, que ensinam a IA a usar o Windows, e com um ajudante para dividir o trabalho.
 
 Projeto independente, sem vínculo com a Anthropic.
 
@@ -53,6 +53,9 @@ Projeto independente, sem vínculo com a Anthropic.
 | **Memória** | A IA guarda fatos curtos que valem para as próximas conversas: o navegador que você usa, o que fica em cada monitor, que um servidor exige VPN, cada correção sua. A memória fica em `logs/memoria.md`, um texto que você pode ler e editar. Peça "esqueça que…" para apagar. Senhas e tokens são recusados. |
 | **Agir no computador** | A IA vê a tela, clica, digita, abre programas, roda comandos e edita arquivos. O que altera algo pede a sua aprovação. |
 | **Ações em sequência** | A IA planeja e manda vários passos de uma vez: ir para a janela, preencher os campos, clicar em **Salvar** e esperar o aviso. Cada passo espera o botão ou o campo aparecer, e a sequência para no primeiro problema. O pedido de aprovação mostra todos os passos, um por linha. |
+| **Trabalha sem o seu mouse** | A IA clica, digita e lê nas suas janelas sem mover o seu mouse, sem usar o seu teclado e sem trazer a janela para a frente. Você continua digitando em outra. Se um passo só funcionar com o mouse de verdade, ela usa e avisa. Desligue em **Ajustes > Trabalhar sem o meu mouse**. |
+| **Telas invisíveis** | Para pesquisar, comparar sites ou usar um programa à parte, a IA abre uma tela que não aparece em nenhum monitor, com um navegador limpo, sem as suas contas. Até quatro telas trabalham ao mesmo tempo. Uma linha no painel mostra o que está aberto, com a imagem de cada tela e o botão **Fechar**. As telas fecham no fim da tarefa, e também se a IA falhar, esquecer ou for encerrada. |
+| **Ajudantes** | No Claude, a IA divide uma tarefa entre ajudantes, cada um na sua tela invisível, enquanto faz outra parte. Eles usam um modelo mais barato e devolvem só o resultado. |
 | **Volta ao campo certo** | Você pode clicar em outra janela enquanto a IA pensa. Antes de digitar, ela confere onde está o cursor de texto, volta ao campo certo e depois devolve a sua janela. Se não conseguir voltar, ela não digita. |
 | **Botões pelo nome** | A IA acha botões, campos e textos pelo nome, direto da interface do Windows, e lê a janela como texto. Precisa de menos capturas de tela e erra menos o clique. |
 | **Modo automático** | Em **Permissões**, no botão do modelo. A IA age sem perguntar a cada passo. No Claude, a verificação de segurança do Claude Code aprova ou barra cada ação. Nas outras IAs, o mascote ainda confirma o que é difícil de desfazer. |
@@ -97,9 +100,12 @@ No Claude, as skills da sua conta vêm ligadas. Os MCPs da sua conta vêm deslig
 | `abrir-programas` | Abrir, reaproveitar e fechar programas, pela interface ou pelo terminal. |
 | `achar-arquivos` | Achar arquivos pelo nome, tipo, data ou conteúdo. |
 | `mensagens-e-chats` | Ler e enviar mensagens sem errar a pessoa. |
+| `trabalhar-em-segundo-plano` | Escolher onde trabalhar, usar telas invisíveis, dividir a tarefa e gastar poucos tokens. |
 | `instalar-o-piu` | Instalar, atualizar e consertar o próprio Piu. |
 
 O instalador registra o Piu como um [plugin do Claude Code](https://code.claude.com/docs/en/plugins). As ferramentas e as skills chegam juntas ao Claude Code, à aba Code do app do Claude e ao mascote. As outras IAs leem as mesmas skills pela ferramenta `guide`.
+
+O plugin traz também o agente `ajudante`, que o Claude chama para fazer uma parte da tarefa numa tela invisível.
 
 O suporte ao Codex, ao Ollama e ao LM Studio é novo. Os testes automáticos usam servidores simulados. Relate problemas nas [issues](https://github.com/Luis01Felipe/piu/issues).
 
@@ -166,6 +172,7 @@ Este projeto dá ao Claude o mesmo alcance que você tem no teclado e no mouse. 
 - **Aprovação.** Comandos que alteram algo, edições de arquivo, cliques e digitação pedem a sua aprovação. Leia o pedido antes de permitir.
 - **Modo automático.** Vem desligado. Ligado, a IA age sem pedir aprovação a cada passo. Use quando confiar na tarefa, e pause com `Ctrl+Alt+F12` se algo sair do esperado.
 - **Contexto.** Cada mensagem leva o monitor em que o mascote está e o título da janela que você estava usando.
+- **Telas invisíveis.** O navegador delas é novo e vazio: não tem as suas contas, os seus favoritos nem as suas extensões. A pasta dele é apagada quando a tela fecha. Os programas abertos lá rodam com o seu usuário e alcançam os seus arquivos.
 - **Senhas.** A IA é instruída a não digitar senhas nem dados de pagamento. Digite você.
 
 ## Documentação
@@ -174,12 +181,14 @@ A [wiki](https://github.com/Luis01Felipe/piu/wiki) tem o guia completo:
 
 - [Instalação](https://github.com/Luis01Felipe/piu/wiki/Instalação)
 - [Mascote](https://github.com/Luis01Felipe/piu/wiki/Mascote)
+- [Segundo plano](https://github.com/Luis01Felipe/piu/wiki/Segundo-plano)
 - [Gestos](https://github.com/Luis01Felipe/piu/wiki/Gestos)
 - [Ferramentas MCP](https://github.com/Luis01Felipe/piu/wiki/Ferramentas-MCP)
 - [Configuração](https://github.com/Luis01Felipe/piu/wiki/Configuração)
 - [Segurança e privacidade](https://github.com/Luis01Felipe/piu/wiki/Segurança-e-privacidade)
 - [Solução de problemas](https://github.com/Luis01Felipe/piu/wiki/Solução-de-problemas)
 - [Desenvolvimento](https://github.com/Luis01Felipe/piu/wiki/Desenvolvimento)
+- [Estudo do NOCA e do Skydive](https://github.com/Luis01Felipe/piu/wiki/Estudo-do-NOCA-e-do-Skydive)
 
 ## Testes
 
@@ -201,12 +210,18 @@ Inclui as suítes que movem o mouse e digitam numa janela de teste. Essas rodam 
 
 ```
 .claude-plugin/     catálogo que apresenta o plugin ao Claude Code
-plugin/             o plugin do Claude Code: registro do servidor MCP e as skills (plugin/skills)
+plugin/             o plugin do Claude Code: registro do servidor MCP, as skills (plugin/skills)
+                    e o agente ajudante (plugin/agents)
 src/piu/
   server.py         ferramentas MCP e instruções para o Claude
   control.py        ações no Windows: janela, clique, digitação e sequências de passos
   steps.py          os passos de uma sequência: formato, resumo para a aprovação e o que é só consulta
   focus.py          onde a IA estava digitando, se o usuário mudou de janela e como voltar
+  hands.py          mouse e teclado próprios da IA: mensagens direto para a janela, sem tocar nos do usuário
+  quiet.py          as ações de control.py em segundo plano, com hands.py e uia.py
+  desktops.py       área de trabalho invisível do Windows, com tudo o que nasce nela preso a um grupo
+  desks.py          telas invisíveis: abrir, usar em paralelo, mostrar no mascote e fechar
+  desk_worker.py    o processo que trabalha dentro de uma tela invisível
   finder.py         procura de janelas, programas, elementos e arquivos pelo nome
   uia.py            leitura da interface do Windows (UI Automation): botões, campos e textos
   forgive.py        aceita pequenas trocas de nome nos argumentos das ferramentas

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><title>Cadastro de teste</title>
+<style>body{font:16px sans-serif;height:3000px;margin:16px}#chat{border:1px solid #888;min-height:40px;width:400px}
+canvas{border:1px solid #000;display:block}</style>
+<h1>Cadastro</h1>
+<label>Nome <input id="nome"></label>
+<label>Cidade <input id="cidade" value="Antiga"></label>
+<label>Senha <input id="senha" type="password"></label>
+<label>Estado <select id="uf"><option>SP</option><option>RS</option><option>PE</option></select></label>
+<label><input type="checkbox" id="aceito"> Aceito os termos</label>
+<button id="salvar">Salvar</button> <span id="st" role="status">Pronto</span>
+<p>Conversa</p>
+<div id="chat" contenteditable role="textbox" aria-multiline="true" aria-label="Mensagem"></div>
+<canvas id="quadro" width="300" height="120" aria-label="Quadro"></canvas>
+<button id="aviso">Abrir aviso</button>
+<a href="#fim" id="lk">Ir ao fim</a>
+<p id="reg" role="log">registro:</p>
+<script>
+const log = t => { reg.textContent += ' ' + t + ';'; };
+salvar.onclick = () => { st.textContent = 'Salvando…'; setTimeout(() => {
+  st.textContent = `Salvo: ${nome.value} de ${cidade.value} (${uf.value}, ${aceito.checked ? 'aceito' : 'sem aceite'})`; }, 500); };
+chat.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); log('enviado[' + chat.innerText.trim().replace(/\n+/g, '/') + ']'); chat.innerText = ''; } };
+nome.onkeydown = e => { if (e.ctrlKey && e.key === 'b') log('ctrl+b'); };
+quadro.onmousedown = e => { quadro.x0 = e.offsetX; log(`quadro(${e.offsetX},${e.offsetY})`); };
+quadro.onmouseup = e => { if (Math.abs(e.offsetX - quadro.x0) > 5) log('arrasto ' + (e.offsetX - quadro.x0)); };
+let vez; onscroll = () => { clearTimeout(vez); vez = setTimeout(() => log('rolou ' + (scrollY > 0 ? 'desceu' : 'topo')), 120); };
+aviso.onclick = () => setTimeout(() => alert('Aviso da página'), 50);
+</script></html>
