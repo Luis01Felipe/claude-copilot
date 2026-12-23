@@ -365,15 +365,14 @@ async def _behind(call, alfa: Chat, beta: Chat) -> None:
     res = await call("run_steps", where="", steps=[{"do": "click", "on": "campo Nome", "window": "Conversa Alfa"}])
     size = re.search(r"imagem (\d+)x(\d+)", said(res))
     check("a imagem do fim é a da janela escondida", bool(size) and "Conversa Alfa" in said(res), said(res))
-    if size:  # um clique avulso, com o mouse de verdade, num ponto dessa imagem: a janela vem para a frente antes
+    if size:  # um clique avulso, com o mouse de verdade, num ponto dessa imagem: a janela vem para a frente e volta
         left, top, width, height = hands.rect_of(alfa.hwnd)
-        x, y = alfa.state["at"]["city"]
+        x, y = alfa.state["at"]["save"]
         res = await call("mouse_click", x=(x - left) * int(size.group(1)) / width,
                          y=(y - top) * int(size.group(2)) / height)
-        check("um clique com o mouse na imagem dela acerta a janela dela, não a que está por cima",
-              system.foreground_window() == alfa.hwnd, said(res))
-        user_types("!")
-        check("e no ponto certo", alfa.until(lambda s: s["city"].count("!") == 1), alfa.state["city"])
+        check("um clique com o mouse na imagem dela acerta o botão dela, não a janela que está por cima",
+              alfa.until(lambda s: len(s["saved"]) == 2) and beta.state["message"] == phrase, said(res))
+        check("e devolve ao usuário a janela dele", system.foreground_window() == beta.hwnd, said(res))
 
     user_click(beta.state["at"]["message"])
     res = await call("run_steps", where="fundo", steps=[{"do": "type", "text": "x", "here": True}])

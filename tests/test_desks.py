@@ -36,6 +36,7 @@ from piu.providers import base  # noqa: E402
 PAGE = str(ROOT / "tests" / "pagina_teste.html")
 WINDOW = str(ROOT / "tests" / "janela_teste.py")
 results: list[tuple[str, bool]] = []
+first: list[float] = []  # quanto a primeira página levou: diz se o navegador abriu frio
 
 
 def check(name: str, ok: bool, detail: object = "") -> bool:
@@ -93,6 +94,22 @@ def words() -> None:
     check("no Edge, a tela abre como visitante: ele não entra na conta do Windows",
           asked == ["chrome", "msedge"] and "--guest" in line and "--disable-sync" in line, line)
 
+    class Program:
+        def __init__(self, alive: bool) -> None:
+            self.alive = alive
+
+        def poll(self) -> int | None:
+            return None if self.alive else 0
+
+    def arrival(alive: bool, after: float) -> tuple[bool, float]:
+        """Um programa que mostra a janela depois de ``after`` segundos, com prazo de 0,2 s e paciência de 1 s."""
+        began, edge.PATIENCE = time.monotonic(), 1.0
+        edge.windows = lambda: [{"hwnd": 7, "title": "Janela"}] if time.monotonic() - began > after else []
+        return edge._arrival({}, 0.2, Program(alive)) is not None, time.monotonic() - began
+
+    slow, dead, stuck = arrival(True, 0.5), arrival(False, 0.5), arrival(True, 99)
+    check("espera o programa que demora a abrir, mas não o que já saiu nem para sempre",
+          slow[0] and not dead[0] and dead[1] < 0.45 and not stuck[0] and 0.9 < stuck[1] < 1.6, (slow, dead, stuck))
     check("os nomes do lugar valem em português e em inglês",
           [steps_mod.place(w) for w in ("", None, "Frente", "background", "em segundo plano", " Preços  da loja ")]
           == ["", "", "frente", "fundo", "fundo", "Preços da loja"])
@@ -115,10 +132,12 @@ def words() -> None:
 
 # ------------------------------------------------------------------ navegador ----
 def page() -> None:
+    began = time.monotonic()
     text, images = run("página", OPEN, {"do": "type", "into": "Nome", "text": "Conceição Ávila"},
                        {"do": "type", "into": "Cidade", "text": "Niterói", "clear": True},
                        {"do": "click", "on": "botão Salvar"}, {"do": "wait_for", "text": "Salvo"},
                        {"do": "read", "max_chars": 400})
+    first.append(time.monotonic() - began)
     check("abre a página, preenche com acentos, salva e lê o resultado",
           "Salvo: Conceição Ávila de Niterói" in text, text)
     check("com o resultado no texto, não gasta uma imagem", images == 0)
@@ -354,7 +373,7 @@ def main() -> None:
     until(lambda: not glob.glob(os.path.join(tempfile.gettempdir(), f"piu-tela-{os.getpid()}-*")), 20)
     shutil.rmtree(TMP, ignore_errors=True)
     passed = sum(ok for _name, ok in results)
-    print(f"\n{passed}/{len(results)} verificações passaram", flush=True)  # o os._exit não esvazia a saída
+    print(f"\n{passed}/{len(results)} verificações passaram; primeira página em {sum(first):.1f} s", flush=True)  # o os._exit não esvazia a saída
     os._exit(0 if passed == len(results) else 1)
 
 

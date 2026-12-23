@@ -59,6 +59,8 @@ class _Acting:
 class Desk(quiet.Quiet):
     """O controle de dentro da tela invisível: o mesmo do segundo plano, com outro jeito de abrir programas."""
 
+    PATIENCE = 30.0  # a primeira abertura do navegador, com o computador frio ou ocupado, passa dos 12 s
+
     def __init__(self, acting, max_edge, profile: str) -> None:
         super().__init__(acting, max_edge, lambda: None, lambda: 0, (ControlPaused,), hidden=True)
         self.profile = profile  # a pasta do navegador desta tela, apagada quando ela fecha
@@ -75,10 +77,11 @@ class Desk(quiet.Quiet):
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError as exc:
                 raise ControlError(f"Não consegui abrir {target!r}: {exc.strerror or exc}.") from exc
-            window = self._arrival(before, wait)
+            began = time.monotonic()
+            window = self._arrival(before, wait, started)
             if window is None:
                 gone = started.poll() is not None
-                raise ControlError(f"{target} não abriu nenhuma janela nesta tela em {wait:.0f} s." + (
+                raise ControlError(f"{target} não abriu nenhuma janela nesta tela em {time.monotonic() - began:.0f} s." + (
                     " O programa saiu logo: ele pode aceitar uma cópia só, que já está aberta na tela do usuário. "
                     "Nesse caso use where=\"fundo\"." if gone else ""))
             self._hand = 0
@@ -86,9 +89,10 @@ class Desk(quiet.Quiet):
             self.focus.settle(hwnd=window["hwnd"])
             return f"Aberto: {target}. Janela “{uia.shorten(system._title(window['hwnd']) or window['title'], 80)}”."
 
-    def _arrival(self, before: dict[int, str], wait: float) -> dict | None:
-        until = time.monotonic() + wait
-        while time.monotonic() < until:
+    def _arrival(self, before: dict[int, str], wait: float, started: subprocess.Popen) -> dict | None:
+        """A janela que o programa abriu. Passado o prazo, segue esperando só se ele ainda estiver carregando."""
+        began = time.monotonic()
+        while (spent := time.monotonic() - began) < wait or (spent < self.PATIENCE and started.poll() is None):
             windows = self.windows()
             fresh = [w for w in windows if w["hwnd"] not in before]
             if fresh:
