@@ -12,11 +12,13 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,11 +136,13 @@ async def main_async() -> None:
                     sx, sy = int(found.group(4)) / int(found.group(2)), int(found.group(5)) / int(found.group(3))
                     return lambda p: {"x": (p[0] - mon["left"]) / sx, "y": (p[1] - mon["top"]) / sy}
 
-                await sequences(call, capture, alfa)
-                await right_place(call, capture, alfa, beta)
-                await behind(call, alfa, beta)
-                await covered_page(call)
-                await programs(call)
+                for part in (sequences(call, capture, alfa), right_place(call, capture, alfa, beta), behind(call, beta),
+                             covered_page(call), programs(call)):
+                    name = part.__name__
+                    try:  # um bloco que quebra não esconde o resultado dos outros
+                        await part
+                    except Exception:
+                        check(f"{name} vai até o fim", False, traceback.format_exc())
     finally:
         alfa.close()
         beta.close()
@@ -319,10 +323,19 @@ class Watch:
         return False
 
 
-async def behind(call, alfa: Chat, beta: Chat) -> None:
+async def behind(call, beta: Chat) -> None:
     """O usuário escreve numa conversa e a IA, ao mesmo tempo, preenche outra que está escondida atrás dela."""
-    alfa.tell(clear=True, move=[520, 60])
+    alfa = Chat("Conversa Alfa", 40, 60)  # a primeira foi fechada em right_place
+    try:
+        await _behind(call, alfa, beta)
+    finally:
+        alfa.close()
+
+
+async def _behind(call, alfa: Chat, beta: Chat) -> None:
     beta.tell(clear=True, move=[520, 60])
+    user_click(beta.state["at"]["message"])  # vem para cima antes de a outra ir para trás dela
+    alfa.tell(move=[520, 60])
     user_click(beta.state["at"]["message"])
     check("a janela do usuário está na frente, cobrindo a outra", system.foreground_window() == beta.hwnd)
     phrase = "enquanto isso eu sigo escrevendo por aqui sem parar "
@@ -366,7 +379,6 @@ async def behind(call, alfa: Chat, beta: Chat) -> None:
     res = await call("run_steps", where="fundo", steps=[{"do": "type", "text": "x", "here": True}])
     check("em “fundo”, o que exige o teclado do usuário é recusado",
           failed(res) or "FALHOU" in said(res), said(res)[:200])
-    alfa.tell(move=[40, 60])
 
 
 async def covered_page(call) -> None:
@@ -376,11 +388,13 @@ async def covered_page(call) -> None:
         return
     folder = tempfile.mkdtemp(prefix="piu-navegador-")
     browser = subprocess.Popen([path, f"--user-data-dir={folder}", "--no-first-run", "--no-default-browser-check",
+                                # Sem isto, o Edge entra na conta do Windows de quem roda o teste e baixa os dados dela.
+                                "--disable-sync", "--disable-features=msImplicitSignin",
                                 "--window-position=60,60", "--window-size=900,640", "--new-window",
                                 (ROOT / "tests" / "pagina_teste.html").as_uri()])
     cover = None
     try:
-        await call("wait_for", window="Cadastro de teste", timeout=40)
+        await call("wait_for", window="Cadastro de teste", timeout_seconds=40)
         time.sleep(2)
         cover = Chat("Cobertura", 0, 0)
         cover.tell(size=[1020, 740])
@@ -404,6 +418,11 @@ async def covered_page(call) -> None:
             if "Cadastro de teste" in w["title"]:
                 system.window_action(w["hwnd"], "close")
         browser.terminate()
+        for _ in range(20):  # o Windows prende os arquivos por alguns segundos
+            shutil.rmtree(folder, ignore_errors=True)
+            if not os.path.exists(folder):
+                break
+            await asyncio.sleep(0.5)
 
 
 async def programs(call) -> None:

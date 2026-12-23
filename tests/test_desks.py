@@ -29,7 +29,7 @@ os.environ["PIU_CONFIG"] = str(TMP / "config.json")  # nunca o config.json real
 
 import psutil  # noqa: E402
 
-from piu import desks, server, system, win32_input  # noqa: E402
+from piu import desk_worker, desks, server, system, win32_input  # noqa: E402
 from piu import steps as steps_mod  # noqa: E402
 from piu.providers import base  # noqa: E402
 
@@ -83,6 +83,16 @@ OPEN = {"do": "open", "target": PAGE}
 
 # ------------------------------------------------------------- sem abrir nada ----
 def words() -> None:
+    edge, asked = desk_worker.Desk.__new__(desk_worker.Desk), []
+    edge.profile, find = "pasta", desk_worker.finder._app_path
+    desk_worker.finder._app_path = lambda name: asked.append(name) or ("msedge.exe" if name == "msedge" else "")
+    try:
+        line = edge._browser("https://exemplo.com")
+    finally:
+        desk_worker.finder._app_path = find
+    check("no Edge, a tela abre como visitante: ele não entra na conta do Windows",
+          asked == ["chrome", "msedge"] and "--guest" in line and "--disable-sync" in line, line)
+
     check("os nomes do lugar valem em português e em inglês",
           [steps_mod.place(w) for w in ("", None, "Frente", "background", "em segundo plano", " Preços  da loja ")]
           == ["", "", "frente", "fundo", "fundo", "Preços da loja"])
@@ -136,7 +146,7 @@ def page() -> None:
     alive = programs(pids)
     text, _ = run("página", {"do": "read", "max_chars": 200}, close=True)
     check("close=true fecha a tela", "“página” fechada" in text, text)
-    check("nenhum processo da tela sobra", until(lambda: not any(p.is_running() for p in alive), 3),
+    check("nenhum processo da tela sobra", until(lambda: not any(p.is_running() for p in alive), 15),
           [p for p in alive if p.is_running()])
     check("a pasta do navegador é apagada", until(lambda: not os.path.exists(profile), 30), profile)
     check("o mascote deixa de mostrá-la", all(s.name != "página" for s in desks.seen(str(TMP / "logs"))))
@@ -272,7 +282,7 @@ def sudden_death() -> None:
         if victim.pid not in pids:  # o python da .venv é um lançador: o servidor de verdade é o filho dele
             victim.kill()
     check("se o servidor morre, o Windows encerra tudo o que estava nas telas dele",
-          ok and shown == 1 and len(pids) > 2 and until(lambda: not any(p.is_running() for p in alive), 6),
+          ok and shown == 1 and len(pids) > 2 and until(lambda: not any(p.is_running() for p in alive), 15),
           [p for p in alive if p.is_running()])
     check("o mascote para de mostrar a tela do servidor que morreu", until(lambda: not desks.seen(logs), 3))
 

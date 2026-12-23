@@ -104,7 +104,9 @@ class Desk(quiet.Quiet):
         for name in BROWSERS:
             path = finder._app_path(name)
             if path:
-                return [path, f"--user-data-dir={self.profile}", *BROWSER_FLAGS, *([address] if address else [])]
+                # O Edge entra sozinho na conta do Windows, até num perfil novo. Como visitante, não.
+                guest = ["--guest"] if name == "msedge" else []
+                return [path, f"--user-data-dir={self.profile}", *BROWSER_FLAGS, *guest, *([address] if address else [])]
         raise ControlError("Não achei o Chrome, o Edge, o Brave nem o Vivaldi neste computador.")
 
     def _command(self, target: str, arguments: str) -> list[str] | str:
